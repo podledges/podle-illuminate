@@ -1,0 +1,22 @@
+# Named app groups. Signals publish one value per group:
+#   focus.<group>  1.0 while that app's window is in front
+#   app.<group>    0..1 audio level of just that app (Windows volume-mixer meter)
+#
+# `match` lists .exe names (case-insensitive). Run `illuminate monitor focus app_audio`
+# and switch between apps to see the exact names.
+
+[apps.spotify]
+match = ["Spotify.exe"]
+
+[apps.discord]
+match = ["Discord.exe"]
+
+[apps.browser]
+match = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"]
+
+[apps.steam]
+match = ["steam.exe", "steamwebhelper.exe"]
+
+# Add your games here; later, rules will hand lighting back to L-Connect while these are focused.
+[apps.game]
+match = ["VALORANT-Win64-Shipping.exe", "cs2.exe", "FortniteClient-Win64-Shipping.exe"]

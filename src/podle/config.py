@@ -102,6 +102,7 @@ class Profile:
     params: dict
     signals: list[str]
     fps: float = 30.0
+    reactions: list[dict] = field(default_factory=list)
 
 
 def profiles_dir() -> Path:
@@ -133,4 +134,5 @@ def load_profile(name_or_path: str | Path) -> Profile:
         params=dict(data.get("params", {})),
         signals=list(data.get("signals", ["clock"])),
         fps=fps,
+        reactions=[dict(r) for r in data.get("reaction", [])],
     )

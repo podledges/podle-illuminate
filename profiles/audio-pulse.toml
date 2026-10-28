@@ -1,7 +1,7 @@
-# Uses synthetic audio until the real WASAPI signal lands (Phase 2): swap "fake_audio" for it then.
+# Reacts to whatever Windows is playing. Swap "audio" for "fake_audio" to test without sound.
 name = "Audio Pulse"
 theme = "audio_pulse"
-signals = ["clock", "fake_audio"]
+signals = ["clock", "audio"]
 fps = 30
 
 [palette]

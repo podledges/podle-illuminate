@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from podle.signals.app_audio import AppAudio
+from podle.signals.audio import SystemAudio
 from podle.signals.base import Signal
 from podle.signals.clock import Clock
 from podle.signals.fake_audio import FakeAudio
+from podle.signals.focus import Focus
 
 SIGNALS: dict[str, type[Signal]] = {
     Clock.name: Clock,
     FakeAudio.name: FakeAudio,
+    SystemAudio.name: SystemAudio,
+    AppAudio.name: AppAudio,
+    Focus.name: Focus,
 }
 
 

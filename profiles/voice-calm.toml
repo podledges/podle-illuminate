@@ -1,0 +1,14 @@
+# "Speaking mode": colours never change, only brightness swells while people talk on Discord.
+# Change `source` to app.spotify, app.browser, ... (groups from apps.toml) or to "level" for all audio.
+name = "Voice Calm"
+theme = "glacier_aurora"
+signals = ["clock", "app_audio"]
+fps = 30
+
+[[reaction]]
+type = "intensity"
+source = "app.discord"
+floor = 0.3
+ceiling = 1.0
+curve = 1.5
+smooth = 0.25

@@ -27,8 +27,15 @@ Full plan: `C:\Users\ayden\.claude\plans\robust-gathering-duckling.md`. Protocol
 - `src/podle/signals/`: `start()`, `stop()`, and `read()`, which never blocks. Each signal runs on its own thread with bounded buffers.
 - `src/podle/themes/<name>.py`: `render(t, signals, params, out)`, which writes in place. One file = one theme.
 - `profiles/<name>.toml`: theme + palette + params.
+- `src/podle/reactions/<name>.py`: layered on any theme via `[[reaction]]` in a profile (`intensity`, `pulse`).
+  Each reaction is driven by any signal key and edits the frame in place, using preallocated scratch buffers.
+- `apps.toml`: named app groups. These feed `focus.<group>` and `app.<group>`.
+- Signals: `audio` (WASAPI loopback, with tempo and beats), `app_audio` (per-app volume meters), `focus` (foreground app),
+  `clock`, `fake_audio`.
 - `src/podle/outputs/`: `open()`, `send(frames)`, `close()`. Outputs: `preview` (browser), `lconnect`, `wireless`.
-- CLI: `illuminate list | run <profile> --output <name>`.
+- CLI: `illuminate list | run <profile> --output <name> | monitor [signals]`. Setup and commands: `docs/SETUP.md`.
+- Mode switching (decided): L-Connect stays in charge by default, and audio mode takes over the dongle when rules say so.
+  Rules, based on the focused app, are not built yet.
 
 ## Rules
 - No allocation in the render/send hot path. Preallocate buffers, use bounded queues, and wrap
