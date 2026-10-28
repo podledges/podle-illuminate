@@ -103,12 +103,19 @@ def main(argv: list[str] | None = None) -> int:
     if not a.yes and input("Send to hardware? Type 'send': ").strip() != "send":
         print("aborted")
         return 1
-    with UsbTransport(index=a.usb_index) as usb_t:
+    if a.usb_index is None:
+        usb_t = UsbTransport.for_master(rf.master_mac, rf.channel)  # finds the right dongle by MAC
+    else:
+        usb_t = UsbTransport(index=a.usb_index)
+        usb_t.open()
+    try:
         mac, _ = usb_t.query_master(rf.channel)
         if mac != rf.master_mac:
             print(f"dongle {a.usb_index} is {mac}, not the master {rf.master_mac}; nothing sent", file=sys.stderr)
             return 3
         elapsed = execute(plan, usb_t)
+    finally:
+        usb_t.close()
     print(f"SENT in {elapsed * 1000:.0f} ms")
     return 0
 

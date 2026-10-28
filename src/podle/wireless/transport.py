@@ -5,7 +5,8 @@ USB. ``UsbTransport`` writes for real and is guarded:
 
 * it refuses to open while L-Connect (app or service) is running;
 * ``write`` only accepts 64-byte RF packets (``0x10``) whose RF payload is an
-  effect upload (``0x12 0x20``), so fan/pump PWM commands cannot be sent;
+  effect upload (``0x12 0x20``) or an LCD settings block (``0x12 0x21``) with a
+  fast-only pump code, so fan PWM and other commands cannot be sent;
 * if several sender dongles are present it requires an explicit index.
 
 Endpoint, timeout and VID/PIDs mirror ``slv3.WinUsb`` (``InitRFDev`` / ``RfSend``).
@@ -15,10 +16,12 @@ from __future__ import annotations
 
 import subprocess
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
 
+from .aio import MAX_SAFE_PUMP_CODE, PUMP_CODE_RF, RF_SUB_AIO
 from .packets import RF_CMD, RF_SUB_EFFECT, USB_CMD_RF, USB_PACKET_LEN, UploadPlan
 
 SENDER_IDS = ((0x0416, 0x8040), (0x1A86, 0xE304))
@@ -38,22 +41,30 @@ class Transport(Protocol):
 
 
 def check_effect_packet(packet: bytes) -> None:
-    """Raise unless ``packet`` is a USB chunk of an RF effect upload."""
+    """Raise unless ``packet`` is a USB chunk of an allowed RF payload:
+    an effect upload (``0x12 0x20``), or an LCD settings block (``0x12 0x21``) whose pump code is safe."""
     if len(packet) != USB_PACKET_LEN:
         raise ValueError(f"USB packet must be {USB_PACKET_LEN} bytes, got {len(packet)}")
     if packet[0] != USB_CMD_RF:
         raise PermissionError(f"refusing non-RF USB command 0x{packet[0]:02x}")
-    if packet[1] == 0 and (packet[4] != RF_CMD or packet[5] != RF_SUB_EFFECT):
-        raise PermissionError(f"refusing RF payload 0x{packet[4]:02x} 0x{packet[5]:02x}; only effect uploads are allowed")
     if packet[1] > 3:
         raise ValueError("RF chunk sequence must be 0..3")
+    if packet[1] != 0:
+        return
+    if packet[4] != RF_CMD or packet[5] not in (RF_SUB_EFFECT, RF_SUB_AIO):
+        raise PermissionError(f"refusing RF payload 0x{packet[4]:02x} 0x{packet[5]:02x}; only effect and LCD packets are allowed")
+    if packet[5] == RF_SUB_AIO:
+        code = (packet[4 + PUMP_CODE_RF] << 8) | packet[4 + PUMP_CODE_RF + 1]
+        if code > MAX_SAFE_PUMP_CODE:
+            raise PermissionError(f"refusing LCD packet with pump code {code} (> {MAX_SAFE_PUMP_CODE}, could slow the pump)")
 
 
 @dataclass
 class DryRunTransport:
-    """Records what would be sent. Never touches USB."""
+    """Records what would be sent (the last 4096 packets, plus a total count). Never touches USB."""
 
-    packets: list[bytes] = field(default_factory=list)
+    packets: deque = field(default_factory=lambda: deque(maxlen=4096))
+    count: int = 0
     is_open: bool = False
 
     def open(self) -> None:
@@ -64,6 +75,7 @@ class DryRunTransport:
             raise RuntimeError("transport not open")
         check_effect_packet(packet)
         self.packets.append(bytes(packet))
+        self.count += 1
 
     def close(self) -> None:
         self.is_open = False
@@ -148,6 +160,24 @@ class UsbTransport:
             finally:
                 usb.util.dispose_resources(self._dev)
                 self._dev = None
+
+    @classmethod
+    def for_master(cls, master_mac: str, channel: int, libusb_dll: Path = LIBUSB_DLL) -> "UsbTransport":
+        """Open whichever sender dongle reports ``master_mac`` (dongle order can change after a replug)."""
+        found = []
+        for i in range(len(cls.list_senders(libusb_dll))):
+            t = cls(index=i, libusb_dll=libusb_dll)
+            t.open()
+            try:
+                mac, _ = t.query_master(channel)
+            except Exception:
+                t.close()
+                raise
+            if mac == master_mac.lower():
+                return t
+            found.append(mac)
+            t.close()
+        raise RuntimeError(f"no sender dongle is master {master_mac}; found {', '.join(found) or 'none'}")
 
     def __enter__(self) -> "UsbTransport":
         self.open()

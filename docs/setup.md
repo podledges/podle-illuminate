@@ -29,7 +29,19 @@ illuminate run sakura-music --open                 # Sakura Frost that dances to
 illuminate run voice-calm --open                   # brightness swells only while Discord talks
 illuminate run audio-pulse --open                  # full beat-reactive theme
 ```
-Ctrl+C stops. These only drive the browser preview; the PC lights are untouched until the wireless output lands.
+Ctrl+C stops.
+These only drive the browser preview.
+
+## Drive the real PC (wireless)
+`-o wireless` uploads tempo-synced loops to the devices in the profile's `[wireless] targets`.
+It is a dry run unless you add `--send`, and `--send` needs L-Connect and its services stopped.
+Follow `data/hardware-test-2/report.md` the first time.
+
+```bash
+illuminate run sakura-hydroshift -o wireless                  # dry run: validates packets, sends nothing
+illuminate run sakura-hydroshift -o wireless -o preview --send # real lights + browser preview
+illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump screen and pump speed alone
+```
 
 ## Make your own
 - **New profile:** copy `profiles/sakura-music.toml` and change the theme, palette, or reactions.

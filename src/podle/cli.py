@@ -9,7 +9,7 @@ import webbrowser
 
 from podle.config import list_profiles, load_devices, load_profile
 from podle.engine import Engine
-from podle.outputs import OUTPUTS, PLANNED, PreviewOutput
+from podle.outputs import OUTPUTS, PLANNED, PreviewOutput, WirelessOutput
 from podle.reactions import compose, list_reactions, make_reaction
 from podle.signals import SIGNALS, make_signal
 from podle.themes import build_params, list_themes, load_theme
@@ -28,8 +28,13 @@ def cmd_list(args) -> int:
 
 
 def cmd_run(args) -> int:
-    if args.output in PLANNED:
-        print(f"output {args.output!r} isn't built yet (needs the Phase 0 protocol work)", file=sys.stderr)
+    wanted = args.output or ["preview"]
+    for o in wanted:
+        if o in PLANNED:
+            print(f"output {o!r} isn't built yet", file=sys.stderr)
+            return 2
+    if args.send and "wireless" not in wanted:
+        print("--send only applies to --output wireless", file=sys.stderr)
         return 2
     devices = load_devices()
     profile = load_profile(args.profile)
@@ -39,22 +44,56 @@ def cmd_run(args) -> int:
     reactions = [make_reaction(r, devices) for r in profile.reactions]
     render = compose(theme.render, reactions)
 
-    out = PreviewOutput(devices, port=args.port)
+    outputs, preview, wireless = [], None, None
+    if "preview" in wanted:
+        preview = PreviewOutput(devices, port=args.port)
+        outputs.append(preview)
+    if "wireless" in wanted:
+        # Own reaction instances: loop rendering must not disturb the live preview's smoothing state.
+        loop_render = compose(theme.render, [make_reaction(r, devices) for r in profile.reactions])
+        w = profile.wireless
+        targets = args.targets.split(",") if args.targets else w.get("targets")
+        wireless = WirelessOutput(
+            devices, theme, loop_render, params,
+            targets=targets, send=args.send, lcd=None if args.no_lcd else (profile.lcd or None),
+            refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
+            frames_per_beat=int(w.get("frames_per_beat", 6)),
+        )
+        outputs.append(wireless)
+
     fps = args.fps or profile.fps
-    engine = Engine(devices, render, params, signals, [out], fps=fps)
+    engine = Engine(devices, render, params, signals, outputs, fps=fps)
+    if wireless is not None:
+        wireless.bind_signals(engine.signal_values)
 
     def ready():
         extra = f" + {', '.join(r['type'] for r in profile.reactions)}" if reactions else ""
-        print(f"{profile.name} ({profile.theme}{extra}) at {fps:g} fps -> {out.url}   Ctrl+C to stop")
-        if args.open:
-            webbrowser.open(out.url)
+        print(f"{profile.name} ({profile.theme}{extra}) at {fps:g} fps   Ctrl+C to stop")
+        if preview is not None:
+            print(f"  preview  -> {preview.url}")
+            if args.open:
+                webbrowser.open(preview.url)
+        if wireless is not None:
+            mode = "SENDING to hardware" if args.send else "dry run (add --send to light the PC)"
+            names = ", ".join(d.name for d in wireless.devices)
+            lcd = " + LCD" if wireless.lcd is not None else ""
+            print(f"  wireless -> {names}{lcd}   {mode}")
 
     try:
         engine.run(duration=args.duration, on_ready=ready)
     except OSError as e:
-        print(f"couldn't start preview on port {args.port}: {e}", file=sys.stderr)
+        print(f"couldn't start output: {e}", file=sys.stderr)
+        return 1
+    except RuntimeError as e:  # e.g. L-Connect still running, dongle not found
+        print(f"error: {e}", file=sys.stderr)
         return 1
     print(f"stopped after {engine.ticks} frames")
+    if wireless is not None:
+        s = wireless.stats
+        print(f"wireless: {s.uploads} loop uploads (last {s.last_upload_ms:.0f} ms, bpm {s.last_bpm:g}), "
+              f"{s.lcd_updates} LCD updates, {len(s.errors)} errors")
+        for e in s.errors:
+            print(f"  ! {e}", file=sys.stderr)
     return 0
 
 
@@ -112,7 +151,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="list profiles, themes, signals, outputs and devices").set_defaults(fn=cmd_list)
     r = sub.add_parser("run", help="run a profile")
     r.add_argument("profile")
-    r.add_argument("--output", "-o", default="preview", choices=[*OUTPUTS, *PLANNED])
+    r.add_argument("--output", "-o", action="append", choices=[*OUTPUTS, *PLANNED],
+                   help="preview (default) and/or wireless; repeat to use both")
+    r.add_argument("--send", action="store_true", help="wireless: really send to the PC (L-Connect must be stopped)")
+    r.add_argument("--targets", help="wireless: comma-separated device kinds/roles/names, e.g. pump,strimer")
+    r.add_argument("--no-lcd", action="store_true", help="wireless: leave the HydroShift LCD (and pump speed) alone")
     r.add_argument("--fps", type=float, help="override the profile's frame rate")
     r.add_argument("--port", type=int, default=8765, help="preview port (default 8765)")
     r.add_argument("--duration", type=float, help="stop after this many seconds")

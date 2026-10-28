@@ -103,6 +103,8 @@ class Profile:
     signals: list[str]
     fps: float = 30.0
     reactions: list[dict] = field(default_factory=list)
+    wireless: dict = field(default_factory=dict)  # [wireless]: targets, refresh_s, beats, frames_per_beat
+    lcd: dict = field(default_factory=dict)  # [lcd]: HydroShift screen settings (opt-in)
 
 
 def profiles_dir() -> Path:
@@ -135,4 +137,6 @@ def load_profile(name_or_path: str | Path) -> Profile:
         signals=list(data.get("signals", ["clock"])),
         fps=fps,
         reactions=[dict(r) for r in data.get("reaction", [])],
+        wireless=dict(data.get("wireless", {})),
+        lcd=dict(data.get("lcd", {})),
     )

@@ -1,0 +1,184 @@
+"""Wireless output and LCD packets, end to end with a dry-run transport. Nothing touches USB."""
+
+import time
+
+import numpy as np
+import pytest
+
+from podle.config import load_devices, load_profile
+from podle.outputs.wireless import WirelessOutput
+from podle.reactions import compose, make_reaction
+from podle.themes import build_params, load_theme
+from podle.wireless import packets, yuz
+from podle.wireless.aio import MAX_SAFE_PUMP_CODE, AioSettings, aio_param, aio_payload, pump_code_of
+from podle.wireless.registry import RfDevice
+from podle.wireless.transport import DryRunTransport, check_effect_packet
+
+needs_yuz = pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
+MASTER = "d6:13:7e:72:ab:3c"
+
+
+def fake_registry(devices):
+    return {
+        d.mac.lower(): RfDevice(d.mac.lower(), MASTER, 8, i + 1, d.led_count, d.name, True)
+        for i, d in enumerate(devices)
+    }
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def make_output(profile="sakura-hydroshift", **kw):
+    devices = load_devices()
+    prof = load_profile(profile)
+    theme = load_theme(prof.theme)
+    params = build_params(theme, devices, prof.palette, prof.params)
+    render = compose(theme.render, [make_reaction(r, devices) for r in prof.reactions])
+    t = DryRunTransport()
+    clock = Clock()
+    out = WirelessOutput(
+        devices, theme, render, params,
+        targets=prof.wireless.get("targets"), lcd=prof.lcd or None,
+        rf_devices=fake_registry(devices), transport_factory=lambda: t, clock=clock, **kw,
+    )
+    return out, t, clock
+
+
+def wait_idle(out, t, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end and (out._jobs or out._busy.is_set()):
+        time.sleep(0.01)
+
+
+# --- LCD packet ---------------------------------------------------------------
+
+def test_aio_param_layout():
+    s = AioSettings(design=3, brightness=70, label_rgb=(255, 158, 216), pump_code=90)
+    b = aio_param(s, cpu_temp=150, cpu_load=42.4, gpu_temp=-5, gpu_load=99)
+    assert len(b) == 32
+    assert b[0:4] == bytes([99, 42, 0, 99])  # clamped like L-Connect
+    assert b[13:17] == bytes([255, 255, 158, 216])  # label ARGB
+    assert (b[25], b[26], b[27]) == (70, 1, 3)
+    assert (b[28] << 8 | b[29]) == 90
+
+
+def test_aio_settings_reject_slow_pump():
+    with pytest.raises(ValueError):
+        AioSettings(pump_code=MAX_SAFE_PUMP_CODE + 1)
+
+
+def test_transport_guard_blocks_slow_pump_lcd_packet():
+    payload = bytearray(aio_payload(b"\x01" * 6, b"\x02" * 6, 1, 8, aio_param(AioSettings())))
+    payload[46], payload[47] = 0x05, 0xDC  # code 1500 = slowest
+    pkt = packets.usb_packets(bytes(payload), 8, 1)[0]
+    with pytest.raises(PermissionError, match="pump code"):
+        check_effect_packet(pkt)
+
+
+def test_transport_guard_allows_safe_lcd_packet():
+    payload = aio_payload(b"\x01" * 6, b"\x02" * 6, 1, 8, aio_param(AioSettings()))
+    assert pump_code_of(payload) == 90
+    for pkt in packets.usb_packets(payload, 8, 1):
+        check_effect_packet(pkt)
+
+
+# --- output ------------------------------------------------------------------
+
+def test_targets_select_pump_and_strimers():
+    out, _, _ = make_output()
+    assert sorted(d.kind for d in out.devices) == ["pump", "strimer", "strimer"]
+    assert out.lcd is not None
+
+
+@needs_yuz
+def test_tempo_loop_is_uploaded_to_each_target():
+    out, t, clock = make_output()
+    out.open()
+    try:
+        out.bind_signals({"bpm": 128.0, "bpm_conf": 0.8, "silent": 0.0, "level": 0.6, "beat": 0.0})
+        frames = {d.name: np.zeros((d.led_count, 3), np.uint8) for d in load_devices()}
+        out.send(frames)
+        wait_idle(out, t)
+    finally:
+        out.close()
+    assert out.stats.uploads == 1 and not out.stats.errors, list(out.stats.errors)
+    assert out.stats.last_bpm == 128.0
+    headers = [p for p in t.packets if p[1] == 0 and p[5] == 0x20 and p[4 + 18] == 0]
+    macs = {bytes(p[4 + 2 : 4 + 8]).hex(":") for p in headers}
+    assert macs == {d.mac.lower() for d in out.devices}
+    # loop is exactly `beats` beats long at 128 bpm
+    interval_ms = int.from_bytes(headers[0][4 + 32 : 4 + 34], "big") + headers[0][4 + 34] / 100
+    frames_n = int.from_bytes(headers[0][4 + 25 : 4 + 27], "big")
+    assert frames_n * interval_ms / 1000 == pytest.approx(8 * 60 / 128, abs=0.01)
+    assert out.stats.lcd_updates == 1
+
+
+@needs_yuz
+def test_reupload_only_when_due_or_tempo_changes():
+    out, t, clock = make_output()
+    out.open()
+    try:
+        sig = {"bpm": 120.0, "bpm_conf": 0.8, "silent": 0.0, "level": 0.5}
+        out.bind_signals(sig)
+        frames = {}
+        out.send(frames); wait_idle(out, t)
+        clock.t = 1.0
+        out.send(frames); wait_idle(out, t)
+        assert out.stats.uploads == 1  # same tempo, not due yet
+        sig["bpm"] = 140.0
+        out.send(frames); wait_idle(out, t)
+        assert out.stats.uploads == 2  # tempo changed
+        clock.t = 6.0
+        out.send(frames); wait_idle(out, t)
+        assert out.stats.uploads == 3  # refresh_s elapsed
+    finally:
+        out.close()
+
+
+@needs_yuz
+def test_silence_uploads_a_free_running_loop():
+    out, t, clock = make_output()
+    out.open()
+    try:
+        out.bind_signals({"bpm": 0.0, "bpm_conf": 0.0, "silent": 1.0, "level": 0.0})
+        out.send({}); wait_idle(out, t)
+    finally:
+        out.close()
+    assert out.stats.uploads == 1 and out.stats.last_bpm == 0.0
+
+
+def test_unbound_device_is_rejected():
+    devices = load_devices()
+    reg = fake_registry(devices)
+    pump = next(d for d in devices if d.kind == "pump")
+    reg[pump.mac.lower()] = RfDevice(pump.mac.lower(), MASTER, 8, 1, pump.led_count, "", False)
+    with pytest.raises(ValueError, match="not bound"):
+        WirelessOutput(devices, None, None, {}, targets=["pump"], rf_devices=reg)
+
+
+def test_send_is_cheap_when_nothing_is_due():
+    import tracemalloc
+
+    out, t, clock = make_output(profile="sakura-hydroshift")
+    out.lcd = None  # isolate the loop path
+    out._tempo_key = ("free",)
+    out._next_upload = 1e9
+    out.bind_signals({"silent": 1.0})
+    out.send({})
+    tracemalloc.start()
+    try:
+        before = tracemalloc.take_snapshot()
+        for _ in range(5000):
+            out.send({})
+        after = tracemalloc.take_snapshot()
+    finally:
+        tracemalloc.stop()
+    flt = [tracemalloc.Filter(False, tracemalloc.__file__)]
+    growth = sum(s.size_diff for s in after.filter_traces(flt).compare_to(before.filter_traces(flt), "filename"))
+    assert growth < 2048, growth
+    assert t.count == 0

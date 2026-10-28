@@ -1,0 +1,54 @@
+# Sakura Music on the HydroShift (ring + LCD) and both Strimers only. Fans stay on L-Connect's last effect.
+# Used by hardware test 2 (data/hardware-test-2/report.md).
+name = "Sakura HydroShift"
+theme = "sakura_frost"
+signals = ["clock", "audio"]
+fps = 30
+
+[palette]
+white = "#FFF1E6"
+pink = "#FF9ED8"
+cyan = "#5CE1E6"
+
+[params]
+strimer_brightness = 0.5
+pulse_speed = 0.12
+pump_brightness = 0.5
+
+# Strimers flash pink on every beat.
+[[reaction]]
+type = "pulse"
+source = "beat"
+targets = ["strimer"]
+color = "#FF9ED8"
+amount = 0.6
+sharpness = 2.0
+
+# The pump ring breathes with the music, but never goes below 40 %.
+[[reaction]]
+type = "intensity"
+source = "level"
+targets = ["pump"]
+floor = 0.4
+curve = 1.2
+
+[wireless]
+targets = ["pump", "strimer"]
+refresh_s = 4.0   # re-sync the loops this often
+beats = 8         # loop length in beats
+frames_per_beat = 6
+
+# HydroShift LCD (opt-in: this packet also sets pump speed; pump_code is limited to fast speeds).
+# Slots show a signal scaled to 0..99, e.g. "level*99". The labels still read CPU/GPU on the built-in designs.
+[lcd]
+design = 0
+brightness = 100
+label_color = "#FF9ED8"
+value_color = "#FFF1E6"
+unit_color = "#5CE1E6"
+cpu_temp = "level*99"
+cpu_load = "bass*99"
+gpu_temp = "mid*99"
+gpu_load = "treble*99"
+show_fan_speed = false
+pump_code = 90    # ~3000 rpm; <= 330 enforced

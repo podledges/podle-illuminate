@@ -39,7 +39,8 @@ def test_dry_run_requires_open():
 @pytest.mark.parametrize("pkt, err", [
     (bytes(63), ValueError),
     (bytes([0x16]) + bytes(63), PermissionError),  # CloseSenderUsb-style command
-    (bytes([0x10, 0, 8, 1, 0x12, 0x21]) + bytes(58), PermissionError),  # RF payload that isn't an effect
+    (bytes([0x10, 0, 8, 1, 0x12, 0x23]) + bytes(58), PermissionError),  # close-wifi command
+    (bytes([0x10, 0, 8, 1, 0x12, 0x15]) + bytes(58), PermissionError),  # SaveConfig broadcast
     (bytes([0x10, 4, 8, 1]) + bytes(60), ValueError),
 ])
 def test_guard_rejects_non_effect_packets(pkt, err):

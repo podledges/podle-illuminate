@@ -1,0 +1,251 @@
+"""Wireless output: tempo-synced loops for the Lian Li wireless devices, plus the HydroShift LCD.
+
+The devices can't take per-frame updates; they loop an uploaded animation. So instead of sending
+every engine frame, this output:
+
+1. checks once per tick whether an upload is due (tempo changed, or `refresh_s` elapsed);
+2. if so, renders `beats` beats of animation at the detected BPM (theme + reactions, with a
+   synthetic beat at that tempo) into a preallocated loop buffer, on the engine thread;
+3. hands the loop to a background worker that compresses and uploads it, device by device.
+
+With `lcd` settings it also sends the HydroShift LCD block every `lcd_interval` seconds.
+Dry-run unless `send=True`; see `podle.wireless.transport` for the safety guards.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Callable
+
+import numpy as np
+
+from podle.config import Device
+from podle.loop import LoopBuffer, fit_to_loop
+from podle.signals.fake_audio import FakeAudio
+from podle.wireless import registry
+from podle.wireless.aio import AioSettings, aio_param, aio_payload
+from podle.wireless.effect import from_loop
+from podle.wireless.packets import EffectHeader, new_effect_index, parse_mac, upload_plan, usb_packets
+from podle.wireless.transport import DryRunTransport, UsbTransport, execute
+
+LCD_SLOTS = ("cpu_temp", "cpu_load", "gpu_temp", "gpu_load")
+
+
+@dataclass
+class WirelessStats:
+    uploads: int = 0
+    lcd_updates: int = 0
+    last_upload_ms: float = 0.0
+    last_bpm: float = 0.0
+    errors: deque = field(default_factory=lambda: deque(maxlen=20))
+
+
+class WirelessOutput:
+    name = "wireless"
+
+    def __init__(
+        self,
+        devices: list[Device],
+        theme,
+        render: Callable,
+        params: dict,
+        *,
+        targets: list[str] | None = None,
+        send: bool = False,
+        refresh_s: float = 4.0,
+        beats: int = 8,
+        frames_per_beat: int = 6,
+        min_conf: float = 0.3,
+        lcd: dict | None = None,
+        lcd_interval: float = 1.0,
+        rf_devices: dict[str, registry.RfDevice] | None = None,
+        transport_factory: Callable | None = None,
+        clock: Callable[[], float] = time.perf_counter,
+    ):
+        self.devices = [d for d in devices if not targets or {d.kind, d.role, d.name} & set(targets)]
+        if not self.devices:
+            raise ValueError(f"wireless targets {targets} match no device")
+        rf = rf_devices if rf_devices is not None else registry.load()
+        self.rf = {}
+        for d in self.devices:
+            r = rf.get(d.mac.lower())
+            if r is None or not r.bound:
+                raise ValueError(f"{d.name} ({d.mac}) is not bound in L-Connect")
+            if r.led_num != d.led_count:
+                raise ValueError(f"{d.name}: devices.toml has {d.led_count} LEDs, L-Connect has {r.led_num}")
+            self.rf[d.name] = r
+        masters = {r.master_mac for r in self.rf.values()}
+        if len(masters) != 1:
+            raise ValueError(f"targets span several masters: {masters}")
+        self.master_mac = masters.pop()
+        self.channel = next(iter(self.rf.values())).channel
+
+        self.theme, self.params, self.send_for_real = theme, params, send
+        self._looper = SimpleNamespace(render=render)  # theme + reactions, as LoopBuffer expects
+        self.refresh_s, self.beats, self.min_conf = refresh_s, beats, min_conf
+        self.buf = LoopBuffer(self.devices, frames=beats * frames_per_beat, interval=0.1)
+        self._fake = FakeAudio()
+
+        self.pump = next((d for d in self.devices if d.kind == "pump"), None)
+        self.lcd = self._lcd_settings(lcd) if lcd and self.pump else None
+        self.lcd_slots = {k: (lcd or {}).get(k) for k in LCD_SLOTS}
+        self.lcd_interval = lcd_interval
+
+        self.signals: dict = {}
+        self.stats = WirelessStats()
+        self._clock = clock
+        self._factory = transport_factory or (
+            (lambda: UsbTransport.for_master(self.master_mac, self.channel)) if send else DryRunTransport
+        )
+        self._transport = None
+        self._next_upload = 0.0
+        self._next_lcd = 0.0
+        self._tempo_key: tuple | None = None
+        self._jobs: deque = deque(maxlen=2)  # bounded: newest work wins
+        self._wake = threading.Event()
+        self._busy = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # -- Output interface ----------------------------------------------------------
+    def bind_signals(self, values: dict) -> None:
+        """The engine's live signal dict (read at upload time)."""
+        self.signals = values
+
+    def open(self) -> None:
+        t = self._factory()  # UsbTransport.for_master returns it already open
+        if isinstance(t, DryRunTransport) and not t.is_open:
+            t.open()
+        self._transport = t
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._worker, name="podle-wireless", daemon=True)
+        self._thread.start()
+
+    def send(self, frames: dict[str, np.ndarray]) -> None:
+        now = self._clock()
+        if now >= self._next_lcd and self.lcd is not None:
+            self._next_lcd = now + self.lcd_interval
+            self._queue(("lcd", self._lcd_packet()))
+        if self._busy.is_set():
+            return
+        key = self._tempo()
+        # Re-sync tempo loops every refresh_s; a free-running (no-tempo) loop only needs uploading once.
+        if key != self._tempo_key or (key[0] == "bpm" and now >= self._next_upload):
+            self._tempo_key = key
+            self._next_upload = now + self.refresh_s
+            self._queue(("loop", self._render_loop(key)))
+
+    def close(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+            self._thread = None
+        if self._transport is not None:
+            self._transport.close()
+            self._transport = None
+
+    # -- rendering (engine thread) ------------------------------------------------
+    def _tempo(self) -> tuple:
+        s = self.signals
+        if s.get("silent", 0.0) >= 1.0 or s.get("bpm_conf", 0.0) < self.min_conf or s.get("bpm", 0.0) <= 0:
+            return ("free",)
+        return ("bpm", round(s["bpm"]))
+
+    def _render_loop(self, key: tuple) -> tuple[float, dict[str, bytes]]:
+        snapshot = dict(self.signals)
+        if key[0] == "bpm":
+            bpm = float(key[1])
+            self._fake.bpm = bpm
+            self.buf.interval = self.beats * 60.0 / bpm / self.buf.frames
+            fake = self._fake
+
+            def at(t):
+                v = dict(snapshot)
+                v.update(fake.at(t))  # beat/bass/... locked to the tempo
+                return v
+        else:
+            bpm = 0.0
+            self.buf.interval = 0.1
+            snapshot["beat"] = 0.0
+
+            def at(t):
+                return snapshot
+        params = fit_to_loop(self.theme, self.params, self.buf.period)
+        data = self.buf.render(self._looper, params, signals_at=at)
+        self.stats.last_bpm = bpm
+        # Copy out: the worker compresses while the next render may reuse the buffer.
+        return self.buf.interval, {name: arr.copy() for name, arr in data.items()}
+
+    def _lcd_settings(self, cfg: dict) -> AioSettings:
+        def rgb(key, default):
+            h = cfg.get(key)
+            return tuple(int(h.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)) if h else default
+
+        allowed = {"design", "brightness", "rotation", "page_seconds", "pump_code"} | {f"show_{k}" for k in (*LCD_SLOTS, "fan_speed", "pump_temp")}
+        kw = {k: v for k, v in cfg.items() if k in allowed}
+        return AioSettings(
+            label_rgb=rgb("label_color", (255, 255, 255)),
+            value_rgb=rgb("value_color", (255, 255, 255)),
+            unit_rgb=rgb("unit_color", (255, 255, 255)),
+            **kw,
+        )
+
+    def _lcd_packet(self) -> bytes:
+        s = self.signals
+        vals = {}
+        for slot, src in self.lcd_slots.items():
+            if not src:
+                vals[slot] = 0.0
+                continue
+            key, _, scale = str(src).partition("*")
+            vals[slot] = float(s.get(key.strip(), 0.0)) * (float(scale) if scale else 1.0)
+        r = self.rf[self.pump.name]
+        param = aio_param(self.lcd, **vals)
+        return aio_payload(parse_mac(r.mac), parse_mac(r.master_mac), r.rx_type, r.channel, param)
+
+    def _queue(self, job) -> None:
+        self._jobs.append(job)
+        self._wake.set()
+
+    # -- worker thread ------------------------------------------------------------
+    def _worker(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(0.5)
+            self._wake.clear()
+            while self._jobs and not self._stop.is_set():
+                kind, payload = self._jobs.popleft()
+                self._busy.set()
+                try:
+                    if kind == "loop":
+                        self._upload(*payload)
+                    else:
+                        r = self.rf[self.pump.name]
+                        for pkt in usb_packets(payload, r.channel, r.rx_type):
+                            self._transport.write(pkt)
+                        self.stats.lcd_updates += 1
+                except Exception as e:  # keep running; surface in stats
+                    self.stats.errors.append(f"{kind}: {type(e).__name__}: {e}")
+                finally:
+                    self._busy.clear()
+
+    def _upload(self, interval_s: float, loops: dict[str, np.ndarray]) -> None:
+        start = time.perf_counter()
+        for d in self.devices:
+            r = self.rf[d.name]
+            eff = from_loop(loops[d.name], interval_s * 1000.0, new_effect_index())
+            h = EffectHeader(
+                device_mac=parse_mac(r.mac),
+                master_mac=parse_mac(r.master_mac),
+                effect_index=eff.effect_index,
+                total_frame=eff.total_frame,
+                led_num=eff.led_num,
+                interval_ms=eff.interval_ms,
+            )
+            execute(upload_plan(h, eff.compressed, r.channel, r.rx_type), self._transport)
+        self.stats.uploads += 1
+        self.stats.last_upload_ms = (time.perf_counter() - start) * 1000.0
