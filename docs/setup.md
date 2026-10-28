@@ -34,7 +34,7 @@ Ctrl+C stops. These only drive the browser preview; the PC lights are untouched 
 ## Make your own
 - **New profile:** copy `profiles/sakura-music.toml` and change the theme, palette, or reactions.
 - **New reaction:** copy `src/podle/reactions/intensity.py`, rename it, and edit `apply`. Use it with `type = "<file name>"`.
-- **New theme:** see `docs/THEMES.md`.
+- **New theme:** see `docs/themes.md`.
 - **Reaction sources** (any signal key): `level bass mid treble beat onset band0..band7` (system audio),
   `app.<group>` (one app's volume), `focus.<group>` (1 while that app is in front).
 

@@ -28,7 +28,7 @@ Findings about how L-Connect 3 (v2.1.29) drives the wireless devices. Newest fir
   - `0x12 0x29` (wireless theme)
   - `0x12 0x21` / `0x12 0x22` (AIO info and pictures)
   - `0x16` (close USB)
-- Test plan: `docs/HARDWARE_TEST_1.md`.
+- Test plan: `data/hardware-test-1/report.md`.
 
 ## 2026-10-29: offline encoder built (`src/podle/wireless/`)
 - `yuz.py`: ctypes wrapper around L-Connect's `yuz.dll`. **All 7 saved effects decode, and re-encode

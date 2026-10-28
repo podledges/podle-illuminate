@@ -1,7 +1,7 @@
 """Pure packet builders for the Lian Li wireless RGB effect upload.
 
 Mirrors ``MasterDevice.SyncRgbData`` / ``SendRfData`` in L-Connect 3 v2.1.29
-(see NOTES.md). Nothing here touches USB: the output is an ``UploadPlan``
+(see data/wireless-protocol/report.md). Nothing here touches USB: the output is an ``UploadPlan``
 that a transport can replay. Only effect packets (``0x12 0x20``) are built;
 fan/pump PWM commands are deliberately not implemented.
 """

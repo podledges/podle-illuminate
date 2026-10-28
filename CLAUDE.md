@@ -3,7 +3,30 @@
 Audio-reactive lighting for the user's Lian Li PC, with switchable profiles/themes and room to add
 other signal sources later (temperatures, game events, webhooks). Keep it simple, efficient, and leak-free.
 
-Full plan: `C:\Users\ayden\.claude\plans\robust-gathering-duckling.md`. Protocol findings: `NOTES.md`.
+Full plan: `C:/Users/ayden/.claude/plans/robust-gathering-duckling.md`.
+Protocol findings: `data/wireless-protocol/report.md`.
+
+## Project conventions
+### Directory contract
+- `docs/`: durable, checked-in documentation a human reads (architecture, configuration, contracts).
+  One topic per file.
+  Edit deliberately; it is not a scratchpad.
+- `data/`: generated output (investigation reports, findings, analysis artifacts).
+  One folder per piece of work: `data/<short-kebab-id>/report.md`.
+- Source code lives where the language expects it (`src/podle/`, `tests/`), never in `docs/` or `data/`.
+- Never scatter reports, notes, or scratch files in the repo root.
+
+### Writing rules
+- One sentence per line in markdown, for clean diffs.
+- Point at the authoritative file instead of restating it.
+
+### Windows rules (this machine)
+- Always use forward slashes in paths (`data/my-report/report.md`).
+- Never use `: * ? " < > |` in a filename. Timestamps look like `2026-10-28T1430`.
+- Keep paths short; deep nesting under a long project path hits the 260-character limit.
+- The filesystem is case-insensitive, so lowercase every new file and folder name (`CLAUDE.md` excepted).
+- Shell commands run through Git Bash, not PowerShell or cmd.
+- Scripts in the repo keep LF line endings (enforced by `.gitattributes`).
 
 ## Environment
 - Native Windows 11, Python 3.12 (64-bit). Run hardware-facing code on Windows, not WSL2:
@@ -33,7 +56,7 @@ Full plan: `C:\Users\ayden\.claude\plans\robust-gathering-duckling.md`. Protocol
 - Signals: `audio` (WASAPI loopback, with tempo and beats), `app_audio` (per-app volume meters), `focus` (foreground app),
   `clock`, `fake_audio`.
 - `src/podle/outputs/`: `open()`, `send(frames)`, `close()`. Outputs: `preview` (browser), `lconnect`, `wireless`.
-- CLI: `illuminate list | run <profile> --output <name> | monitor [signals]`. Setup and commands: `docs/SETUP.md`.
+- CLI: `illuminate list | run <profile> --output <name> | monitor [signals]`. Setup and commands: `docs/setup.md`.
 - Mode switching (decided): L-Connect stays in charge by default, and audio mode takes over the dongle when rules say so.
   Rules, based on the focused app, are not built yet.
 
@@ -43,7 +66,7 @@ Full plan: `C:\Users\ayden\.claude\plans\robust-gathering-duckling.md`. Protocol
 - Never flash or update firmware. Never send raw packets to hardware without the user's explicit OK.
 - Don't run our wireless output and L-Connect at the same time. Both would talk to the same devices.
 - Hardware changes are verified by the user's eyes. Change one thing at a time.
-- Record protocol discoveries in `NOTES.md`.
+- Record protocol discoveries in `data/wireless-protocol/report.md` (new topics get their own `data/<id>/report.md`).
 
 ## Sakura Frost reference palette
 Warm white `#FFF1E6`, blush pink `#FF9ED8`, ice cyan `#5CE1E6`.
