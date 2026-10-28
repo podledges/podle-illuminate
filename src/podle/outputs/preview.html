@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PodleIlluminate preview</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #07080c; color: #c9cfdb; font: 13px/1.4 system-ui, sans-serif; }
+  header { display: flex; gap: 16px; align-items: baseline; padding: 14px 20px; border-bottom: 1px solid #1a1d26; }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0; color: #eef1f7; }
+  #status { color: #7d8597; }
+  #status.live { color: #6fd39a; }
+  main { display: flex; flex-wrap: wrap; gap: 16px; padding: 20px; align-items: flex-start; }
+  .card { background: #0d0f15; border: 1px solid #1a1d26; border-radius: 10px; padding: 10px 12px 12px; min-width: 0; }
+  .card .name { font-weight: 600; color: #e6e9f0; }
+  .card .meta { color: #6b7385; font-size: 11px; margin-bottom: 8px; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<header><h1>PodleIlluminate preview</h1><span id="status">connecting…</span><span id="fps"></span></header>
+<main id="devices"></main>
+<script>
+const DPR = window.devicePixelRatio || 1;
+const views = [];
+
+function card(dev, w, h) {
+  const el = document.createElement("div");
+  el.className = "card";
+  const extra = dev.kind === "fans" ? `${dev.segments} fans × ${dev.per_segment}` :
+                dev.kind === "strimer" ? `${dev.segments} rows × ${dev.per_segment}` : `ring of ${dev.led_count}`;
+  el.innerHTML = `<div class="name">${dev.name}</div><div class="meta">${dev.kind}${dev.role && dev.role !== dev.kind ? " · " + dev.role : ""} · ${extra} LEDs</div>`;
+  const c = document.createElement("canvas");
+  c.width = w * DPR; c.height = h * DPR; c.style.width = w + "px"; c.style.height = h + "px";
+  el.appendChild(c);
+  document.getElementById("devices").appendChild(el);
+  const ctx = c.getContext("2d");
+  ctx.scale(DPR, DPR);
+  return ctx;
+}
+
+// Returns per-LED [x, y] positions plus a function that draws the static body under the LEDs.
+function geometry(dev) {
+  const pts = [];
+  if (dev.kind === "pump") {
+    const w = 210, h = 210, cx = w / 2, cy = h / 2, r = 82;
+    for (let i = 0; i < dev.led_count; i++) {
+      const a = i / dev.led_count * 2 * Math.PI - Math.PI / 2;
+      pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+    return { w, h, pts, dot: 5, body(ctx) {
+      ctx.fillStyle = "#11141c"; ctx.beginPath(); ctx.arc(cx, cy, r + 14, 0, 7); ctx.fill();
+      ctx.fillStyle = "#05060a"; ctx.beginPath(); ctx.arc(cx, cy, r - 14, 0, 7); ctx.fill();
+      ctx.fillStyle = "#3a4152"; ctx.font = "11px system-ui"; ctx.textAlign = "center"; ctx.fillText("LCD", cx, cy + 4);
+    }};
+  }
+  if (dev.kind === "fans") {
+    const s = 170, gap = 12, w = dev.segments * (s + gap) - gap, h = s, r = s * 0.40;
+    for (let f = 0; f < dev.segments; f++) {
+      const cx = f * (s + gap) + s / 2, cy = h / 2;
+      for (let i = 0; i < dev.per_segment; i++) {
+        const a = i / dev.per_segment * 2 * Math.PI - Math.PI / 2;
+        pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+      }
+    }
+    return { w, h, pts, dot: 4.5, body(ctx) {
+      for (let f = 0; f < dev.segments; f++) {
+        const x = f * (s + gap), cx = x + s / 2, cy = h / 2;
+        ctx.fillStyle = "#12151d"; ctx.beginPath(); ctx.roundRect(x, 0, s, s, 14); ctx.fill();
+        ctx.fillStyle = "#07080c"; ctx.beginPath(); ctx.arc(cx, cy, r - 9, 0, 7); ctx.fill();
+        ctx.fillStyle = "#171a23"; ctx.beginPath(); ctx.arc(cx, cy, r * 0.32, 0, 7); ctx.fill();
+      }
+    }};
+  }
+  // strimer: rows of LEDs along a cable
+  const dx = 15, dy = 15, pad = 14, w = pad * 2 + (dev.per_segment - 1) * dx, h = pad * 2 + (dev.segments - 1) * dy;
+  for (let row = 0; row < dev.segments; row++)
+    for (let col = 0; col < dev.per_segment; col++) pts.push([pad + col * dx, pad + row * dy]);
+  return { w, h, pts, dot: 4, body(ctx) {
+    ctx.fillStyle = "#12151d"; ctx.beginPath(); ctx.roundRect(0, 0, w, h, 10); ctx.fill();
+  }};
+}
+
+function draw(v, rgb) {
+  const { ctx, g, offset } = v;
+  ctx.globalCompositeOperation = "source-over";
+  ctx.filter = "none";
+  ctx.clearRect(0, 0, g.w, g.h);
+  g.body(ctx);
+  // glow pass, then the LEDs themselves
+  ctx.globalCompositeOperation = "lighter";
+  ctx.filter = "blur(7px)";
+  for (const pass of [g.dot * 2.6, g.dot]) {
+    for (let i = 0; i < g.pts.length; i++) {
+      const k = (offset + i) * 3;
+      ctx.fillStyle = `rgb(${rgb[k]},${rgb[k + 1]},${rgb[k + 2]})`;
+      ctx.beginPath(); ctx.arc(g.pts[i][0], g.pts[i][1], pass, 0, 7); ctx.fill();
+    }
+    ctx.filter = "none";
+  }
+}
+
+async function main() {
+  const layout = await (await fetch("/layout")).json();
+  for (const dev of layout.devices) {
+    const g = geometry(dev);
+    views.push({ ctx: card(dev, g.w, g.h), g, offset: dev.offset });
+  }
+  const status = document.getElementById("status"), fpsEl = document.getElementById("fps");
+  let latest = null, frames = 0, lastFpsAt = performance.now();
+  const es = new EventSource("/stream");
+  es.onopen = () => { status.textContent = "live"; status.className = "live"; };
+  es.onerror = () => { status.textContent = "disconnected (is `illuminate run` still going?)"; status.className = ""; };
+  es.onmessage = (e) => { latest = e.data; frames++; };
+  (function loop() {
+    if (latest !== null) {
+      const bin = atob(latest), rgb = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) rgb[i] = bin.charCodeAt(i);
+      latest = null;
+      for (const v of views) draw(v, rgb);
+    }
+    const now = performance.now();
+    if (now - lastFpsAt > 1000) { fpsEl.textContent = `${frames} fps`; frames = 0; lastFpsAt = now; }
+    requestAnimationFrame(loop);
+  })();
+}
+main();
+</script>
+</body>
+</html>

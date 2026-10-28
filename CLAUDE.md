@@ -1,0 +1,45 @@
+# PodleIlluminate
+
+Audio-reactive lighting for the user's Lian Li PC, with switchable profiles/themes and room to add
+other signal sources later (temperatures, game events, webhooks). Keep it simple, efficient, and leak-free.
+
+Full plan: `C:\Users\ayden\.claude\plans\robust-gathering-duckling.md`. Protocol findings: `NOTES.md`.
+
+## Environment
+- Native Windows 11, Python 3.12 (64-bit). Run hardware-facing code on Windows, not WSL2:
+  WSL2 can't see the USB devices without `usbipd-win`, which would disconnect them from L-Connect.
+- L-Connect 3 v2.1.29 at `C:\Program Files\Lian-Li\L-Connect 3`. Data in `C:\ProgramData\Lian-Li\L-Connect 3`.
+- A backup of L-Connect's data is in `backups/lconnect-2026-10-29/`. Restore from it if L-Connect misbehaves.
+
+## Hardware (all on the Lian Li wireless controller, "LWireless")
+| Name | MAC | Kind |
+|---|---|---|
+| HS II S1 | 12:0e:e4:e5:66:e1 | HydroShift II pump (ring + LCD) |
+| StrimerW_2 | 4c:48:ef:72:ab:e1 | GPU Strimer |
+| StrimerW_7 | 81:fc:13:50:6c:e1 | 24-pin Strimer |
+| TL W_LCDG3 | c5:94:53:62:32:e1 | 2 TL fans (LCD) |
+| TL W_G4 | c2:a7:d8:e5:66:e1 | 3 TL fans |
+| TL W_LCDG5 | b1:10:dc:62:32:e1 | 2 TL fans (LCD) |
+| TL W_LCDG6 | 32:d6:ee:72:ab:3c | 3 TL fans (LCD) |
+
+## Architecture
+`signals → engine (fixed-rate loop) → theme.render() → preallocated frame buffers → outputs`
+- `src/podle/signals/`: `start()`, `stop()`, and `read()`, which never blocks. Each signal runs on its own thread with bounded buffers.
+- `src/podle/themes/<name>.py`: `render(t, signals, params, out)`, which writes in place. One file = one theme.
+- `profiles/<name>.toml`: theme + palette + params.
+- `src/podle/outputs/`: `open()`, `send(frames)`, `close()`. Outputs: `preview` (browser), `lconnect`, `wireless`.
+- CLI: `illuminate list | run <profile> --output <name>`.
+
+## Rules
+- No allocation in the render/send hot path. Preallocate buffers, use bounded queues, and wrap
+  every `open()` in `try/finally`. `tests/` includes a `tracemalloc` no-growth test, so keep it passing.
+- Never flash or update firmware. Never send raw packets to hardware without the user's explicit OK.
+- Don't run our wireless output and L-Connect at the same time. Both would talk to the same devices.
+- Hardware changes are verified by the user's eyes. Change one thing at a time.
+- Record protocol discoveries in `NOTES.md`.
+
+## Sakura Frost reference palette
+Warm white `#FFF1E6`, blush pink `#FF9ED8`, ice cyan `#5CE1E6`.
+- Fans: flow white↔pink, slow, 60%.
+- Strimers: pink pulse over a white base, 40–50%, GPU and 24-pin in opposite directions.
+- Pump ring: static cyan, 50%.

@@ -1,0 +1,14 @@
+name = "Glacier Aurora"
+theme = "glacier_aurora"
+signals = ["clock"]
+fps = 30
+
+[palette]
+deep = "#0B2A7A"
+ice = "#4FC3F7"
+aurora = "#2EF2B0"
+
+[params]
+brightness = 0.55
+drift = 0.025
+aurora_drift = 0.04

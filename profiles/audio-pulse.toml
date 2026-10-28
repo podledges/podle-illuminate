@@ -1,0 +1,15 @@
+# Uses synthetic audio until the real WASAPI signal lands (Phase 2): swap "fake_audio" for it then.
+name = "Audio Pulse"
+theme = "audio_pulse"
+signals = ["clock", "fake_audio"]
+fps = 30
+
+[palette]
+cool = "#2D5BFF"
+hot = "#FF2D6F"
+flash = "#FFFFFF"
+
+[params]
+floor = 0.12
+max_brightness = 0.9
+flash = 0.45

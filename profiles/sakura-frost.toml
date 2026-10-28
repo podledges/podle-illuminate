@@ -1,0 +1,17 @@
+# Sakura Frost: the reference look (see CLAUDE.md).
+name = "Sakura Frost"
+theme = "sakura_frost"
+signals = ["clock"]
+fps = 30
+
+[palette]
+white = "#FFF1E6"   # warm white
+pink = "#FF9ED8"    # blush pink
+cyan = "#5CE1E6"    # ice cyan
+
+[params]
+fan_brightness = 0.6
+fan_speed = 0.05
+strimer_brightness = 0.45
+pulse_speed = 0.12
+pump_brightness = 0.5

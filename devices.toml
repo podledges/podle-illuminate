@@ -1,0 +1,60 @@
+# Wireless devices on the Lian Li "LWireless" controller.
+#
+# kind      pump | fans | strimer
+# segments  fans: number of fans in the group; strimer: number of LED rows; pump: 1
+# role      free-form tag themes can use ("gpu", "atx", ...)
+#
+# led_count values are real (from L-Connect's savedDevices.config, 2026-10-29).
+# TODO(phase0): the LED *ordering* and the strimer row counts are still guesses. LEDs are assumed
+# segment-major (all of fan 0, then fan 1; or strimer row 0, then row 1), each segment running in one direction.
+
+[[device]]
+name = "HS II S1"
+mac = "12:0e:e4:e5:66:e1"
+kind = "pump"
+role = "pump"
+led_count = 24
+
+[[device]]
+name = "StrimerW_2"
+mac = "4c:48:ef:72:ab:e1"
+kind = "strimer"
+role = "gpu"
+segments = 6          # TODO(phase0): row count is a guess
+led_count = 174       # 6 x 29
+
+[[device]]
+name = "StrimerW_7"
+mac = "81:fc:13:50:6c:e1"
+kind = "strimer"
+role = "atx"
+segments = 6          # TODO(phase0): row count is a guess
+led_count = 132       # 6 x 22
+
+[[device]]
+name = "TL W_LCDG3"
+mac = "c5:94:53:62:32:e1"
+kind = "fans"
+segments = 2
+led_count = 52        # 26 per fan
+
+[[device]]
+name = "TL W_G4"
+mac = "c2:a7:d8:e5:66:e1"
+kind = "fans"
+segments = 3
+led_count = 78        # 26 per fan
+
+[[device]]
+name = "TL W_LCDG5"
+mac = "b1:10:dc:62:32:e1"
+kind = "fans"
+segments = 2
+led_count = 52        # 26 per fan
+
+[[device]]
+name = "TL W_LCDG6"
+mac = "32:d6:ee:72:ab:3c"
+kind = "fans"
+segments = 3
+led_count = 78        # 26 per fan
