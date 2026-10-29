@@ -67,6 +67,12 @@ class WirelessPartialUploadError(WirelessUploadError):
     pass
 
 
+class _DeviceUploadError(RuntimeError):
+    def __init__(self, transmission_started: bool):
+        super().__init__("device upload failed")
+        self.transmission_started = transmission_started
+
+
 @dataclass
 class _Retarget:
     theme: object
@@ -151,6 +157,7 @@ class WirelessOutput:
         self._tempo_key: tuple | None = None
         self._jobs: dict = {}  # one slot per kind ("lcd", "loop"): newest wins, and LCD updates never push out a loop
         self._jobs_lock = threading.Lock()
+        self._transport_lock = threading.Lock()
         self._wake = threading.Event()
         self._busy = threading.Event()
         self._suspended = threading.Event()
@@ -257,9 +264,10 @@ class WirelessOutput:
             raise
 
     def upload_current(self) -> None:
-        if self._transport is None:
-            names = ", ".join(d.name for d in self.devices)
-            raise WirelessUploadError(f"wireless profile was not applied to devices: {names}")
+        with self._transport_lock:
+            if self._transport is None:
+                names = ", ".join(d.name for d in self.devices)
+                raise WirelessUploadError(f"wireless profile was not applied to devices: {names}")
         if self.settle_s > 0:
             time.sleep(self.settle_s)
         key = self._tempo()
@@ -270,7 +278,15 @@ class WirelessOutput:
             self.pump,
             self._lcd_packet_for(self.lcd, self.lcd_slots, self.pump, self.rf, self.signals),
         )
-        self._upload_devices(self.devices, self.rf, interval, loops, lcd=lcd, confirmed_switch=True)
+        with self._transport_lock:
+            if self._transport is None:
+                names = ", ".join(d.name for d in self.devices)
+                raise WirelessUploadError(f"wireless profile was not applied to devices: {names}")
+            self._busy.set()
+            try:
+                self._upload_devices(self.devices, self.rf, interval, loops, lcd=lcd, confirmed_switch=True)
+            finally:
+                self._busy.clear()
         self._tempo_key = key
         self._next_upload = self._clock() + self.refresh_s
         self._next_lcd = self._clock() + self.lcd_interval if lcd is not None else 0.0
@@ -278,9 +294,10 @@ class WirelessOutput:
         self.stats.last_bpm = bpm
 
     def wait_for_retarget_upload(self, plan: _Retarget) -> None:
-        if self._transport is None:
-            names = ", ".join(d.name for d in plan.devices)
-            raise WirelessUploadError(f"wireless profile was not applied to devices: {names}")
+        with self._transport_lock:
+            if self._transport is None:
+                names = ", ".join(d.name for d in plan.devices)
+                raise WirelessUploadError(f"wireless profile was not applied to devices: {names}")
         if self.settle_s > 0:
             time.sleep(self.settle_s)
 
@@ -296,14 +313,22 @@ class WirelessOutput:
         return _RenderedRetarget(key, interval, loops, bpm, lcd)
 
     def upload_retarget(self, plan: _Retarget, rendered: _RenderedRetarget) -> None:
-        self._upload_devices(
-            plan.devices,
-            plan.rf,
-            rendered.interval,
-            rendered.loops,
-            lcd=rendered.lcd,
-            confirmed_switch=True,
-        )
+        with self._transport_lock:
+            if self._transport is None:
+                names = ", ".join(d.name for d in plan.devices)
+                raise WirelessUploadError(f"wireless profile was not applied to devices: {names}")
+            self._busy.set()
+            try:
+                self._upload_devices(
+                    plan.devices,
+                    plan.rf,
+                    rendered.interval,
+                    rendered.loops,
+                    lcd=rendered.lcd,
+                    confirmed_switch=True,
+                )
+            finally:
+                self._busy.clear()
         plan.tempo_key = rendered.key
         plan.next_upload = self._clock() + plan.refresh_s
         plan.next_lcd = self._clock() + self.lcd_interval if rendered.lcd is not None else 0.0
@@ -346,12 +371,14 @@ class WirelessOutput:
     def close(self) -> None:
         self._stop.set()
         self._wake.set()
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
+        thread = self._thread
+        with self._transport_lock:
+            if self._transport is not None:
+                self._transport.close()
+                self._transport = None
+        if thread is not None:
+            thread.join(timeout=5.0)
             self._thread = None
-        if self._transport is not None:
-            self._transport.close()
-            self._transport = None
 
     # -- rendering (engine thread) ------------------------------------------------
     def _tempo(self, signals: dict | None = None) -> tuple:
@@ -465,16 +492,20 @@ class WirelessOutput:
                     if self._suspended.is_set() or not self._jobs:
                         break
                     kind, payload = self._jobs.pop("lcd", None) or self._jobs.pop("loop")
-                    self._busy.set()
                 try:
-                    if kind == "loop":
-                        self._upload(*payload)
-                    else:
-                        self._write_lcd(self.pump, self.rf, payload)
+                    with self._transport_lock:
+                        self._busy.set()
+                        try:
+                            if self._stop.is_set() or self._suspended.is_set() or self._transport is None:
+                                continue
+                            if kind == "loop":
+                                self._upload(*payload)
+                            else:
+                                self._write_lcd(self.pump, self.rf, payload)
+                        finally:
+                            self._busy.clear()
                 except Exception as e:  # keep running; surface in stats
                     self.stats.errors.append(f"{kind}: {type(e).__name__}: {e}")
-                finally:
-                    self._busy.clear()
 
     def _upload(self, interval_s: float, loops: dict[str, np.ndarray]) -> None:
         self._upload_devices(self.devices, self.rf, interval_s, loops)
@@ -500,6 +531,8 @@ class WirelessOutput:
                     self._write_lcd(lcd[0], rf, lcd[1])
                 completed.append(d.name)
             except Exception as e:
+                if isinstance(e, _DeviceUploadError) and e.transmission_started:
+                    touched.append(d.name)
                 missing = [item.name for item in devices[i:]]
                 if confirmed_switch and touched:
                     received = ", ".join(completed) or "none"
@@ -527,13 +560,26 @@ class WirelessOutput:
         self.stats.lcd_updates += 1
 
     def _upload_device(self, device: Device, rf, interval_s: float, loop: np.ndarray) -> None:
-        eff = from_loop(loop, interval_s * 1000.0, new_effect_index())
-        h = EffectHeader(
-            device_mac=parse_mac(rf.mac),
-            master_mac=parse_mac(rf.master_mac),
-            effect_index=eff.effect_index,
-            total_frame=eff.total_frame,
-            led_num=eff.led_num,
-            interval_ms=eff.interval_ms,
-        )
-        execute(upload_plan(h, eff.compressed, rf.channel, rf.rx_type), self._transport)
+        transmission_started = False
+
+        def mark_transmission_started() -> None:
+            nonlocal transmission_started
+            transmission_started = True
+
+        try:
+            eff = from_loop(loop, interval_s * 1000.0, new_effect_index())
+            h = EffectHeader(
+                device_mac=parse_mac(rf.mac),
+                master_mac=parse_mac(rf.master_mac),
+                effect_index=eff.effect_index,
+                total_frame=eff.total_frame,
+                led_num=eff.led_num,
+                interval_ms=eff.interval_ms,
+            )
+            execute(
+                upload_plan(h, eff.compressed, rf.channel, rf.rx_type),
+                self._transport,
+                before_write=mark_transmission_started,
+            )
+        except Exception as e:
+            raise _DeviceUploadError(transmission_started) from e
