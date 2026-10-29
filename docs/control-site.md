@@ -2,8 +2,7 @@
 
 A local website for switching and tweaking lighting profiles across every L-Connect device in the case.
 Decided in a grilling session on 2026-10-29.
-Status: spec agreed and filed as GitHub issues; nothing built yet.
-Next steps and open items: `data/control-site-handover/report.md`.
+Status: the web scaffold, `illuminate serve`, and profile switching (#3–#5) are built; palette editing (#6) and later issues remain planned.
 
 ## Goal
 - One place to switch profiles, adjust their colours, and see the case light up.
@@ -47,7 +46,7 @@ Next steps and open items: `data/control-site-handover/report.md`.
 - Firmware changes of any kind.
 
 ## Architecture
-- New command `illuminate serve`: one long-running process that owns the engine, serves the site, and swaps profiles live.
+- `illuminate serve` is one long-running process that owns the engine, serves the site, and swaps profiles live.
 - Grows out of the stdlib `ThreadingHTTPServer` in `src/podle/outputs/preview.py`, adding no new Python dependencies.
 - Profile swaps reuse preallocated buffers; the `tracemalloc` no-growth test must cover a swap loop.
 - Small JSON API, roughly:
@@ -99,7 +98,7 @@ Positions combine the round 2 form with the photo.
   - The RAM / motherboard RGB.
   These are candidates for the v2 "other RGB" item.
 
-## Automated checks (GitHub Actions)
+## Planned automated checks (GitHub Actions)
 - On every push and pull request: Windows, Python 3.12, `pytest` including the no-growth test, with hardware tests skipped.
 - A second step rebuilds the CSS in `web/` and fails if it differs from the committed file.
 

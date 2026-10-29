@@ -29,7 +29,9 @@
       <span class="text-xs font-mono opacity-50" id="count"></span>
     </div>
     <!-- Tiles come from GET /api/profiles; each band is the profile's palette. -->
-    <div class="grid gap-5 sm:grid-cols-2 2xl:grid-cols-3" id="profiles"></div>
+    <p class="text-sm font-mono opacity-70 mb-5 empty:hidden" id="profile-status" role="status">Loading profiles…</p>
+    <p class="text-sm font-mono text-error mb-5 empty:hidden" id="profile-error" role="alert"></p>
+    <div class="grid gap-5 sm:grid-cols-2 2xl:grid-cols-3" id="profiles" aria-label="Lighting profiles"></div>
 
     <!-- Case sketch from media/case-2026-10-29.jpg (rear on the left, front on the right). Becomes the live preview in #8. -->
     <div class="flex items-baseline gap-4 mt-10 mb-5">
@@ -142,15 +144,25 @@
     input.parentElement.querySelector("output").textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
   }
 
-  // Reflect server state: active tile, sliders, wireless status.
-  function show(state) {
-    $("active-name").textContent = state.name || "–";
+  let catalog = null, activeProfile = null;
+  function showActive() {
     for (const tile of document.querySelectorAll(".profile")) {
-      const on = tile.dataset.slug === state.profile;
+      const on = tile.dataset.slug === activeProfile;
       tile.classList.toggle("active", on);
       tile.setAttribute("aria-pressed", on);
-      if (on) tint(tile.dataset.colors.split(","));
+      tile.querySelector(".profile-state").textContent = on ? "Active" : "";
+      if (on && tile.dataset.colors) tint(tile.dataset.colors.split(","));
     }
+  }
+
+  // Reflect confirmed server state, never an optimistic selection that might fail.
+  function showProfile(state) {
+    $("active-name").textContent = state.name || "–";
+    activeProfile = state.profile;
+    showActive();
+  }
+  function show(state) {
+    showProfile(state);
     const m = state.masters;
     for (const input of document.querySelectorAll(".ctl input[data-master], .ctl input[data-group]")) {
       if (input === document.activeElement) continue;  // don't fight the slider being dragged
@@ -167,6 +179,10 @@
 
   async function loadProfiles() {
     const list = await api("/api/profiles");
+    // Refresh from disk without replacing focused buttons when only the active state changed.
+    const next = JSON.stringify(list.map(({ active, ...profile }) => profile));
+    if (next === catalog) return;
+    const focused = document.activeElement?.dataset.slug;
     const box = $("profiles");
     box.replaceChildren();
     for (const p of list) {
@@ -175,30 +191,32 @@
       tile.dataset.slug = p.slug;
       tile.dataset.colors = p.palette.join(",");
       const tags = p.error ? ["broken: " + p.error] : [p.theme, ...p.signals.filter((s) => s !== "clock"), ...(p.lcd ? ["pump LCD"] : [])];
-      tile.innerHTML = '<span class="band"></span><span class="meta"><b></b><small></small></span>';
+      tile.innerHTML = '<span class="band"></span><span class="meta"><b></b><small></small><span class="profile-state text-xs font-mono text-primary empty:hidden"></span></span>';
       tile.querySelector(".band").style.background = p.palette.length ? `linear-gradient(110deg, ${p.palette.join(", ")})` : "var(--color-base-300)";
       tile.querySelector("b").textContent = p.name;
       tile.querySelector("small").textContent = tags.join(" · ");
       tile.disabled = !!p.error;
       tile.addEventListener("click", () => {
-        for (const t of document.querySelectorAll(".profile")) t.classList.toggle("active", t === tile);
-        tint(p.palette);
         want.profile = p.slug;
-        changed(SETTLE_MS, true);
+        changed(0, true);
       });
       box.append(tile);
+      if (focused === p.slug) tile.focus();
     }
+    catalog = next;
     $("count").textContent = `${list.length} in profiles/`;
+    $("profile-status").textContent = list.length ? "" : "No profiles found. Add a .toml file to profiles/ to get started.";
+    showActive();
   }
 
   // Changes go out one request at a time, newest wins, so quick clicks and drags can't land out of order.
-  // A profile click waits SETTLE_MS for the clicking to stop; sliders send at most every 80 ms while dragging.
-  const SETTLE_MS = 300;
+  // Profile clicks send immediately; sliders send at most every 80 ms while dragging.
   const want = { profile: null, masters: null };
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
     if (restart) clearTimeout(timer), timer = null;
+    if (delay === 0) { flush(); return; }
     timer = timer || setTimeout(flush, delay);
   }
   async function flush() {
@@ -208,19 +226,36 @@
     if (!path) return;
     if (want.profile) want.profile = null; else want.masters = null;
     inflight = true;
+    if (path === "/api/profile") $("profile-error").textContent = "";
     try {
       const state = await api(path, body);
-      if (!want.profile && !want.masters && !timer) show(state);  // skip: a newer change is on its way
+      showProfile(state);  // this install is real even if a subsequent selection fails
+      if (!want.profile && !want.masters && !timer) show(state);  // skip sliders: a newer change is on its way
     } catch (e) {
       online(false, e.message);
+      if (path === "/api/profile" && !want.profile) {
+        $("profile-error").textContent = `Could not switch to "${body.slug}": ${e.message}`;
+      }
     } finally {
       inflight = false;
       if (!timer && (want.profile || want.masters)) flush();
     }
   }
-  function poll() {
+  let polling = false;
+  async function poll() {
+    if (polling) return;
+    polling = true;
     const v = version;
-    api("/api/state").then((state) => { if (v === version && !inflight && !timer) show(state); }, () => online(false, "offline"));
+    try {
+      await loadProfiles();
+      const state = await api("/api/state");
+      if (v === version && !inflight && !timer) show(state);
+    } catch {
+      online(false, "offline: run illuminate serve");
+      if (catalog === null) $("profile-status").textContent = "Unable to load profiles. Retrying…";
+    } finally {
+      polling = false;
+    }
   }
   for (const input of document.querySelectorAll(".ctl input[type=range]")) {
     readout(input);
@@ -235,15 +270,8 @@
     });
   }
 
-  (async () => {
-    try {
-      await loadProfiles();
-      show(await api("/api/state"));
-      setInterval(poll, 3000);
-    } catch {
-      online(false, "offline: run illuminate serve");
-    }
-  })();
+  poll();
+  setInterval(poll, 3000);
 
   // Pointer position as --mx / --my (0..1) on each [data-pointer] element; at most one update per animation frame.
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {

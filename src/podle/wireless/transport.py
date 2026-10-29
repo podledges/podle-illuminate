@@ -187,11 +187,18 @@ class UsbTransport:
         self.close()
 
 
-def execute(plan: UploadPlan, transport: Transport, sleep: Callable[[float], None] = time.sleep) -> float:
+def execute(
+    plan: UploadPlan,
+    transport: Transport,
+    sleep: Callable[[float], None] = time.sleep,
+    before_write: Callable[[], None] | None = None,
+) -> float:
     """Replay ``plan`` on an open transport. Returns elapsed seconds."""
     start = time.perf_counter()
     for step in plan.steps:
         for pkt in step.usb_packets:
+            if before_write is not None:
+                before_write()
             transport.write(pkt)
         if step.delay_after_s:
             sleep(step.delay_after_s)

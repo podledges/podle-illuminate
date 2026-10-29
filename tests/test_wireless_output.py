@@ -1,12 +1,14 @@
 """Wireless output and LCD packets, end to end with a dry-run transport. Nothing touches USB."""
 
+import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from podle.config import load_devices, load_profile
-from podle.outputs.wireless import WirelessOutput
+from podle.outputs.wireless import WirelessOutput, WirelessPartialUploadError, WirelessUploadError
 from podle.reactions import compose, make_reaction
 from podle.themes import build_params, load_theme
 from podle.wireless import packets, yuz
@@ -39,7 +41,7 @@ def make_output(profile="sakura-hydroshift", **kw):
     theme = load_theme(prof.theme)
     params = build_params(theme, devices, prof.palette, prof.params)
     render = compose(theme.render, [make_reaction(r, devices) for r in prof.reactions])
-    t = DryRunTransport()
+    t = kw.pop("transport", DryRunTransport())
     clock = Clock()
     out = WirelessOutput(
         devices, theme, render, params,
@@ -93,6 +95,155 @@ def test_targets_select_pump_and_strimers():
     out, _, _ = make_output()
     assert sorted(d.kind for d in out.devices) == ["pump", "strimer", "strimer"]
     assert out.lcd is not None
+
+
+@pytest.mark.parametrize("refresh_s", [0.0, -1.0, float("nan"), float("inf"), float("-inf")])
+def test_refresh_interval_must_be_finite_and_positive(refresh_s):
+    with pytest.raises(ValueError, match="refresh_s"):
+        make_output(refresh_s=refresh_s)
+
+    out, _, _ = make_output()
+    previous = out.refresh_s
+    with pytest.raises(ValueError, match="refresh_s"):
+        out.prepare_retarget(out.theme, out._looper.render, out.params, refresh_s=refresh_s)
+    assert out.refresh_s == previous
+
+
+def test_first_device_mid_write_is_reported_as_partial(monkeypatch):
+    class FailSecondWrite:
+        def __init__(self):
+            self.writes = []
+
+        def open(self):
+            pass
+
+        def write(self, packet):
+            self.writes.append(packet)
+            if len(self.writes) == 2:
+                raise OSError("forced mid-write failure")
+
+        def close(self):
+            pass
+
+    transport = FailSecondWrite()
+    out, _, _ = make_output(transport=transport)
+    device = out.devices[0]
+    effect = SimpleNamespace(
+        effect_index=b"\x00" * 4,
+        total_frame=1,
+        led_num=device.led_count,
+        interval_ms=100.0,
+        compressed=b"effect",
+    )
+    plan = packets.UploadPlan((packets.Step((b"first", b"second")),))
+    monkeypatch.setattr("podle.outputs.wireless.from_loop", lambda *args: effect)
+    monkeypatch.setattr("podle.outputs.wireless.upload_plan", lambda *args: plan)
+    out.open()
+    try:
+        with pytest.raises(WirelessPartialUploadError) as exc:
+            out._upload_devices(
+                [device],
+                {device.name: out.rf[device.name]},
+                0.1,
+                {device.name: np.zeros((device.led_count, 3), np.uint8)},
+                confirmed_switch=True,
+            )
+    finally:
+        out.close()
+
+    message = str(exc.value)
+    assert "devices that received the new profile: none" in message
+    assert device.name in message
+    assert "known to be wrong" in message
+    assert transport.writes == [b"first", b"second"]
+
+
+def test_pre_transmission_device_failure_remains_clean(monkeypatch):
+    out, _, _ = make_output()
+    device = out.devices[0]
+
+    def fail_prepare(*args):
+        raise ValueError("forced preparation failure")
+
+    monkeypatch.setattr("podle.outputs.wireless.from_loop", fail_prepare)
+    out.open()
+    try:
+        with pytest.raises(WirelessUploadError) as exc:
+            out._upload_devices(
+                [device],
+                {device.name: out.rf[device.name]},
+                0.1,
+                {device.name: np.zeros((device.led_count, 3), np.uint8)},
+                confirmed_switch=True,
+            )
+    finally:
+        out.close()
+
+    assert not isinstance(exc.value, WirelessPartialUploadError)
+    assert "devices that received the new profile: none" in str(exc.value)
+
+
+def test_close_waits_for_confirmed_upload(monkeypatch):
+    class CloseTrackingTransport(DryRunTransport):
+        def __init__(self):
+            super().__init__()
+            self.closed = threading.Event()
+
+        def close(self):
+            super().close()
+            self.closed.set()
+
+    transport = CloseTrackingTransport()
+    out, _, _ = make_output(transport=transport)
+    plan = out.prepare_retarget(out.theme, out._looper.render, out.params)
+    rendered = out.render_retarget(plan, {})
+    upload_started = threading.Event()
+    release_upload = threading.Event()
+    upload_errors = []
+
+    def upload_device(*args):
+        upload_started.set()
+        assert release_upload.wait(5)
+
+    def upload():
+        try:
+            out.upload_retarget(plan, rendered)
+        except Exception as error:
+            upload_errors.append(error)
+
+    monkeypatch.setattr(out, "_upload_device", upload_device)
+    out.open()
+    upload_thread = threading.Thread(target=upload)
+    close_thread = threading.Thread(target=out.close)
+    upload_thread.start()
+    assert upload_started.wait(5)
+    close_thread.start()
+    assert not transport.closed.wait(0.05)
+    assert close_thread.is_alive()
+    release_upload.set()
+    upload_thread.join(5)
+    close_thread.join(5)
+
+    assert not upload_thread.is_alive()
+    assert not close_thread.is_alive()
+    assert not upload_errors
+    assert transport.closed.is_set()
+
+
+@pytest.mark.parametrize("suspended", [False, True])
+def test_pause_timeout_restores_previous_suspension(suspended, monkeypatch):
+    out, _, _ = make_output()
+    if suspended:
+        out._suspended.set()
+    out._busy.set()
+    times = iter([0.0, 6.0])
+    monkeypatch.setattr("podle.outputs.wireless.time.perf_counter", lambda: next(times))
+    monkeypatch.setattr("podle.outputs.wireless.time.sleep", lambda _: None)
+
+    with pytest.raises(RuntimeError, match="didn't finish"):
+        out.pause_for_retarget()
+
+    assert out.suspended is suspended
 
 
 @needs_yuz

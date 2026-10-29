@@ -45,9 +45,17 @@ illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump 
 
 ## Control site
 `illuminate serve` runs one engine and the control site at `http://127.0.0.1:8765/`.
-Click a profile to switch live; Brightness, Speed and the per-group sliders apply on top of any profile.
+Click a profile to switch live; the **Active** label follows the confirmed running profile.
+The list refreshes from `profiles/*.toml` every three seconds, including newly added files.
+`illuminate serve` starts `sakura-frost` by default; pass a profile name to start another one.
+While the site is running, broken profiles remain in the list with an error; a failed selection leaves the running profile unchanged.
+While wireless is active, a profile that would drop currently driven devices is refused so no device remains on the previous loop.
+A wireless switch is shown as active only after every target upload succeeds.
+The protocol cannot switch devices atomically, so a mid-sequence failure is reported loudly with the devices on each side; the previous profile remains reported active but may be wrong for devices already written.
+Automatic wireless updates then stay suspended until an explicitly selected profile is applied successfully.
+Brightness, Speed and the per-group sliders apply on top of any profile.
 Same wireless rules as above: preview only unless you add `--wireless`, and a dry run unless you add `--send`.
-On the PC, each change shows after the next loop upload (a few seconds); the browser preview is instant.
+Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
 
 ```bash
 illuminate serve --open                                  # preview only
@@ -83,4 +91,8 @@ Spec: `docs/control-site.md`.
 ## Run the tests
 ```powershell
 python -m pytest -q
+```
+The profile-switcher page tests use Node's built-in test runner (no extra dependencies):
+```powershell
+cd web; npm test
 ```

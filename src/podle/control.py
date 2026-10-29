@@ -2,7 +2,7 @@
 
 Changes are prepared on the caller's thread (load the profile, start any new signals), then installed on
 the engine thread between ticks via `Engine.call_soon`, so render never sees a half-swapped state.
-Profile switches are newest-wins: if several arrive while one is being applied, only the last is applied.
+Profile requests queued behind the switch lock are newest-wins: stale requests are skipped before preparation.
 
 Masters apply on top of any profile:
 - brightness (and per-group brightness) scales each rendered frame in place, using preallocated
@@ -14,6 +14,7 @@ Masters apply on top of any profile:
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field
 from types import ModuleType
 from typing import Callable
@@ -22,6 +23,7 @@ import numpy as np
 
 from podle.config import Device, Profile, load_profile
 from podle.engine import Engine
+from podle.outputs.wireless import WirelessPartialUploadError
 from podle.reactions import compose, make_reaction
 from podle.signals import make_signal as _make_signal
 from podle.signals.base import Signal
@@ -29,6 +31,7 @@ from podle.themes import build_params, load_theme
 
 GROUPS = ("fans", "strimer", "pump")  # device kinds in devices.toml
 SPEED_RANGE = (0.25, 4.0)
+APPLY_TIMEOUT_S = 5.0
 
 
 class Masters:
@@ -100,7 +103,9 @@ class _Prepared:
     params: dict
     render: Callable
     loop_render: Callable
+    wireless: object | None = None
     started: dict[str, Signal] = field(default_factory=dict)
+    seeds: dict[str, dict] = field(default_factory=dict)
 
 
 class Controller:
@@ -117,6 +122,7 @@ class Controller:
         self.masters = Masters(devices)
         self.engine = Engine(devices, self.render, {}, (), (), fps=fps)
         self.wireless = None
+        self._wireless_targets: list[str] | None = None
         self.lcd = lcd
         self.profile: Profile | None = None
         self.theme: ModuleType | None = None
@@ -148,15 +154,19 @@ class Controller:
         self.masters.apply(frames)
 
     # -- control (any thread) -----------------------------------------------------------
-    def attach_wireless(self, wireless) -> None:
+    def attach_wireless(self, wireless, targets: list[str] | None = None) -> None:
         self.wireless = wireless
+        self._wireless_targets = targets
         wireless.bind_signals(self.engine.signal_values)
         self.engine.outputs.append(wireless)
 
     def wireless_params(self) -> dict:
         """The active params with the theme's loop speeds scaled by the master speed."""
-        out = dict(self.params)
-        for key in getattr(self.theme, "LOOP_SPEEDS", ()):
+        return self._scaled_wireless_params(self.theme, self.params)
+
+    def _scaled_wireless_params(self, theme, params: dict) -> dict:
+        out = dict(params)
+        for key in getattr(theme, "LOOP_SPEEDS", ()):
             if key in out:
                 out[key] = out[key] * self.masters.speed
         return out
@@ -169,7 +179,53 @@ class Controller:
             if gen != self._switch_gen:
                 return  # a newer switch is waiting; let it win instead of flashing through this one
             prep = self._prepare(slug)
-            stale = self._apply(lambda: self._install(prep))
+            wireless = self.wireless if prep.wireless is not None else None
+            wireless_was_suspended = wireless.suspended if wireless is not None else False
+            installed = False
+            was_running = self._running
+
+            def install():
+                nonlocal installed
+                stale = self._install(prep)
+                installed = True
+                return stale
+
+            try:
+                for name, signal in prep.started.items():
+                    prep.seeds[name] = signal.read()
+                if wireless is not None:
+                    values = dict(self.engine.signal_values)
+                    wanted = set(prep.profile.signals)
+                    for name, keys in self._signal_keys.items():
+                        if name not in wanted:
+                            for key in keys:
+                                values[key] = 0.0
+                    for seed in prep.seeds.values():
+                        values.update(seed)
+                    wireless.pause_for_retarget()
+                    wireless.wait_for_retarget_upload(prep.wireless)
+                    rendered = self._apply(
+                        lambda: wireless.render_retarget(prep.wireless, values),
+                        timeout=None,
+                        require_running=was_running,
+                    )
+                    wireless.upload_retarget(prep.wireless, rendered)
+                stale = self._apply(
+                    install,
+                    timeout=None if wireless is not None else APPLY_TIMEOUT_S,
+                    require_running=was_running,
+                )
+            except BaseException as error:
+                if (
+                    wireless is not None
+                    and not wireless_was_suspended
+                    and not isinstance(error, WirelessPartialUploadError)
+                ):
+                    wireless.resume()
+                if not installed:
+                    for s in prep.started.values():
+                        s.stop()
+                raise
             for s in stale:
                 s.stop()
 
@@ -217,23 +273,56 @@ class Controller:
         }
 
     # -- internals --------------------------------------------------------------------
-    def _apply(self, fn: Callable):
+    def _apply(
+        self,
+        fn: Callable,
+        timeout: float | None = APPLY_TIMEOUT_S,
+        require_running: bool = False,
+    ):
         """Run fn on the engine thread (or now, if the engine isn't running) and return its result."""
         if not self._running:
+            if require_running:
+                raise RuntimeError("engine stopped before applying the change")
             return fn()
         done = threading.Event()
-        box = []
+        guard = threading.Lock()
+        state = ["pending"]
+        result = []
+        error: list[Exception] = []
+
+        def cancel(message: str) -> None:
+            with guard:
+                if state[0] == "pending":
+                    state[0] = "cancelled"
+                    raise RuntimeError(message)
 
         def call():
+            with guard:
+                if state[0] == "cancelled":
+                    done.set()
+                    return
+                state[0] = "running"
             try:
-                box.append(fn())
+                result.append(fn())
+            except Exception as e:
+                error.append(e)
             finally:
+                with guard:
+                    state[0] = "done"
                 done.set()
 
         self.engine.call_soon(call)
-        if not done.wait(5.0):
-            raise RuntimeError("engine didn't apply the change within 5 s")
-        return box[0] if box else None
+        deadline = None if timeout is None else time.perf_counter() + timeout
+        while not done.wait(0.05):
+            if require_running and not self._running:
+                cancel("engine stopped before applying the change")
+            if deadline is not None and time.perf_counter() >= deadline:
+                cancel(f"engine didn't apply the change within {timeout:g} s")
+        if error:
+            raise error[0]
+        if not result:
+            raise RuntimeError("engine stopped while applying the change")
+        return result[0]
 
     def _prepare(self, slug: str) -> _Prepared:
         p = load_profile(slug)
@@ -242,7 +331,33 @@ class Controller:
         render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
         # Own reaction instances for loops, so loop rendering can't disturb the live smoothing state.
         loop_render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
-        prep = _Prepared(p, theme, params, render, loop_render)
+        wireless = None
+        if self.wireless is not None:
+            cfg = p.wireless
+            targets = self._wireless_targets if self._wireless_targets is not None else cfg.get("targets")
+
+            loop_masters = Masters(self.devices)
+            loop_masters.set(
+                brightness=self.masters.brightness,
+                speed=self.masters.speed,
+                groups=dict(self.masters.groups),
+            )
+
+            def wireless_render(t, values, loop_params, frames):
+                loop_render(t, values, loop_params, frames)
+                loop_masters.apply(frames)
+
+            wireless = self.wireless.prepare_retarget(
+                theme,
+                wireless_render,
+                self._scaled_wireless_params(theme, params),
+                targets=targets,
+                lcd=p.lcd if self.lcd else None,
+                refresh_s=float(cfg.get("refresh_s", 4.0)),
+                beats=int(cfg.get("beats", 8)),
+                frames_per_beat=int(cfg.get("frames_per_beat", 6)),
+            )
+        prep = _Prepared(p, theme, params, render, loop_render, wireless)
         try:
             for name in dict.fromkeys(p.signals):
                 if name not in self._signals:
@@ -260,7 +375,7 @@ class Controller:
         values = self.engine.signal_values
         for name, s in prep.started.items():
             self._signals[name] = s
-            seed = s.read()
+            seed = prep.seeds[name]
             self._signal_keys[name] = tuple(seed)
             values.update(seed)
         wanted = list(dict.fromkeys(prep.profile.signals))
@@ -273,13 +388,14 @@ class Controller:
         self.engine.params = prep.params
         self.profile, self.theme, self.params = prep.profile, prep.theme, prep.params
         self._render, self._loop_render = prep.render, prep.loop_render
-        self._retarget_wireless()
+        if prep.wireless is not None:
+            self.wireless.apply_retarget(prep.wireless)
         return stale
 
     def _retarget_wireless(self) -> None:
         w = self.wireless
         if w is not None and self.profile is not None:
-            w.retarget(self.theme, self.loop_render, self.wireless_params(), lcd=self.profile.lcd if self.lcd else None)
+            w.update_render(self.theme, self.loop_render, self.wireless_params(), lcd=self.profile.lcd if self.lcd else None)
 
 
 def _blank(t, values, params, frames) -> None:

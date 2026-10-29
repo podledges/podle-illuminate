@@ -43,7 +43,7 @@ def profile_summaries(active: str | None) -> list[dict]:
                 "palette": list(palette.values()), "active": slug == active,
             })
         except Exception as e:  # a broken profile shouldn't break the list
-            out.append({"slug": slug, "name": slug, "error": str(e), "palette": [], "active": False})
+            out.append({"slug": slug, "name": slug, "error": str(e), "palette": [], "active": slug == active})
     return out
 
 

@@ -110,20 +110,25 @@ def cmd_serve(args) -> int:
     preview = PreviewOutput(devices, serve=False)
     ctl.engine.outputs.append(preview)
     site = SiteServer(ctl, preview, port=args.port)
+    target_override = args.targets.split(",") if args.targets else None
+
     try:
         ctl.switch(args.profile)
         if args.wireless:
             w = ctl.profile.wireless
-            targets = args.targets.split(",") if args.targets else w.get("targets")
-            ctl.attach_wireless(WirelessOutput(
+            targets = target_override if target_override is not None else w.get("targets")
+            wireless = WirelessOutput(
                 devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
                 targets=targets, send=args.send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
                 refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
                 frames_per_beat=int(w.get("frames_per_beat", 6)),
-            ))
-        site.open()
+            )
+            ctl.attach_wireless(wireless, targets=target_override)
 
         def ready():
+            if ctl.wireless is not None:
+                ctl.wireless.upload_current()
+            site.open()
             print(f"control site -> {site.url}   ({ctl.profile.name}, {args.fps:g} fps)   Ctrl+C to stop")
             if ctl.wireless is not None:
                 mode = "SENDING to hardware" if args.send else "dry run (add --send to light the PC)"
