@@ -9,7 +9,9 @@ every engine frame, this output:
    synthetic beat at that tempo) into a preallocated loop buffer, on the engine thread;
 3. hands the loop to a background worker that compresses and uploads it, device by device.
 
+Confirmed profile switches run settling, rendering, compression, loop uploads, and any LCD write on the caller thread before the controller commits the profile.
 With `lcd` settings it also sends the HydroShift LCD block every `lcd_interval` seconds.
+The protocol has no readback or atomic multi-device commit, so a transport failure can leave devices mismatched until a profile is re-applied.
 Dry-run unless `send=True`; see `podle.wireless.transport` for the safety guards.
 """
 
@@ -53,6 +55,10 @@ class WirelessUploadError(RuntimeError):
     pass
 
 
+class WirelessPartialUploadError(WirelessUploadError):
+    pass
+
+
 @dataclass
 class _Retarget:
     theme: object
@@ -71,6 +77,7 @@ class _Retarget:
     frames_per_beat: int
     tempo_key: tuple | None = None
     next_upload: float = 0.0
+    next_lcd: float = 0.0
     last_bpm: float = 0.0
 
 
@@ -202,6 +209,7 @@ class WirelessOutput:
         self.frames_per_beat = plan.frames_per_beat
         self._tempo_key = plan.tempo_key
         self._next_upload = plan.next_upload
+        self._next_lcd = plan.next_lcd
         self.stats.last_bpm = plan.last_bpm
         self._settle_until = 0.0 if plan.tempo_key is not None else self._clock() + self.settle_s
         self._suspended.clear()
@@ -232,9 +240,14 @@ class WirelessOutput:
         interval, loops, bpm = self._render_loop_for(
             self.theme, self.params, self.buf, self._looper.render, self.beats, key, self.signals
         )
-        self._upload_devices(self.devices, self.rf, interval, loops)
+        lcd = None if self.lcd is None else (
+            self.pump,
+            self._lcd_packet_for(self.lcd, self.lcd_slots, self.pump, self.rf, self.signals),
+        )
+        self._upload_devices(self.devices, self.rf, interval, loops, lcd=lcd, confirmed_switch=True)
         self._tempo_key = key
         self._next_upload = self._clock() + self.refresh_s
+        self._next_lcd = self._clock() + self.lcd_interval if lcd is not None else 0.0
         self._settle_until = 0.0
         self.stats.last_bpm = bpm
 
@@ -248,9 +261,14 @@ class WirelessOutput:
         interval, loops, bpm = self._render_loop_for(
             plan.theme, plan.params, plan.buf, plan.render, plan.beats, key, signals
         )
-        self._upload_devices(plan.devices, plan.rf, interval, loops)
+        lcd = None if plan.lcd is None else (
+            plan.pump,
+            self._lcd_packet_for(plan.lcd, plan.lcd_slots, plan.pump, plan.rf, signals),
+        )
+        self._upload_devices(plan.devices, plan.rf, interval, loops, lcd=lcd, confirmed_switch=True)
         plan.tempo_key = key
         plan.next_upload = self._clock() + plan.refresh_s
+        plan.next_lcd = self._clock() + self.lcd_interval if lcd is not None else 0.0
         plan.last_bpm = bpm
 
     def update_render(self, theme, render: Callable, params: dict, lcd: dict | None = None) -> None:
@@ -376,16 +394,18 @@ class WirelessOutput:
         )
 
     def _lcd_packet(self) -> bytes:
-        s = self.signals
+        return self._lcd_packet_for(self.lcd, self.lcd_slots, self.pump, self.rf, self.signals)
+
+    def _lcd_packet_for(self, lcd, slots: dict, pump: Device, rf: dict, signals: dict) -> bytes:
         vals = {}
-        for slot, src in self.lcd_slots.items():
+        for slot, src in slots.items():
             if not src:
                 vals[slot] = 0.0
                 continue
             key, _, scale = str(src).partition("*")
-            vals[slot] = float(s.get(key.strip(), 0.0)) * (float(scale) if scale else 1.0)
-        r = self.rf[self.pump.name]
-        param = aio_param(self.lcd, **vals)
+            vals[slot] = float(signals.get(key.strip(), 0.0)) * (float(scale) if scale else 1.0)
+        r = rf[pump.name]
+        param = aio_param(lcd, **vals)
         return aio_payload(parse_mac(r.mac), parse_mac(r.master_mac), r.rx_type, r.channel, param)
 
     def _queue(self, job) -> None:
@@ -412,10 +432,7 @@ class WirelessOutput:
                     if kind == "loop":
                         self._upload(*payload)
                     else:
-                        r = self.rf[self.pump.name]
-                        for pkt in usb_packets(payload, r.channel, r.rx_type):
-                            self._transport.write(pkt)
-                        self.stats.lcd_updates += 1
+                        self._write_lcd(self.pump, self.rf, payload)
                 except Exception as e:  # keep running; surface in stats
                     self.stats.errors.append(f"{kind}: {type(e).__name__}: {e}")
                 finally:
@@ -430,16 +447,46 @@ class WirelessOutput:
         rf: dict,
         interval_s: float,
         loops: dict[str, np.ndarray],
+        *,
+        lcd: tuple[Device, bytes] | None = None,
+        confirmed_switch: bool = False,
     ) -> None:
         start = time.perf_counter()
+        completed = []
+        touched = []
         for i, d in enumerate(devices):
             try:
                 self._upload_device(d, rf[d.name], interval_s, loops[d.name])
+                touched.append(d.name)
+                if lcd is not None and d.name == lcd[0].name:
+                    self._write_lcd(lcd[0], rf, lcd[1])
+                completed.append(d.name)
             except Exception as e:
-                missing = ", ".join(item.name for item in devices[i:])
-                raise WirelessUploadError(f"wireless profile was not applied to devices: {missing}") from e
+                missing = [item.name for item in devices[i:]]
+                if confirmed_switch and touched:
+                    received = ", ".join(completed) or "none"
+                    raise WirelessPartialUploadError(
+                        "wireless switch did NOT complete; "
+                        f"devices that received the new profile: {received}; "
+                        f"devices that did not: {', '.join(missing)}; "
+                        "the reported active profile does not advance and is known to be wrong for: "
+                        f"{', '.join(touched)}; re-apply a profile"
+                    ) from e
+                if confirmed_switch:
+                    raise WirelessUploadError(
+                        "wireless switch did NOT complete; devices that received the new profile: none; "
+                        f"devices that did not: {', '.join(missing)}; "
+                        "the reported active profile does not advance; re-apply a profile"
+                    ) from e
+                raise WirelessUploadError(f"wireless upload failed for devices: {', '.join(missing)}") from e
         self.stats.uploads += 1
         self.stats.last_upload_ms = (time.perf_counter() - start) * 1000.0
+
+    def _write_lcd(self, pump: Device, rf: dict, payload: bytes) -> None:
+        r = rf[pump.name]
+        for pkt in usb_packets(payload, r.channel, r.rx_type):
+            self._transport.write(pkt)
+        self.stats.lcd_updates += 1
 
     def _upload_device(self, device: Device, rf, interval_s: float, loop: np.ndarray) -> None:
         eff = from_loop(loop, interval_s * 1000.0, new_effect_index())

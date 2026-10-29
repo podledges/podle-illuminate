@@ -13,7 +13,12 @@ import pytest
 from podle.config import list_profiles, profiles_dir
 from podle.control import Controller, Masters
 from podle.outputs.preview import PreviewOutput
-from podle.outputs.wireless import WirelessCoverageError, WirelessOutput, WirelessUploadError
+from podle.outputs.wireless import (
+    WirelessCoverageError,
+    WirelessOutput,
+    WirelessPartialUploadError,
+    WirelessUploadError,
+)
 from podle.serve import SiteServer
 from podle.signals import make_signal
 from podle.signals.fake_audio import FakeAudio
@@ -244,6 +249,10 @@ def test_wireless_switch_becomes_active_after_upload(devices, monkeypatch):
     try:
         assert upload_started.wait(5)
         assert ctl.profile.slug == "sakura-hydroshift"
+        ticks = ctl.engine.ticks
+        ctl.engine.tick(0.1)
+        assert ctl.engine.ticks == ticks + 1
+        assert ctl.profile.slug == "sakura-hydroshift"
         release_upload.set()
         thread.join(5)
         assert not thread.is_alive() and not error
@@ -294,16 +303,60 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
 
     monkeypatch.setattr(w, "_upload_device", upload_device)
     try:
-        with pytest.raises(WirelessUploadError) as exc:
+        with pytest.raises(WirelessPartialUploadError) as exc:
             ctl.switch("sakura-frost")
         missing = [d.name for d in devices[failed_index:]]
-        assert all(name in str(exc.value) for name in missing)
+        message = str(exc.value)
+        assert devices[0].name in message
+        assert all(name in message for name in missing)
+        assert "did NOT complete" in message
+        assert "known to be wrong" in message
+        assert "re-apply a profile" in message
         assert applied == [devices[0].name]
         assert all(
             current is old
             for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
         )
         assert not w._suspended.is_set()
+    finally:
+        w.close()
+        ctl.close()
+
+
+def test_wireless_lcd_failure_prevents_activation(devices, tmp_path, monkeypatch):
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-hydroshift")
+    cfg = ctl.profile.wireless
+    w = dry_wireless(
+        devices,
+        ctl.theme,
+        ctl.loop_render,
+        ctl.wireless_params(),
+        targets=cfg.get("targets"),
+        lcd=ctl.profile.lcd,
+    )
+    ctl.attach_wireless(w)
+    w.open()
+    w.upload_current()
+    previous = (ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf)
+    source = profiles_dir() / "sakura-hydroshift.toml"
+    (tmp_path / "hydro-lcd.toml").write_bytes(source.read_bytes())
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+
+    def fail_lcd(*args):
+        raise OSError("forced LCD failure")
+
+    monkeypatch.setattr(w, "_write_lcd", fail_lcd)
+    try:
+        with pytest.raises(WirelessPartialUploadError) as exc:
+            ctl.switch("hydro-lcd")
+        pump = next(d.name for d in devices if d.kind == "pump")
+        message = str(exc.value)
+        assert pump in message and "did NOT complete" in message
+        assert all(
+            current is old
+            for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
+        )
     finally:
         w.close()
         ctl.close()
@@ -347,8 +400,6 @@ def test_apply_timeout_cancels_install_and_stops_prepared_signals(devices, monke
     ctl, _ = make_controller(devices, made)
     ctl.switch("sakura-frost")
     previous = ctl.profile
-    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
-    ctl.attach_wireless(w)
     monkeypatch.setattr("podle.control.APPLY_TIMEOUT_S", 0.01)
     ctl._running = True
     try:
@@ -368,6 +419,45 @@ def test_apply_timeout_cancels_install_and_stops_prepared_signals(devices, monke
         ctl._running = False
         ctl.close()
     assert audio[0].stopped == 1
+
+
+def test_keyboard_interrupt_in_engine_callback_stops_switch_cleanly(devices, monkeypatch):
+    made = []
+    ctl, _ = make_controller(devices, made)
+    ctl.switch("sakura-frost")
+    previous = ctl.profile
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
+    ctl.attach_wireless(w)
+    w.open()
+    w.upload_current()
+
+    def interrupt(prep):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ctl, "_install", interrupt)
+    ctl._running = True
+    error = []
+    thread = threading.Thread(target=lambda: _capture_error(error, ctl.switch, "sakura-music"))
+    thread.start()
+    try:
+        deadline = time.time() + 5
+        while not ctl.engine._calls and time.time() < deadline:
+            time.sleep(0.001)
+        assert ctl.engine._calls
+        with pytest.raises(KeyboardInterrupt):
+            ctl.engine.tick(0.0)
+        thread.join(5)
+        assert not thread.is_alive()
+        assert len(error) == 1 and isinstance(error[0], RuntimeError)
+        audio = [s for s in made if s.name == "audio"]
+        assert len(audio) == 1 and audio[0].stopped == 1
+        assert ctl.profile is previous
+    finally:
+        ctl._running = False
+        if thread.is_alive():
+            thread.join(5)
+        w.close()
+        ctl.close()
 
 
 def test_invalid_wireless_retarget_leaves_previous_profile_intact(devices, tmp_path, monkeypatch):
@@ -469,8 +559,12 @@ def test_api_reports_wireless_upload_failure_without_advancing_profile(devices, 
     w.open()
     w.upload_current()
 
-    def fail_upload(*args):
-        raise OSError("failed")
+    uploaded = []
+
+    def fail_upload(device, rf, interval, loop):
+        if uploaded:
+            raise OSError("failed")
+        uploaded.append(device.name)
 
     monkeypatch.setattr(w, "_upload_device", fail_upload)
     srv = SiteServer(ctl, preview, port=0)
@@ -479,6 +573,8 @@ def test_api_reports_wireless_upload_failure_without_advancing_profile(devices, 
         status, body = request(srv, "POST", "/api/profile", {"slug": "sakura-frost"})
         error = json.loads(body)["error"]
         assert status == 500
+        assert "WirelessPartialUploadError" in error
+        assert "did NOT complete" in error
         assert all(d.name in error for d in devices)
         status, body = request(srv, "GET", "/api/state")
         state = json.loads(body)

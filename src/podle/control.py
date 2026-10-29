@@ -14,6 +14,7 @@ Masters apply on top of any profile:
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field
 from types import ModuleType
 from typing import Callable
@@ -179,9 +180,15 @@ class Controller:
             prep = self._prepare(slug)
             wireless = self.wireless if prep.wireless is not None else None
             installed = False
+            was_running = self._running
 
             def install():
                 nonlocal installed
+                stale = self._install(prep)
+                installed = True
+                return stale
+
+            try:
                 for name, signal in prep.started.items():
                     prep.seeds[name] = signal.read()
                 if wireless is not None:
@@ -193,16 +200,14 @@ class Controller:
                                 values[key] = 0.0
                     for seed in prep.seeds.values():
                         values.update(seed)
-                    wireless.upload_retarget(prep.wireless, values)
-                stale = self._install(prep)
-                installed = True
-                return stale
-
-            try:
-                if wireless is not None:
                     wireless.pause_for_retarget()
-                stale = self._apply(install)
-            except Exception:
+                    wireless.upload_retarget(prep.wireless, values)
+                stale = self._apply(
+                    install,
+                    timeout=None if wireless is not None else APPLY_TIMEOUT_S,
+                    require_running=was_running,
+                )
+            except BaseException:
                 if wireless is not None:
                     wireless.resume()
                 if not installed:
@@ -256,15 +261,28 @@ class Controller:
         }
 
     # -- internals --------------------------------------------------------------------
-    def _apply(self, fn: Callable):
+    def _apply(
+        self,
+        fn: Callable,
+        timeout: float | None = APPLY_TIMEOUT_S,
+        require_running: bool = False,
+    ):
         """Run fn on the engine thread (or now, if the engine isn't running) and return its result."""
         if not self._running:
+            if require_running:
+                raise RuntimeError("engine stopped before applying the change")
             return fn()
         done = threading.Event()
         guard = threading.Lock()
         state = ["pending"]
         result = []
-        error: list[BaseException] = []
+        error: list[Exception] = []
+
+        def cancel(message: str) -> None:
+            with guard:
+                if state[0] == "pending":
+                    state[0] = "cancelled"
+                    raise RuntimeError(message)
 
         def call():
             with guard:
@@ -274,7 +292,7 @@ class Controller:
                 state[0] = "running"
             try:
                 result.append(fn())
-            except BaseException as e:
+            except Exception as e:
                 error.append(e)
             finally:
                 with guard:
@@ -282,15 +300,17 @@ class Controller:
                 done.set()
 
         self.engine.call_soon(call)
-        if not done.wait(APPLY_TIMEOUT_S):
-            with guard:
-                if state[0] == "pending":
-                    state[0] = "cancelled"
-                    raise RuntimeError(f"engine didn't apply the change within {APPLY_TIMEOUT_S:g} s")
-            done.wait()
+        deadline = None if timeout is None else time.perf_counter() + timeout
+        while not done.wait(0.05):
+            if require_running and not self._running:
+                cancel("engine stopped before applying the change")
+            if deadline is not None and time.perf_counter() >= deadline:
+                cancel(f"engine didn't apply the change within {timeout:g} s")
         if error:
             raise error[0]
-        return result[0] if result else None
+        if not result:
+            raise RuntimeError("engine stopped while applying the change")
+        return result[0]
 
     def _prepare(self, slug: str) -> _Prepared:
         p = load_profile(slug)
@@ -304,9 +324,16 @@ class Controller:
             cfg = p.wireless
             targets = self._wireless_targets if self._wireless_targets is not None else cfg.get("targets")
 
+            loop_masters = Masters(self.devices)
+            loop_masters.set(
+                brightness=self.masters.brightness,
+                speed=self.masters.speed,
+                groups=dict(self.masters.groups),
+            )
+
             def wireless_render(t, values, loop_params, frames):
                 loop_render(t, values, loop_params, frames)
-                self.masters.apply(frames)
+                loop_masters.apply(frames)
 
             wireless = self.wireless.prepare_retarget(
                 theme,

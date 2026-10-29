@@ -50,7 +50,8 @@ The list refreshes from `profiles/*.toml` every three seconds, including newly a
 With no loadable profiles, `illuminate serve` exits with a clear error; otherwise it starts from the first usable profile on disk.
 Broken profiles remain in the list with an error instead of blocking the site; a failed selection leaves the running profile unchanged.
 While wireless is active, a profile that would drop currently driven devices is refused so no device remains on the previous loop.
-A wireless switch is shown as active only after every target upload succeeds; an upload failure leaves the previous profile active.
+A wireless switch is shown as active only after every target upload succeeds.
+The protocol cannot switch devices atomically, so a mid-sequence failure is reported loudly with the devices on each side; the previous profile remains reported active but may be wrong for devices already written until a profile is re-applied.
 Brightness, Speed and the per-group sliders apply on top of any profile.
 Same wireless rules as above: preview only unless you add `--wireless`, and a dry run unless you add `--send`.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
