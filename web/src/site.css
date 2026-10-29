@@ -1,0 +1,91 @@
+/* Control site styles. Build: `npm run build` in web/ (writes src/podle/web/site.css). */
+@import "tailwindcss";
+@source "../../src/podle/web";
+
+@plugin "daisyui" {
+  themes: false;
+}
+
+/* "neon": Blade Runner / cyberpunk. Near-black violet base, magenta + cyan neon, amber warnings. */
+@plugin "daisyui/theme" {
+  name: "neon";
+  default: true;
+  prefersdark: true;
+  color-scheme: dark;
+  --color-base-100: oklch(14% 0.04 300);
+  --color-base-200: oklch(18% 0.05 300);
+  --color-base-300: oklch(24% 0.06 300);
+  --color-base-content: oklch(92% 0.03 280);
+  --color-primary: oklch(70% 0.29 340);
+  --color-primary-content: oklch(14% 0.04 300);
+  --color-secondary: oklch(85% 0.16 200);
+  --color-secondary-content: oklch(14% 0.04 300);
+  --color-accent: oklch(82% 0.17 75);
+  --color-accent-content: oklch(14% 0.04 300);
+  --color-neutral: oklch(22% 0.05 290);
+  --color-neutral-content: oklch(88% 0.03 280);
+  --color-info: oklch(78% 0.14 230);
+  --color-info-content: oklch(14% 0.04 300);
+  --color-success: oklch(80% 0.18 160);
+  --color-success-content: oklch(14% 0.04 300);
+  --color-warning: oklch(82% 0.17 75);
+  --color-warning-content: oklch(14% 0.04 300);
+  --color-error: oklch(65% 0.25 25);
+  --color-error-content: oklch(98% 0.01 25);
+  --radius-selector: 0.25rem;
+  --radius-field: 0.25rem;
+  --radius-box: 0.5rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@theme {
+  --font-display: "Orbitron", "Rajdhani", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+/* Neon layer. Pointer-driven effects read --mx / --my (0..1), set by the page script. */
+@layer components {
+  .neon-text {
+    text-shadow: 0 0 6px color-mix(in oklch, currentColor 70%, transparent),
+                 0 0 18px color-mix(in oklch, currentColor 40%, transparent);
+  }
+  .neon-edge {
+    border: 1px solid color-mix(in oklch, var(--color-primary) 45%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in oklch, var(--color-secondary) 10%, transparent) inset,
+                0 0 24px -8px var(--color-primary);
+    transition: border-color 160ms, box-shadow 160ms, transform 160ms;
+  }
+  .neon-edge:hover, .neon-edge:focus-within {
+    border-color: var(--color-secondary);
+    box-shadow: 0 0 32px -6px var(--color-secondary);
+  }
+  /* Glow that follows the cursor inside the element. */
+  .cursor-glow {
+    background-image: radial-gradient(240px circle at calc(var(--mx, .5) * 100%) calc(var(--my, .5) * 100%),
+                      color-mix(in oklch, var(--color-secondary) 18%, transparent), transparent 70%);
+  }
+  /* Subtle 3D tilt toward the cursor. */
+  .tilt {
+    transform: perspective(800px)
+               rotateX(calc((var(--my, .5) - .5) * -6deg))
+               rotateY(calc((var(--mx, .5) - .5) * 6deg));
+    will-change: transform;
+  }
+  .scanlines::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(to bottom, transparent 0 2px, oklch(0% 0 0 / 0.10) 2px 3px);
+    mix-blend-mode: multiply;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tilt { transform: none; }
+  .neon-edge { transition: none; }
+}

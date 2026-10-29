@@ -25,6 +25,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "podle.outputs" = ["*.html"]
+"podle.web" = ["*.html", "*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

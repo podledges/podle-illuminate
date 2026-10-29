@@ -50,6 +50,15 @@ illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump 
 - **Reaction sources** (any signal key): `level bass mid treble beat onset band0..band7` (system audio),
   `app.<group>` (one app's volume), `focus.<group>` (1 while that app is in front).
 
+## Control site styles
+The site's CSS is built from `web/src/site.css` (Tailwind v4 + DaisyUI, theme `neon`) into `src/podle/web/site.css`, which is committed.
+Only needed when you change the styles or add classes to `src/podle/web/*.html`:
+```powershell
+cd web; npm ci; npm run build      # or `npm run watch` while editing
+```
+Commit the rebuilt `src/podle/web/site.css` with your change.
+Spec: `docs/control-site.md`.
+
 ## Run the tests
 ```powershell
 python -m pytest -q
