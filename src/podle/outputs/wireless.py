@@ -3,7 +3,8 @@
 The devices can't take per-frame updates; they loop an uploaded animation. So instead of sending
 every engine frame, this output:
 
-1. checks once per tick whether an upload is due (tempo changed, or `refresh_s` elapsed);
+1. checks once per tick whether an upload is due (tempo changed, or `refresh_s` elapsed). After a
+   `retarget` it waits `settle_s` first, so a burst of quick changes uploads only the last one;
 2. if so, renders `beats` beats of animation at the detected BPM (theme + reactions, with a
    synthetic beat at that tempo) into a preallocated loop buffer, on the engine thread;
 3. hands the loop to a background worker that compresses and uploads it, device by device.
@@ -57,6 +58,7 @@ class WirelessOutput:
         targets: list[str] | None = None,
         send: bool = False,
         refresh_s: float = 4.0,
+        settle_s: float = 0.5,
         beats: int = 8,
         frames_per_beat: int = 6,
         min_conf: float = 0.3,
@@ -86,7 +88,7 @@ class WirelessOutput:
 
         self.theme, self.params, self.send_for_real = theme, params, send
         self._looper = SimpleNamespace(render=render)  # theme + reactions, as LoopBuffer expects
-        self.refresh_s, self.beats, self.min_conf = refresh_s, beats, min_conf
+        self.refresh_s, self.settle_s, self.beats, self.min_conf = refresh_s, settle_s, beats, min_conf
         self.buf = LoopBuffer(self.devices, frames=beats * frames_per_beat, interval=0.1)
         self._fake = FakeAudio()
 
@@ -104,8 +106,9 @@ class WirelessOutput:
         self._transport = None
         self._next_upload = 0.0
         self._next_lcd = 0.0
+        self._settle_until = 0.0
         self._tempo_key: tuple | None = None
-        self._jobs: deque = deque(maxlen=2)  # bounded: newest work wins
+        self._jobs: dict = {}  # one slot per kind ("lcd", "loop"): newest wins, and LCD updates never push out a loop
         self._wake = threading.Event()
         self._busy = threading.Event()
         self._stop = threading.Event()
@@ -123,6 +126,7 @@ class WirelessOutput:
         self.lcd = self._lcd_settings(lcd) if lcd and self.pump else None
         self.lcd_slots = {k: (lcd or {}).get(k) for k in LCD_SLOTS}
         self._tempo_key = None
+        self._settle_until = self._clock() + self.settle_s
 
     def open(self) -> None:
         t = self._factory()  # UsbTransport.for_master returns it already open
@@ -138,7 +142,7 @@ class WirelessOutput:
         if now >= self._next_lcd and self.lcd is not None:
             self._next_lcd = now + self.lcd_interval
             self._queue(("lcd", self._lcd_packet()))
-        if self._busy.is_set():
+        if self._busy.is_set() or now < self._settle_until:
             return
         key = self._tempo()
         # Re-sync tempo loops every refresh_s; a free-running (no-tempo) loop only needs uploading once.
@@ -217,7 +221,7 @@ class WirelessOutput:
         return aio_payload(parse_mac(r.mac), parse_mac(r.master_mac), r.rx_type, r.channel, param)
 
     def _queue(self, job) -> None:
-        self._jobs.append(job)
+        self._jobs[job[0]] = job
         self._wake.set()
 
     # -- worker thread ------------------------------------------------------------
@@ -226,7 +230,7 @@ class WirelessOutput:
             self._wake.wait(0.5)
             self._wake.clear()
             while self._jobs and not self._stop.is_set():
-                kind, payload = self._jobs.popleft()
+                kind, payload = self._jobs.pop("lcd", None) or self._jobs.pop("loop")
                 self._busy.set()
                 try:
                     if kind == "loop":

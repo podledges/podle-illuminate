@@ -180,34 +180,58 @@
       tile.querySelector("b").textContent = p.name;
       tile.querySelector("small").textContent = tags.join(" · ");
       tile.disabled = !!p.error;
-      tile.addEventListener("click", async () => {
-        tile.classList.add("active");
-        try { show(await api("/api/profile", { slug: p.slug })); }
-        catch (e) { online(false, e.message); }
+      tile.addEventListener("click", () => {
+        for (const t of document.querySelectorAll(".profile")) t.classList.toggle("active", t === tile);
+        tint(p.palette);
+        want.profile = p.slug;
+        changed(SETTLE_MS, true);
       });
       box.append(tile);
     }
     $("count").textContent = `${list.length} in profiles/`;
   }
 
-  // Sliders: update the readout immediately, send at most one request per 80 ms while dragging.
-  let pending = null, timer = null;
-  function sendMasters() {
+  // Changes go out one request at a time, newest wins, so quick clicks and drags can't land out of order.
+  // A profile click waits SETTLE_MS for the clicking to stop; sliders send at most every 80 ms while dragging.
+  const SETTLE_MS = 300;
+  const want = { profile: null, masters: null };
+  let timer = null, inflight = false, version = 0;
+  function changed(delay, restart) {
+    version++;
+    if (restart) clearTimeout(timer), timer = null;
+    timer = timer || setTimeout(flush, delay);
+  }
+  async function flush() {
     timer = null;
-    const body = pending;
-    pending = null;
-    api("/api/masters", body).then(show, (e) => online(false, e.message));
+    if (inflight) return;  // the request in flight calls flush again when it's done
+    const [path, body] = want.profile ? ["/api/profile", { slug: want.profile }] : want.masters ? ["/api/masters", want.masters] : [];
+    if (!path) return;
+    if (want.profile) want.profile = null; else want.masters = null;
+    inflight = true;
+    try {
+      const state = await api(path, body);
+      if (!want.profile && !want.masters && !timer) show(state);  // skip: a newer change is on its way
+    } catch (e) {
+      online(false, e.message);
+    } finally {
+      inflight = false;
+      if (!timer && (want.profile || want.masters)) flush();
+    }
+  }
+  function poll() {
+    const v = version;
+    api("/api/state").then((state) => { if (v === version && !inflight && !timer) show(state); }, () => online(false, "offline"));
   }
   for (const input of document.querySelectorAll(".ctl input[type=range]")) {
     readout(input);
     if (!input.dataset.master && !input.dataset.group) continue;
     input.addEventListener("input", () => {
       readout(input);
-      pending = pending || {};
+      const m = want.masters = want.masters || {};
       const v = input.value / 100;
-      if (input.dataset.master) pending[input.dataset.master] = v;
-      else (pending.groups = pending.groups || {})[input.dataset.group] = v;
-      timer = timer || setTimeout(sendMasters, 80);
+      if (input.dataset.master) m[input.dataset.master] = v;
+      else (m.groups = m.groups || {})[input.dataset.group] = v;
+      changed(80, false);
     });
   }
 
@@ -215,7 +239,7 @@
     try {
       await loadProfiles();
       show(await api("/api/state"));
-      setInterval(() => api("/api/state").then(show, () => online(false, "offline")), 3000);
+      setInterval(poll, 3000);
     } catch {
       online(false, "offline: run illuminate serve");
     }

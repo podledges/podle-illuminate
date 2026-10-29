@@ -2,6 +2,7 @@
 
 Changes are prepared on the caller's thread (load the profile, start any new signals), then installed on
 the engine thread between ticks via `Engine.call_soon`, so render never sees a half-swapped state.
+Profile switches are newest-wins: if several arrive while one is being applied, only the last is applied.
 
 Masters apply on top of any profile:
 - brightness (and per-group brightness) scales each rendered frame in place, using preallocated
@@ -126,6 +127,8 @@ class Controller:
         self._render: Callable = _blank
         self._loop_render: Callable = _blank
         self._lock = threading.Lock()  # one change at a time
+        self._gen_lock = threading.Lock()
+        self._switch_gen = 0  # bumped by every switch request; a request that's no longer newest is skipped
         self._running = False
         self._vt = 0.0
         self._last_t: float | None = None
@@ -159,7 +162,12 @@ class Controller:
         return out
 
     def switch(self, slug: str) -> None:
+        with self._gen_lock:
+            self._switch_gen += 1
+            gen = self._switch_gen
         with self._lock:
+            if gen != self._switch_gen:
+                return  # a newer switch is waiting; let it win instead of flashing through this one
             prep = self._prepare(slug)
             stale = self._apply(lambda: self._install(prep))
             for s in stale:

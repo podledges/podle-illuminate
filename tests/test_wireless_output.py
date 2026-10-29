@@ -152,6 +152,30 @@ def test_silence_uploads_a_free_running_loop():
     assert out.stats.uploads == 1 and out.stats.last_bpm == 0.0
 
 
+def test_retarget_waits_to_settle_before_uploading():
+    out, t, clock = make_output()
+    out.lcd = None
+    out.bind_signals({"silent": 1.0})
+    out._tempo_key = ("free",)
+    out.retarget(out.theme, out._looper.render, out.params)
+    for clock.t in (0.0, 0.2, 0.4):
+        out.retarget(out.theme, out._looper.render, out.params)  # quick changes keep pushing it back
+        out.send({})
+        assert not out._jobs
+    clock.t = 0.4 + out.settle_s
+    out.send({})
+    assert list(out._jobs) == ["loop"]
+
+
+def test_lcd_updates_never_push_out_a_queued_loop():
+    out, t, clock = make_output()
+    out.bind_signals({"silent": 1.0})
+    out.send({})  # queues the LCD block and a loop (worker not started)
+    for clock.t in (1.0, 2.0, 3.0):
+        out.send({})  # more LCD blocks
+    assert sorted(out._jobs) == ["lcd", "loop"]
+
+
 def test_unbound_device_is_rejected():
     devices = load_devices()
     reg = fake_registry(devices)

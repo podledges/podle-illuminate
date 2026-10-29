@@ -134,6 +134,30 @@ def test_switch_while_running_applies_on_engine_thread(devices):
         ctl.close()
 
 
+def test_burst_of_switches_applies_only_the_newest(devices):
+    """Clicks that pile up while a switch is being applied collapse to the last one."""
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-frost")
+    prepared = []
+    real = ctl._prepare
+    ctl._prepare = lambda slug: prepared.append(slug) or real(slug)
+    threads = []
+    with ctl._lock:  # a switch is "in progress"; queue three more behind it, in order
+        for i, slug in enumerate(["glacier-aurora", "sakura-music", "cyberpunk"]):
+            th = threading.Thread(target=ctl.switch, args=(slug,))
+            th.start()
+            threads.append(th)
+            while ctl._switch_gen < 2 + i:
+                time.sleep(0.001)
+    for th in threads:
+        th.join(5)
+    try:
+        assert prepared == ["cyberpunk"]
+        assert ctl.profile.slug == "cyberpunk"
+    finally:
+        ctl.close()
+
+
 def test_swapping_profiles_does_not_leak(devices):
     """Swap between every profile while ticking; after a warm-up lap, memory must not grow."""
     ctl, preview = make_controller(devices)
