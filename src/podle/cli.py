@@ -150,9 +150,11 @@ def cmd_serve(args) -> int:
                 for slug, error in failures:
                     print(f"  {slug}: {error}", file=sys.stderr)
                 return 1
-        site.open()
 
         def ready():
+            if ctl.wireless is not None:
+                ctl.wireless.upload_current()
+            site.open()
             print(f"control site -> {site.url}   ({ctl.profile.name}, {args.fps:g} fps)   Ctrl+C to stop")
             if ctl.wireless is not None:
                 mode = "SENDING to hardware" if args.send else "dry run (add --send to light the PC)"

@@ -103,6 +103,7 @@ class _Prepared:
     loop_render: Callable
     wireless: object | None = None
     started: dict[str, Signal] = field(default_factory=dict)
+    seeds: dict[str, dict] = field(default_factory=dict)
 
 
 class Controller:
@@ -181,6 +182,18 @@ class Controller:
 
             def install():
                 nonlocal installed
+                for name, signal in prep.started.items():
+                    prep.seeds[name] = signal.read()
+                if wireless is not None:
+                    values = dict(self.engine.signal_values)
+                    wanted = set(prep.profile.signals)
+                    for name, keys in self._signal_keys.items():
+                        if name not in wanted:
+                            for key in keys:
+                                values[key] = 0.0
+                    for seed in prep.seeds.values():
+                        values.update(seed)
+                    wireless.upload_retarget(prep.wireless, values)
                 stale = self._install(prep)
                 installed = True
                 return stale
@@ -290,9 +303,14 @@ class Controller:
         if self.wireless is not None:
             cfg = p.wireless
             targets = self._wireless_targets if self._wireless_targets is not None else cfg.get("targets")
+
+            def wireless_render(t, values, loop_params, frames):
+                loop_render(t, values, loop_params, frames)
+                self.masters.apply(frames)
+
             wireless = self.wireless.prepare_retarget(
                 theme,
-                self.loop_render,
+                wireless_render,
                 self._scaled_wireless_params(theme, params),
                 targets=targets,
                 lcd=p.lcd if self.lcd else None,
@@ -318,7 +336,7 @@ class Controller:
         values = self.engine.signal_values
         for name, s in prep.started.items():
             self._signals[name] = s
-            seed = s.read()
+            seed = prep.seeds[name]
             self._signal_keys[name] = tuple(seed)
             values.update(seed)
         wanted = list(dict.fromkeys(prep.profile.signals))

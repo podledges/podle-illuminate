@@ -49,6 +49,10 @@ class WirelessCoverageError(ValueError):
     pass
 
 
+class WirelessUploadError(RuntimeError):
+    pass
+
+
 @dataclass
 class _Retarget:
     theme: object
@@ -65,6 +69,9 @@ class _Retarget:
     refresh_s: float
     beats: int
     frames_per_beat: int
+    tempo_key: tuple | None = None
+    next_upload: float = 0.0
+    last_bpm: float = 0.0
 
 
 class WirelessOutput:
@@ -193,8 +200,10 @@ class WirelessOutput:
         self.lcd, self.lcd_slots = plan.lcd, plan.lcd_slots
         self.refresh_s, self.beats = plan.refresh_s, plan.beats
         self.frames_per_beat = plan.frames_per_beat
-        self._tempo_key = None
-        self._settle_until = self._clock() + self.settle_s
+        self._tempo_key = plan.tempo_key
+        self._next_upload = plan.next_upload
+        self.stats.last_bpm = plan.last_bpm
+        self._settle_until = 0.0 if plan.tempo_key is not None else self._clock() + self.settle_s
         self._suspended.clear()
 
     def resume(self) -> None:
@@ -212,6 +221,37 @@ class WirelessOutput:
         except Exception:
             self.resume()
             raise
+
+    def upload_current(self) -> None:
+        if self._transport is None:
+            names = ", ".join(d.name for d in self.devices)
+            raise WirelessUploadError(f"wireless profile was not applied to devices: {names}")
+        if self.settle_s > 0:
+            time.sleep(self.settle_s)
+        key = self._tempo()
+        interval, loops, bpm = self._render_loop_for(
+            self.theme, self.params, self.buf, self._looper.render, self.beats, key, self.signals
+        )
+        self._upload_devices(self.devices, self.rf, interval, loops)
+        self._tempo_key = key
+        self._next_upload = self._clock() + self.refresh_s
+        self._settle_until = 0.0
+        self.stats.last_bpm = bpm
+
+    def upload_retarget(self, plan: _Retarget, signals: dict) -> None:
+        if self._transport is None:
+            names = ", ".join(d.name for d in plan.devices)
+            raise WirelessUploadError(f"wireless profile was not applied to devices: {names}")
+        if self.settle_s > 0:
+            time.sleep(self.settle_s)
+        key = self._tempo(signals)
+        interval, loops, bpm = self._render_loop_for(
+            plan.theme, plan.params, plan.buf, plan.render, plan.beats, key, signals
+        )
+        self._upload_devices(plan.devices, plan.rf, interval, loops)
+        plan.tempo_key = key
+        plan.next_upload = self._clock() + plan.refresh_s
+        plan.last_bpm = bpm
 
     def update_render(self, theme, render: Callable, params: dict, lcd: dict | None = None) -> None:
         """Refresh rendering settings without changing the selected devices or loop buffer."""
@@ -258,36 +298,50 @@ class WirelessOutput:
             self._transport = None
 
     # -- rendering (engine thread) ------------------------------------------------
-    def _tempo(self) -> tuple:
-        s = self.signals
+    def _tempo(self, signals: dict | None = None) -> tuple:
+        s = self.signals if signals is None else signals
         if s.get("silent", 0.0) >= 1.0 or s.get("bpm_conf", 0.0) < self.min_conf or s.get("bpm", 0.0) <= 0:
             return ("free",)
         return ("bpm", round(s["bpm"]))
 
     def _render_loop(self, key: tuple) -> tuple[float, dict[str, bytes]]:
-        snapshot = dict(self.signals)
+        interval, loops, bpm = self._render_loop_for(
+            self.theme, self.params, self.buf, self._looper.render, self.beats, key, self.signals
+        )
+        self.stats.last_bpm = bpm
+        return interval, loops
+
+    def _render_loop_for(
+        self,
+        theme,
+        params: dict,
+        buf: LoopBuffer,
+        render: Callable,
+        beats: int,
+        key: tuple,
+        signals: dict,
+    ) -> tuple[float, dict[str, np.ndarray], float]:
+        snapshot = dict(signals)
         if key[0] == "bpm":
             bpm = float(key[1])
             self._fake.bpm = bpm
-            self.buf.interval = self.beats * 60.0 / bpm / self.buf.frames
+            buf.interval = beats * 60.0 / bpm / buf.frames
             fake = self._fake
 
             def at(t):
                 v = dict(snapshot)
-                v.update(fake.at(t))  # beat/bass/... locked to the tempo
+                v.update(fake.at(t))
                 return v
         else:
             bpm = 0.0
-            self.buf.interval = 0.1
+            buf.interval = 0.1
             snapshot["beat"] = 0.0
 
             def at(t):
                 return snapshot
-        params = fit_to_loop(self.theme, self.params, self.buf.period)
-        data = self.buf.render(self._looper, params, signals_at=at)
-        self.stats.last_bpm = bpm
-        # Copy out: the worker compresses while the next render may reuse the buffer.
-        return self.buf.interval, {name: arr.copy() for name, arr in data.items()}
+        fitted = fit_to_loop(theme, params, buf.period)
+        data = buf.render(SimpleNamespace(render=render), fitted, signals_at=at)
+        return buf.interval, {name: arr.copy() for name, arr in data.items()}, bpm
 
     def _resolve_targets(self, targets: list[str] | None) -> tuple[list[Device], dict, str, int]:
         wanted = set(targets or ())
@@ -368,18 +422,33 @@ class WirelessOutput:
                     self._busy.clear()
 
     def _upload(self, interval_s: float, loops: dict[str, np.ndarray]) -> None:
+        self._upload_devices(self.devices, self.rf, interval_s, loops)
+
+    def _upload_devices(
+        self,
+        devices: list[Device],
+        rf: dict,
+        interval_s: float,
+        loops: dict[str, np.ndarray],
+    ) -> None:
         start = time.perf_counter()
-        for d in self.devices:
-            r = self.rf[d.name]
-            eff = from_loop(loops[d.name], interval_s * 1000.0, new_effect_index())
-            h = EffectHeader(
-                device_mac=parse_mac(r.mac),
-                master_mac=parse_mac(r.master_mac),
-                effect_index=eff.effect_index,
-                total_frame=eff.total_frame,
-                led_num=eff.led_num,
-                interval_ms=eff.interval_ms,
-            )
-            execute(upload_plan(h, eff.compressed, r.channel, r.rx_type), self._transport)
+        for i, d in enumerate(devices):
+            try:
+                self._upload_device(d, rf[d.name], interval_s, loops[d.name])
+            except Exception as e:
+                missing = ", ".join(item.name for item in devices[i:])
+                raise WirelessUploadError(f"wireless profile was not applied to devices: {missing}") from e
         self.stats.uploads += 1
         self.stats.last_upload_ms = (time.perf_counter() - start) * 1000.0
+
+    def _upload_device(self, device: Device, rf, interval_s: float, loop: np.ndarray) -> None:
+        eff = from_loop(loop, interval_s * 1000.0, new_effect_index())
+        h = EffectHeader(
+            device_mac=parse_mac(rf.mac),
+            master_mac=parse_mac(rf.master_mac),
+            effect_index=eff.effect_index,
+            total_frame=eff.total_frame,
+            led_num=eff.led_num,
+            interval_ms=eff.interval_ms,
+        )
+        execute(upload_plan(h, eff.compressed, rf.channel, rf.rx_type), self._transport)

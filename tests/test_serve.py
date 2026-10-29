@@ -13,7 +13,7 @@ import pytest
 from podle.config import list_profiles, profiles_dir
 from podle.control import Controller, Masters
 from podle.outputs.preview import PreviewOutput
-from podle.outputs.wireless import WirelessCoverageError, WirelessOutput
+from podle.outputs.wireless import WirelessCoverageError, WirelessOutput, WirelessUploadError
 from podle.serve import SiteServer
 from podle.signals import make_signal
 from podle.signals.fake_audio import FakeAudio
@@ -57,7 +57,17 @@ def make_controller(devices, made=None):
 def dry_wireless(devices, *args, **kwargs):
     kwargs["rf_devices"] = fake_registry(devices)
     kwargs["transport_factory"] = DryRunTransport
-    return WirelessOutput(devices, *args, **kwargs)
+    kwargs["settle_s"] = 0.0
+    out = WirelessOutput(devices, *args, **kwargs)
+    out._upload_device = lambda *args: None
+    return out
+
+
+def _capture_error(errors, fn, *args):
+    try:
+        fn(*args)
+    except Exception as e:
+        errors.append(e)
 
 
 # --- masters -------------------------------------------------------------------
@@ -203,44 +213,100 @@ def test_swapping_profiles_does_not_leak(devices):
     assert growth < 16384, f"grew {growth} bytes over 5 laps of swaps\n{top}"
 
 
-def test_wireless_expands_targets_and_refuses_to_drop_devices(devices):
+def test_wireless_switch_becomes_active_after_upload(devices, monkeypatch):
     ctl, _ = make_controller(devices)
     ctl.switch("sakura-hydroshift")
     cfg = ctl.profile.wireless
-    w = WirelessOutput(
+    w = dry_wireless(
         devices,
         ctl.theme,
         ctl.loop_render,
         ctl.wireless_params(),
         targets=cfg.get("targets"),
-        rf_devices=fake_registry(devices),
-        transport_factory=DryRunTransport,
     )
     ctl.attach_wireless(w)
-    hydro_names = {d.name for d in devices if d.kind in {"pump", "strimer"}}
-    assert {d.name for d in w.devices} == set(w.rf) == set(w.buf.data) == hydro_names
+    w.open()
+    w.upload_current()
+    uploaded = []
+    upload_started = threading.Event()
+    release_upload = threading.Event()
 
-    old_buf = w.buf
-    ctl.switch("sakura-frost")
-    all_names = {d.name for d in devices}
-    assert {d.name for d in w.devices} == set(w.rf) == set(w.buf.data) == all_names
-    assert w.buf is not old_buf
+    def upload_device(device, rf, interval, loop):
+        upload_started.set()
+        assert ctl.profile.slug == "sakura-hydroshift"
+        assert release_upload.wait(5)
+        uploaded.append(device.name)
 
-    previous = (ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf)
-    removed = sorted(d.name for d in devices if d.kind == "fans")
-    with pytest.raises(WirelessCoverageError) as exc:
-        ctl.switch("sakura-hydroshift")
-    assert all(name in str(exc.value) for name in removed)
-    assert all(
-        current is old
-        for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
+    monkeypatch.setattr(w, "_upload_device", upload_device)
+    error = []
+    thread = threading.Thread(target=lambda: _capture_error(error, ctl.switch, "sakura-frost"))
+    thread.start()
+    try:
+        assert upload_started.wait(5)
+        assert ctl.profile.slug == "sakura-hydroshift"
+        release_upload.set()
+        thread.join(5)
+        assert not thread.is_alive() and not error
+        all_names = {d.name for d in devices}
+        assert ctl.profile.slug == "sakura-frost"
+        assert set(uploaded) == all_names
+        assert {d.name for d in w.devices} == set(w.rf) == set(w.buf.data) == all_names
+
+        previous = (ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf)
+        removed = sorted(d.name for d in devices if d.kind == "fans")
+        with pytest.raises(WirelessCoverageError) as exc:
+            ctl.switch("sakura-hydroshift")
+        assert all(name in str(exc.value) for name in removed)
+        assert all(
+            current is old
+            for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
+        )
+    finally:
+        release_upload.set()
+        if thread.is_alive():
+            thread.join(5)
+        w.close()
+        ctl.close()
+
+
+def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypatch):
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-hydroshift")
+    cfg = ctl.profile.wireless
+    w = dry_wireless(
+        devices,
+        ctl.theme,
+        ctl.loop_render,
+        ctl.wireless_params(),
+        targets=cfg.get("targets"),
     )
-    assert not w._suspended.is_set()
-    w._tempo_key = ("free",)
-    ctl.set_masters(speed=2.0)
-    assert w._tempo_key is None
-    assert w.params["fan_speed"] == pytest.approx(ctl.params["fan_speed"] * 2.0)
-    ctl.close()
+    ctl.attach_wireless(w)
+    w.open()
+    w.upload_current()
+    previous = (ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf)
+    failed_index = 1
+    applied = []
+
+    def upload_device(device, rf, interval, loop):
+        if device.name == devices[failed_index].name:
+            raise OSError("forced upload failure")
+        applied.append(device.name)
+
+    monkeypatch.setattr(w, "_upload_device", upload_device)
+    try:
+        with pytest.raises(WirelessUploadError) as exc:
+            ctl.switch("sakura-frost")
+        missing = [d.name for d in devices[failed_index:]]
+        assert all(name in str(exc.value) for name in missing)
+        assert applied == [devices[0].name]
+        assert all(
+            current is old
+            for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
+        )
+        assert not w._suspended.is_set()
+    finally:
+        w.close()
+        ctl.close()
 
 
 def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
@@ -387,6 +453,44 @@ def test_api_switch_and_masters(site):
     assert status == 200 and m["brightness"] == 0.4 and m["groups"]["pump"] == 0.5
 
 
+def test_api_reports_wireless_upload_failure_without_advancing_profile(devices, monkeypatch):
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-hydroshift")
+    cfg = ctl.profile.wireless
+    w = dry_wireless(
+        devices,
+        ctl.theme,
+        ctl.loop_render,
+        ctl.wireless_params(),
+        targets=cfg.get("targets"),
+    )
+    ctl.attach_wireless(w)
+    preview.open()
+    w.open()
+    w.upload_current()
+
+    def fail_upload(*args):
+        raise OSError("failed")
+
+    monkeypatch.setattr(w, "_upload_device", fail_upload)
+    srv = SiteServer(ctl, preview, port=0)
+    srv.open()
+    try:
+        status, body = request(srv, "POST", "/api/profile", {"slug": "sakura-frost"})
+        error = json.loads(body)["error"]
+        assert status == 500
+        assert all(d.name in error for d in devices)
+        status, body = request(srv, "GET", "/api/state")
+        state = json.loads(body)
+        assert status == 200 and state["profile"] == "sakura-hydroshift"
+        assert set(state["wireless"]["devices"]) == {d.name for d in devices if d.kind in {"pump", "strimer"}}
+    finally:
+        srv.close()
+        w.close()
+        preview.close()
+        ctl.close()
+
+
 def test_api_refuses_profile_that_would_drop_wireless_devices(devices):
     ctl, preview = make_controller(devices)
     ctl.switch("sakura-frost")
@@ -394,6 +498,7 @@ def test_api_refuses_profile_that_would_drop_wireless_devices(devices):
     ctl.attach_wireless(w)
     preview.open()
     w.open()
+    w.upload_current()
     transport = w._transport
     before_packets = transport.count
     srv = SiteServer(ctl, preview, port=0)
