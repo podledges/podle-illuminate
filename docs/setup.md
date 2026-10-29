@@ -49,6 +49,7 @@ Click a profile to switch live; the **Active** label follows the confirmed runni
 The list refreshes from `profiles/*.toml` every three seconds, including newly added files.
 With no loadable profiles, `illuminate serve` exits with a clear error; otherwise it starts from the first usable profile on disk.
 Broken profiles remain in the list with an error instead of blocking the site; a failed selection leaves the running profile unchanged.
+While wireless is active, a profile that would drop currently driven devices is refused so no device remains on the previous loop.
 Brightness, Speed and the per-group sliders apply on top of any profile.
 Same wireless rules as above: preview only unless you add `--wireless`, and a dry run unless you add `--send`.
 On the PC, each change shows after the next loop upload (a few seconds); the browser preview is instant.

@@ -45,6 +45,10 @@ class WirelessStats:
     errors: deque = field(default_factory=lambda: deque(maxlen=20))
 
 
+class WirelessCoverageError(ValueError):
+    pass
+
+
 @dataclass
 class _Retarget:
     theme: object
@@ -139,6 +143,12 @@ class WirelessOutput:
         frames_per_beat: int | None = None,
     ) -> _Retarget:
         devices, rf, master_mac, channel = self._resolve_targets(targets)
+        next_names = {d.name for d in devices}
+        removed = sorted(d.name for d in self.devices if d.name not in next_names)
+        if removed:
+            raise WirelessCoverageError(
+                f"wireless retarget would leave devices on the previous profile: {', '.join(removed)}"
+            )
         next_beats = self.beats if beats is None else int(beats)
         next_frames = self.frames_per_beat if frames_per_beat is None else int(frames_per_beat)
         if next_beats < 1 or next_frames < 1:

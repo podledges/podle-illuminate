@@ -13,7 +13,7 @@ import pytest
 from podle.config import list_profiles, profiles_dir
 from podle.control import Controller, Masters
 from podle.outputs.preview import PreviewOutput
-from podle.outputs.wireless import WirelessOutput
+from podle.outputs.wireless import WirelessCoverageError, WirelessOutput
 from podle.serve import SiteServer
 from podle.signals import make_signal
 from podle.signals.fake_audio import FakeAudio
@@ -203,7 +203,7 @@ def test_swapping_profiles_does_not_leak(devices):
     assert growth < 16384, f"grew {growth} bytes over 5 laps of swaps\n{top}"
 
 
-def test_wireless_follows_switches_and_masters(devices):
+def test_wireless_expands_targets_and_refuses_to_drop_devices(devices):
     ctl, _ = make_controller(devices)
     ctl.switch("sakura-hydroshift")
     cfg = ctl.profile.wireless
@@ -226,12 +226,20 @@ def test_wireless_follows_switches_and_masters(devices):
     assert {d.name for d in w.devices} == set(w.rf) == set(w.buf.data) == all_names
     assert w.buf is not old_buf
 
-    ctl.switch("sakura-hydroshift")
-    assert {d.name for d in w.devices} == set(w.rf) == set(w.buf.data) == hydro_names
+    previous = (ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf)
+    removed = sorted(d.name for d in devices if d.kind == "fans")
+    with pytest.raises(WirelessCoverageError) as exc:
+        ctl.switch("sakura-hydroshift")
+    assert all(name in str(exc.value) for name in removed)
+    assert all(
+        current is old
+        for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
+    )
+    assert not w._suspended.is_set()
     w._tempo_key = ("free",)
     ctl.set_masters(speed=2.0)
     assert w._tempo_key is None
-    assert w.params["pulse_speed"] == pytest.approx(ctl.params["pulse_speed"] * 2.0)
+    assert w.params["fan_speed"] == pytest.approx(ctl.params["fan_speed"] * 2.0)
     ctl.close()
 
 
@@ -256,7 +264,7 @@ def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
     monkeypatch.setattr(w, "pause_for_retarget", fail_pause)
     try:
         with pytest.raises(RuntimeError, match="forced pause failure"):
-            ctl.switch("sakura-hydroshift")
+            ctl.switch("sakura-music")
         audio = [s for s in made if s.name == "audio"]
         assert len(audio) == 1
         assert audio[0].started == 1 and audio[0].stopped == 1
@@ -279,7 +287,7 @@ def test_apply_timeout_cancels_install_and_stops_prepared_signals(devices, monke
     ctl._running = True
     try:
         with pytest.raises(RuntimeError, match="didn't apply"):
-            ctl.switch("sakura-hydroshift")
+            ctl.switch("sakura-music")
         audio = [s for s in made if s.name == "audio"]
         assert len(audio) == 1
         assert audio[0].started == 1 and audio[0].stopped == 1
@@ -377,6 +385,37 @@ def test_api_switch_and_masters(site):
     status, body = request(site, "POST", "/api/masters", {"brightness": 0.4, "groups": {"pump": 0.5}})
     m = json.loads(body)["masters"]
     assert status == 200 and m["brightness"] == 0.4 and m["groups"]["pump"] == 0.5
+
+
+def test_api_refuses_profile_that_would_drop_wireless_devices(devices):
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
+    ctl.attach_wireless(w)
+    preview.open()
+    w.open()
+    transport = w._transport
+    before_packets = transport.count
+    srv = SiteServer(ctl, preview, port=0)
+    srv.open()
+    try:
+        removed = sorted(d.name for d in devices if d.kind == "fans")
+        status, body = request(srv, "POST", "/api/profile", {"slug": "sakura-hydroshift"})
+        error = json.loads(body)["error"]
+        assert status == 400
+        assert all(name in error for name in removed)
+        assert transport.count == before_packets
+        status, body = request(srv, "GET", "/api/state")
+        state = json.loads(body)
+        assert status == 200 and state["profile"] == "sakura-frost"
+        assert set(state["wireless"]["devices"]) == {d.name for d in devices}
+        status, body = request(srv, "GET", "/api/profiles")
+        assert [p["slug"] for p in json.loads(body) if p["active"]] == ["sakura-frost"]
+    finally:
+        srv.close()
+        w.close()
+        preview.close()
+        ctl.close()
 
 
 @pytest.mark.parametrize("path, body", [
