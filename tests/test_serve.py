@@ -199,16 +199,64 @@ def test_swapping_profiles_does_not_leak(devices):
 
 def test_wireless_follows_switches_and_masters(devices):
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-frost")
-    w = WirelessOutput(devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
-                       rf_devices=fake_registry(devices), transport_factory=DryRunTransport)
+    ctl.switch("sakura-hydroshift")
+    cfg = ctl.profile.wireless
+    w = WirelessOutput(
+        devices,
+        ctl.theme,
+        ctl.loop_render,
+        ctl.wireless_params(),
+        targets=cfg.get("targets"),
+        rf_devices=fake_registry(devices),
+        transport_factory=DryRunTransport,
+    )
     ctl.attach_wireless(w)
+    hydro_names = {d.name for d in devices if d.kind in {"pump", "strimer"}}
+    assert {d.name for d in w.devices} == set(w.rf) == set(w.buf.data) == hydro_names
+
+    old_buf = w.buf
+    ctl.switch("sakura-frost")
+    all_names = {d.name for d in devices}
+    assert {d.name for d in w.devices} == set(w.rf) == set(w.buf.data) == all_names
+    assert w.buf is not old_buf
+
+    ctl.switch("sakura-hydroshift")
+    assert {d.name for d in w.devices} == set(w.rf) == set(w.buf.data) == hydro_names
     w._tempo_key = ("free",)
     ctl.set_masters(speed=2.0)
-    assert w._tempo_key is None  # forces a fresh upload
-    assert w.params["fan_speed"] == pytest.approx(ctl.params["fan_speed"] * 2.0)
-    ctl.switch("glacier-aurora")
-    assert w.theme.__name__.endswith("glacier_aurora")
+    assert w._tempo_key is None
+    assert w.params["pulse_speed"] == pytest.approx(ctl.params["pulse_speed"] * 2.0)
+    ctl.close()
+
+
+def test_invalid_wireless_retarget_leaves_previous_profile_intact(devices, tmp_path, monkeypatch):
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-hydroshift")
+    cfg = ctl.profile.wireless
+    w = WirelessOutput(
+        devices,
+        ctl.theme,
+        ctl.loop_render,
+        ctl.wireless_params(),
+        targets=cfg.get("targets"),
+        rf_devices=fake_registry(devices),
+        transport_factory=DryRunTransport,
+    )
+    ctl.attach_wireless(w)
+    previous = (ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf)
+    (tmp_path / "bad-target.toml").write_text(
+        'name = "Bad target"\ntheme = "sakura_frost"\n[wireless]\ntargets = ["keyboard"]\n'
+    )
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+
+    with pytest.raises(ValueError, match="match no device"):
+        ctl.switch("bad-target")
+
+    assert all(
+        current is old
+        for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
+    )
+    assert not w._suspended.is_set()
     ctl.close()
 
 
@@ -340,39 +388,42 @@ def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, pr
     assert status == 200 and json.loads(body)["profile"] == "sakura-frost"
 
 
-def test_empty_catalog_can_start_site_and_select_new_profile(tmp_path, monkeypatch, capsys):
+def test_empty_catalog_exits_cleanly(tmp_path, monkeypatch, capsys):
     from podle.cli import main
 
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    output = capsys.readouterr()
+    assert "no profiles found" in output.err
+    assert "Traceback" not in output.err
+
+
+def test_restart_resolves_default_from_current_catalog(tmp_path, monkeypatch, capsys):
+    from podle.cli import main
+
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    (tmp_path / "first.toml").write_text('name = "First"\ntheme = "sakura_frost"\n')
     real_open = SiteServer.open
 
     def open_site(srv):
+        assert srv.controller.profile.slug == "first"
         real_open(srv)
-        status, body = request(srv, "GET", "/api/profiles")
-        assert status == 200 and json.loads(body) == []
-        status, body = request(srv, "GET", "/api/state")
-        assert status == 200 and json.loads(body)["profile"] is None
-        (tmp_path / "first.toml").write_text('theme = "sakura_frost"\n')
-        status, body = request(srv, "POST", "/api/profile", {"slug": "first"})
-        assert status == 200 and json.loads(body)["profile"] == "first"
 
     monkeypatch.setattr(SiteServer, "open", open_site)
     assert main(["serve", "--duration", "0.05", "--port", "0"]) == 0
-    assert "control site ->" in capsys.readouterr().out
+    output = capsys.readouterr()
+    assert "control site ->" in output.out
+    assert "First" in output.out
 
 
-@pytest.mark.parametrize("extra", [[], ["missing"], ["--wireless"]])
-def test_empty_catalog_startup_preserves_explicit_and_wireless_validation(tmp_path, monkeypatch, capsys, extra):
+@pytest.mark.parametrize("extra", [["missing"], ["--wireless"]])
+def test_empty_catalog_preserves_explicit_and_wireless_validation(tmp_path, monkeypatch, capsys, extra):
     from podle.cli import main
 
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
-    result = main(["serve", "--duration", "0.01", "--port", "0", *extra])
-    assert result == (1 if extra else 0)
-    output = capsys.readouterr()
-    if extra:
-        assert "no profile" in output.err
-    else:
-        assert "no active profile" in output.out
+    assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 1
+    assert "no profile" in capsys.readouterr().err
 
 
 def test_http_switch_renders_in_install_tick_without_restart(devices, monkeypatch):

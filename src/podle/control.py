@@ -100,6 +100,7 @@ class _Prepared:
     params: dict
     render: Callable
     loop_render: Callable
+    wireless: object | None = None
     started: dict[str, Signal] = field(default_factory=dict)
 
 
@@ -117,6 +118,7 @@ class Controller:
         self.masters = Masters(devices)
         self.engine = Engine(devices, self.render, {}, (), (), fps=fps)
         self.wireless = None
+        self._wireless_targets: list[str] | None = None
         self.lcd = lcd
         self.profile: Profile | None = None
         self.theme: ModuleType | None = None
@@ -148,15 +150,19 @@ class Controller:
         self.masters.apply(frames)
 
     # -- control (any thread) -----------------------------------------------------------
-    def attach_wireless(self, wireless) -> None:
+    def attach_wireless(self, wireless, targets: list[str] | None = None) -> None:
         self.wireless = wireless
+        self._wireless_targets = targets
         wireless.bind_signals(self.engine.signal_values)
         self.engine.outputs.append(wireless)
 
     def wireless_params(self) -> dict:
         """The active params with the theme's loop speeds scaled by the master speed."""
-        out = dict(self.params)
-        for key in getattr(self.theme, "LOOP_SPEEDS", ()):
+        return self._scaled_wireless_params(self.theme, self.params)
+
+    def _scaled_wireless_params(self, theme, params: dict) -> dict:
+        out = dict(params)
+        for key in getattr(theme, "LOOP_SPEEDS", ()):
             if key in out:
                 out[key] = out[key] * self.masters.speed
         return out
@@ -169,7 +175,15 @@ class Controller:
             if gen != self._switch_gen:
                 return  # a newer switch is waiting; let it win instead of flashing through this one
             prep = self._prepare(slug)
-            stale = self._apply(lambda: self._install(prep))
+            wireless = self.wireless if prep.wireless is not None else None
+            if wireless is not None:
+                wireless.pause_for_retarget()
+            try:
+                stale = self._apply(lambda: self._install(prep))
+            except Exception:
+                if wireless is not None:
+                    wireless.resume()
+                raise
             for s in stale:
                 s.stop()
 
@@ -242,7 +256,21 @@ class Controller:
         render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
         # Own reaction instances for loops, so loop rendering can't disturb the live smoothing state.
         loop_render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
-        prep = _Prepared(p, theme, params, render, loop_render)
+        wireless = None
+        if self.wireless is not None:
+            cfg = p.wireless
+            targets = self._wireless_targets if self._wireless_targets is not None else cfg.get("targets")
+            wireless = self.wireless.prepare_retarget(
+                theme,
+                self.loop_render,
+                self._scaled_wireless_params(theme, params),
+                targets=targets,
+                lcd=p.lcd if self.lcd else None,
+                refresh_s=float(cfg.get("refresh_s", 4.0)),
+                beats=int(cfg.get("beats", 8)),
+                frames_per_beat=int(cfg.get("frames_per_beat", 6)),
+            )
+        prep = _Prepared(p, theme, params, render, loop_render, wireless)
         try:
             for name in dict.fromkeys(p.signals):
                 if name not in self._signals:
@@ -273,13 +301,14 @@ class Controller:
         self.engine.params = prep.params
         self.profile, self.theme, self.params = prep.profile, prep.theme, prep.params
         self._render, self._loop_render = prep.render, prep.loop_render
-        self._retarget_wireless()
+        if prep.wireless is not None:
+            self.wireless.apply_retarget(prep.wireless)
         return stale
 
     def _retarget_wireless(self) -> None:
         w = self.wireless
         if w is not None and self.profile is not None:
-            w.retarget(self.theme, self.loop_render, self.wireless_params(), lcd=self.profile.lcd if self.lcd else None)
+            w.update_render(self.theme, self.loop_render, self.wireless_params(), lcd=self.profile.lcd if self.lcd else None)
 
 
 def _blank(t, values, params, frames) -> None:

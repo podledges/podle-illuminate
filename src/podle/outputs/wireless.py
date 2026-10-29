@@ -45,6 +45,24 @@ class WirelessStats:
     errors: deque = field(default_factory=lambda: deque(maxlen=20))
 
 
+@dataclass
+class _Retarget:
+    theme: object
+    render: Callable
+    params: dict
+    devices: list[Device]
+    rf: dict
+    master_mac: str
+    channel: int
+    buf: LoopBuffer
+    pump: Device | None
+    lcd: AioSettings | None
+    lcd_slots: dict
+    refresh_s: float
+    beats: int
+    frames_per_beat: int
+
+
 class WirelessOutput:
     name = "wireless"
 
@@ -68,27 +86,14 @@ class WirelessOutput:
         transport_factory: Callable | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ):
-        self.devices = [d for d in devices if not targets or {d.kind, d.role, d.name} & set(targets)]
-        if not self.devices:
-            raise ValueError(f"wireless targets {targets} match no device")
-        rf = rf_devices if rf_devices is not None else registry.load()
-        self.rf = {}
-        for d in self.devices:
-            r = rf.get(d.mac.lower())
-            if r is None or not r.bound:
-                raise ValueError(f"{d.name} ({d.mac}) is not bound in L-Connect")
-            if r.led_num != d.led_count:
-                raise ValueError(f"{d.name}: devices.toml has {d.led_count} LEDs, L-Connect has {r.led_num}")
-            self.rf[d.name] = r
-        masters = {r.master_mac for r in self.rf.values()}
-        if len(masters) != 1:
-            raise ValueError(f"targets span several masters: {masters}")
-        self.master_mac = masters.pop()
-        self.channel = next(iter(self.rf.values())).channel
+        self._all_devices = list(devices)
+        self._rf_devices = rf_devices if rf_devices is not None else registry.load()
+        self.devices, self.rf, self.master_mac, self.channel = self._resolve_targets(targets)
 
         self.theme, self.params, self.send_for_real = theme, params, send
         self._looper = SimpleNamespace(render=render)  # theme + reactions, as LoopBuffer expects
         self.refresh_s, self.settle_s, self.beats, self.min_conf = refresh_s, settle_s, beats, min_conf
+        self.frames_per_beat = frames_per_beat
         self.buf = LoopBuffer(self.devices, frames=beats * frames_per_beat, interval=0.1)
         self._fake = FakeAudio()
 
@@ -109,8 +114,10 @@ class WirelessOutput:
         self._settle_until = 0.0
         self._tempo_key: tuple | None = None
         self._jobs: dict = {}  # one slot per kind ("lcd", "loop"): newest wins, and LCD updates never push out a loop
+        self._jobs_lock = threading.Lock()
         self._wake = threading.Event()
         self._busy = threading.Event()
+        self._suspended = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -119,8 +126,85 @@ class WirelessOutput:
         """The engine's live signal dict (read at upload time)."""
         self.signals = values
 
-    def retarget(self, theme, render: Callable, params: dict, lcd: dict | None = None) -> None:
-        """Show a different theme/params (engine thread only). The next send() uploads a fresh loop."""
+    def prepare_retarget(
+        self,
+        theme,
+        render: Callable,
+        params: dict,
+        *,
+        targets: list[str] | None = None,
+        lcd: dict | None = None,
+        refresh_s: float | None = None,
+        beats: int | None = None,
+        frames_per_beat: int | None = None,
+    ) -> _Retarget:
+        devices, rf, master_mac, channel = self._resolve_targets(targets)
+        next_beats = self.beats if beats is None else int(beats)
+        next_frames = self.frames_per_beat if frames_per_beat is None else int(frames_per_beat)
+        if next_beats < 1 or next_frames < 1:
+            raise ValueError("wireless beats and frames_per_beat must be positive")
+        pump = next((d for d in devices if d.kind == "pump"), None)
+        return _Retarget(
+            theme=theme,
+            render=render,
+            params=params,
+            devices=devices,
+            rf=rf,
+            master_mac=master_mac,
+            channel=channel,
+            buf=LoopBuffer(devices, frames=next_beats * next_frames, interval=0.1),
+            pump=pump,
+            lcd=self._lcd_settings(lcd) if lcd and pump else None,
+            lcd_slots={k: (lcd or {}).get(k) for k in LCD_SLOTS},
+            refresh_s=self.refresh_s if refresh_s is None else float(refresh_s),
+            beats=next_beats,
+            frames_per_beat=next_frames,
+        )
+
+    def pause_for_retarget(self) -> None:
+        """Discard pending old-profile work and wait for any active upload to finish."""
+        self._suspended.set()
+        with self._jobs_lock:
+            self._jobs.clear()
+        deadline = time.perf_counter() + 5.0
+        while self._busy.is_set():
+            if time.perf_counter() >= deadline:
+                self.resume()
+                raise RuntimeError("wireless upload didn't finish within 5 s")
+            time.sleep(0.001)
+
+    def apply_retarget(self, plan: _Retarget) -> None:
+        """Install a fully validated target plan and resume uploads."""
+        self.theme, self.params = plan.theme, plan.params
+        self._looper.render = plan.render
+        self.devices, self.rf = plan.devices, plan.rf
+        self.master_mac, self.channel = plan.master_mac, plan.channel
+        self.buf, self.pump = plan.buf, plan.pump
+        self.lcd, self.lcd_slots = plan.lcd, plan.lcd_slots
+        self.refresh_s, self.beats = plan.refresh_s, plan.beats
+        self.frames_per_beat = plan.frames_per_beat
+        self._tempo_key = None
+        self._settle_until = self._clock() + self.settle_s
+        self._suspended.clear()
+
+    def resume(self) -> None:
+        self._tempo_key = None
+        self._suspended.clear()
+
+    def retarget(self, theme, render: Callable, params: dict, **kw) -> None:
+        """Validate and install a different target set, theme, params, and loop buffer."""
+        if "targets" not in kw:
+            kw["targets"] = [d.name for d in self.devices]
+        plan = self.prepare_retarget(theme, render, params, **kw)
+        self.pause_for_retarget()
+        try:
+            self.apply_retarget(plan)
+        except Exception:
+            self.resume()
+            raise
+
+    def update_render(self, theme, render: Callable, params: dict, lcd: dict | None = None) -> None:
+        """Refresh rendering settings without changing the selected devices or loop buffer."""
         self.theme, self.params = theme, params
         self._looper.render = render
         self.lcd = self._lcd_settings(lcd) if lcd and self.pump else None
@@ -138,6 +222,8 @@ class WirelessOutput:
         self._thread.start()
 
     def send(self, frames: dict[str, np.ndarray]) -> None:
+        if self._suspended.is_set():
+            return
         now = self._clock()
         if now >= self._next_lcd and self.lcd is not None:
             self._next_lcd = now + self.lcd_interval
@@ -193,6 +279,24 @@ class WirelessOutput:
         # Copy out: the worker compresses while the next render may reuse the buffer.
         return self.buf.interval, {name: arr.copy() for name, arr in data.items()}
 
+    def _resolve_targets(self, targets: list[str] | None) -> tuple[list[Device], dict, str, int]:
+        wanted = set(targets or ())
+        devices = [d for d in self._all_devices if not wanted or {d.kind, d.role, d.name} & wanted]
+        if not devices:
+            raise ValueError(f"wireless targets {targets} match no device")
+        selected = {}
+        for d in devices:
+            r = self._rf_devices.get(d.mac.lower())
+            if r is None or not r.bound:
+                raise ValueError(f"{d.name} ({d.mac}) is not bound in L-Connect")
+            if r.led_num != d.led_count:
+                raise ValueError(f"{d.name}: devices.toml has {d.led_count} LEDs, L-Connect has {r.led_num}")
+            selected[d.name] = r
+        masters = {r.master_mac for r in selected.values()}
+        if len(masters) != 1:
+            raise ValueError(f"targets span several masters: {masters}")
+        return devices, selected, masters.pop(), next(iter(selected.values())).channel
+
     def _lcd_settings(self, cfg: dict) -> AioSettings:
         def rgb(key, default):
             h = cfg.get(key)
@@ -221,7 +325,12 @@ class WirelessOutput:
         return aio_payload(parse_mac(r.mac), parse_mac(r.master_mac), r.rx_type, r.channel, param)
 
     def _queue(self, job) -> None:
-        self._jobs[job[0]] = job
+        if self._suspended.is_set():
+            return
+        with self._jobs_lock:
+            if self._suspended.is_set():
+                return
+            self._jobs[job[0]] = job
         self._wake.set()
 
     # -- worker thread ------------------------------------------------------------
@@ -229,9 +338,12 @@ class WirelessOutput:
         while not self._stop.is_set():
             self._wake.wait(0.5)
             self._wake.clear()
-            while self._jobs and not self._stop.is_set():
-                kind, payload = self._jobs.pop("lcd", None) or self._jobs.pop("loop")
-                self._busy.set()
+            while not self._stop.is_set():
+                with self._jobs_lock:
+                    if self._suspended.is_set() or not self._jobs:
+                        break
+                    kind, payload = self._jobs.pop("lcd", None) or self._jobs.pop("loop")
+                    self._busy.set()
                 try:
                     if kind == "loop":
                         self._upload(*payload)
