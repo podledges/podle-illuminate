@@ -1,0 +1,35 @@
+# Cyberpunk: Blade Runner neon. Violet night with cyan drifting through it,
+# thin magenta "neon sign" bands rolling the other way. Fans breathe with the music,
+# the Strimers flash amber on every beat.
+name = "Cyberpunk"
+theme = "glacier_aurora"
+signals = ["clock", "audio"]
+fps = 30
+
+[palette]
+deep = "#3A0CA3"     # violet night
+ice = "#00E5FF"      # neon cyan
+aurora = "#FF2BD6"   # neon magenta
+
+[params]
+brightness = 0.6
+drift = 0.04
+aurora_drift = 0.07
+aurora_amount = 0.9
+aurora_sharpness = 5   # thin, sharp bands like neon tubes
+
+[[reaction]]
+type = "intensity"
+source = "level"
+targets = ["fans"]
+floor = 0.4
+curve = 1.2
+smooth = 0.06
+
+[[reaction]]
+type = "pulse"
+source = "beat"
+targets = ["strimer"]
+color = "#FFB000"    # Blade Runner amber
+amount = 0.7
+sharpness = 2.5
