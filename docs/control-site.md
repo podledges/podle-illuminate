@@ -2,7 +2,7 @@
 
 A local website for switching and tweaking lighting profiles across every L-Connect device in the case.
 Decided in a grilling session on 2026-10-29.
-Status: spec agreed, nothing built yet.
+Status: spec agreed and filed as GitHub issues; nothing built yet.
 Next steps and open items: `data/control-site-handover/report.md`.
 
 ## Goal
@@ -18,6 +18,13 @@ Next steps and open items: `data/control-site-handover/report.md`.
   Nothing is saved until **Save** (overwrites the profile) or **Save as…** (writes a new `profiles/<name>.toml`).
 - **Case preview**: a small drawing of the case with each fan group, the pump, and both Strimers in their real positions, lit by live frames.
   Replaces the full LED grid in `src/podle/outputs/preview.html` as the site's centrepiece.
+- **Behaviour controls**: one switch that turns audio reactivity on and off, plus live sliders for how the lights move.
+  - Reaction `smooth` (seconds; 0 = instant, for snappy response to fast changes).
+  - Reaction intensity.
+  - Theme speeds such as `fan_speed` and `pulse_speed`.
+  - `fps`.
+  Saved the same way as colours.
+  On real hardware, the wireless output may limit how fast changes show; measure it and show the real limit in the UI.
 - **Output toggle**: preview by default.
   Real hardware (`wireless` output) needs a confirm click and refuses to start while L-Connect is running.
 - **Look**: Blade Runner / cyberpunk, high-contrast neon, animated, mouse-reactive (glow that follows the cursor, tilt, magnetic buttons).
@@ -98,4 +105,4 @@ Positions combine the round 2 form with the photo.
 - One epic issue, "Control site", with linked sub-issues.
 - Milestones `v1` and `v2`.
 - Labels: `site`, `design`, `ci`, `hardware`.
-- The proposed issue list is in `data/control-site-handover/report.md`.
+- Filed as epic podledges/podle-illuminate#1 with sub-issues #2–#17.
