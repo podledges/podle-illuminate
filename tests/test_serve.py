@@ -560,8 +560,11 @@ def test_keyboard_interrupt_in_engine_callback_stops_switch_cleanly(devices, mon
         while not ctl.engine._calls and time.time() < deadline:
             time.sleep(0.001)
         assert ctl.engine._calls
+        # The wireless render is queued first; the interrupting install follows once the upload ends.
         with pytest.raises(KeyboardInterrupt):
-            ctl.engine.tick(0.0)
+            while time.time() < deadline:
+                ctl.engine.tick(0.0)
+                time.sleep(0.001)
         thread.join(5)
         assert not thread.is_alive()
         assert len(error) == 1 and isinstance(error[0], RuntimeError)
