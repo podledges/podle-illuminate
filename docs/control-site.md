@@ -1,0 +1,101 @@
+# Control site spec
+
+A local website for switching and tweaking lighting profiles across every L-Connect device in the case.
+Decided in a grilling session on 2026-10-29.
+Status: spec agreed, nothing built yet.
+Next steps and open items: `data/control-site-handover/report.md`.
+
+## Goal
+- One place to switch profiles, adjust their colours, and see the case light up.
+- Each profile sets every L-Connect wireless device at once (the table in `CLAUDE.md`).
+- New themes and behaviours are written by Claude Code as code in the repo, and the site picks them up automatically.
+
+## Scope
+
+### v1
+- **Profile switcher**: lists `profiles/*.toml` and swaps the running profile instantly, with no restart.
+- **Colour tweaks**: edit a profile's palette with live feedback.
+  Nothing is saved until **Save** (overwrites the profile) or **Save as…** (writes a new `profiles/<name>.toml`).
+- **Case preview**: a small drawing of the case with each fan group, the pump, and both Strimers in their real positions, lit by live frames.
+  Replaces the full LED grid in `src/podle/outputs/preview.html` as the site's centrepiece.
+- **Output toggle**: preview by default.
+  Real hardware (`wireless` output) needs a confirm click and refuses to start while L-Connect is running.
+- **Look**: Blade Runner / cyberpunk, high-contrast neon, animated, mouse-reactive (glow that follows the cursor, tilt, magnetic buttons).
+
+### v2
+- A prompt box in the site that asks Claude to create a profile (choosing an existing theme, palette and params, never writing code).
+  Needs an Anthropic API key in `.env`.
+- A live signal monitor (audio, beats, focus, temperatures).
+- Cooling controls: fans up to 100%, pump between 1600 and 3200 rpm, never below the floor.
+  Facts and limits: `data/lcd-pictures-cooling/report.md`.
+- Pump LCD controls: built-in design, colours, and page toggles (the labels can't be renamed).
+- Other RGB devices (keyboard, mouse, RAM, monitor).
+  The profile format must leave room for them.
+- A colour skin for the site itself.
+
+### Out of scope
+- Custom pump pictures over wireless; the supported route is USB (see `data/lcd-pictures-cooling/report.md`).
+- Firmware changes of any kind.
+
+## Architecture
+- New command `illuminate serve`: one long-running process that owns the engine, serves the site, and swaps profiles live.
+- Grows out of the stdlib `ThreadingHTTPServer` in `src/podle/outputs/preview.py`, adding no new Python dependencies.
+- Profile swaps reuse preallocated buffers; the `tracemalloc` no-growth test must cover a swap loop.
+- Small JSON API, roughly:
+  - `GET /api/profiles`: the profiles.
+  - `POST /api/profile`: switch profile.
+  - `POST /api/palette`: live colour tweak.
+  - `POST /api/save`: save or save-as.
+  - `POST /api/output`: preview or wireless.
+  - the existing frame stream: live colours for the case preview.
+- The device layout for the case preview lives in a data file (for example `case.toml`), not hard-coded in the page.
+
+## Access and security
+- The site is reachable from the home network (phone as a remote), not only this PC.
+- Every request that changes something needs a PIN set on first run and stored locally, never committed.
+- Changes from other origins are rejected (`Origin` / `Host` checks).
+- Switching to real hardware still needs the confirm click, even with the PIN.
+
+## Frontend
+- Source in `web/`, built with Tailwind v4 + DaisyUI through npm, plus a custom neon theme layer.
+- The built CSS is committed and shipped as package data, so running the site never needs Node.
+- Motion budget "go heavy": a WebGL rain / particle background is allowed on top of the CSS effects.
+  - Cap it at 30 fps and pause it when the tab is hidden.
+  - Turn it off when Windows "reduce motion" is on.
+  - The page must never slow the engine loop; measure engine frame time with the page open.
+
+## Case layout
+Reference photo: `media/case-2026-10-29.jpg`, taken through the main side glass, so the left of the photo is the rear of the case and the right is the front.
+Case: white Lian Li O11 Vision family, "Vision-M Digital" as the user entered it.
+Positions combine the round 2 form with the photo.
+
+| Device | Position | Seen in photo |
+|---|---|---|
+| TL W_LCDG3 (2 fans, LCD) | Rear, stacked vertically | Yes, left edge |
+| TL W_LCDG5 (2 fans, LCD) | Side, front end, stacked vertically | Yes, right edge |
+| TL W_G4 (3 fans) | Bottom, under the GPU | 3 bottom fans are visible, but not which group they belong to |
+| TL W_LCDG6 (3 fans, LCD) | Entered as bottom | No; probably the top radiator (see below) |
+| HS II S1 (pump) | CPU block, square LCD | Yes; it showed "WATER 34 °C, PUMP 3180 RPM", matching `data/lcd-pictures-cooling/report.md` |
+| 24-pin Strimer | Motherboard 24-pin, right of the RAM | Yes, the wide cable with a loop |
+| GPU Strimer | From the bottom right up to the horizontal MSI RTX card | Yes, the thinner cable snaking up from below |
+
+- The bottom only has room for 3 fans, and the pump hoses run upward, so a 360 radiator with 3 fans is probably on the top, hidden behind the top strip.
+  So one of G4 / LCDG6 is likely the top radiator; confirm it.
+- The form put StrimerW_2 on the 24-pin and StrimerW_7 on the GPU, the reverse of `CLAUDE.md`, and the photo can't show which MAC is which.
+  Test with no packets from us: in L-Connect, set StrimerW_2 to solid red and see which cable turns red.
+- Lit things in the photo that are **not** L-Connect wireless devices, so they are out of v1 scope:
+  - The wide LCD strip along the top (cyberpunk art).
+  - The rainbow accent strips on the case edges.
+  - The GPU's own RGB bar.
+  - The RAM / motherboard RGB.
+  These are candidates for the v2 "other RGB" item.
+
+## Automated checks (GitHub Actions)
+- On every push and pull request: Windows, Python 3.12, `pytest` including the no-growth test, with hardware tests skipped.
+- A second step rebuilds the CSS in `web/` and fails if it differs from the committed file.
+
+## Issue layout
+- One epic issue, "Control site", with linked sub-issues.
+- Milestones `v1` and `v2`.
+- Labels: `site`, `design`, `ci`, `hardware`.
+- The proposed issue list is in `data/control-site-handover/report.md`.

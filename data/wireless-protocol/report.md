@@ -159,3 +159,15 @@ time, or (b) find a direct or streaming command. This is the open question.
 2. Decide between: (a) the UDP server, which keeps L-Connect running and is the safest; (b) our own WinUSB driver, which
    requires L-Connect to be closed; (c) uploading loops through L-Connect's files.
 3. Estimate the upload time for a short loop. That sets the audio reaction latency.
+
+## 2026-10-29: pictures, labels, cooling (static) → `data/lcd-pictures-cooling/report.md`
+- The pump is `dev_type` 11, so the H2S pump table applies (1600–3200 rpm = codes 1590…0).
+- `0x12 0x22` picture framing is documented there.
+  It is unreachable in L-Connect and would deadlock if called.
+- Custom pictures officially go over USB (`0x1CBE:0xA034`, "advanced mode"), not RF.
+- Fan PWM is bytes 17–20 of the bind packet `0x12 0x10`.
+  Never send PWM 6.
+- Sequenced-command ack: status record byte 40 (`cmd_seq`).
+  The 42-byte record layout is in that report.
+- Other sequenced commands seen in `SyncControlInfo`: `0x12 0x16` (reboot LCD), `0x12 0x19` (AIO switch to wireless theme), `0x12 0x26`/`0x27` (light switches), `0x12 0x28` (send colours).
+  Never send any of them.

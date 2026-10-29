@@ -13,6 +13,7 @@ Protocol findings: `data/wireless-protocol/report.md`.
   Edit deliberately; it is not a scratchpad.
 - `data/`: generated output (investigation reports, findings, analysis artifacts).
   One folder per piece of work: `data/<short-kebab-id>/report.md`.
+- `media/`: reference photos and images of the real hardware (for example `media/case-2026-10-29.jpg`).
 - Source code lives where the language expects it (`src/podle/`, `tests/`), never in `docs/` or `data/`.
 - Never scatter reports, notes, or scratch files in the repo root.
 
