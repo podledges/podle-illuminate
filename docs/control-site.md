@@ -19,6 +19,8 @@ Next steps and open items: `data/control-site-handover/report.md`.
 - **Case preview**: a small drawing of the case with each fan group, the pump, and both Strimers in their real positions, lit by live frames.
   Replaces the full LED grid in `src/podle/outputs/preview.html` as the site's centrepiece.
 - **Behaviour controls**: one switch that turns audio reactivity on and off, plus live sliders for how the lights move.
+  - Master **Brightness** and **Speed** for the whole case, applied by the engine on top of any profile (themes name their own brightness/speed params differently, so the masters must not depend on them).
+  - Per-group brightness: fans, Strimers, pump ring.
   - Reaction `smooth` (seconds; 0 = instant, for snappy response to fast changes).
   - Reaction intensity.
   - Theme speeds such as `fan_speed` and `pulse_speed`.

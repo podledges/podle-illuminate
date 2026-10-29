@@ -68,13 +68,45 @@
     background-image: radial-gradient(240px circle at calc(var(--mx, .5) * 100%) calc(var(--my, .5) * 100%),
                       color-mix(in oklch, var(--color-secondary) 18%, transparent), transparent 70%);
   }
-  /* Subtle 3D tilt toward the cursor. */
-  .tilt {
-    transform: perspective(800px)
-               rotateX(calc((var(--my, .5) - .5) * -6deg))
-               rotateY(calc((var(--mx, .5) - .5) * 6deg));
-    will-change: transform;
+  /* Profile tile: palette band on top, name below. The band's gradient is set inline from the palette. */
+  .profile {
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    overflow: hidden;
+    cursor: pointer;
+    border-radius: var(--radius-box);
+    background: var(--color-base-200);
+    border: 1px solid var(--color-base-300);
+    transition: border-color 160ms, box-shadow 160ms, translate 160ms;
   }
+  .profile .band {
+    display: block;
+    height: 9rem;
+    background-size: 200% 100%;
+    transition: background-position 1.2s ease;
+  }
+  .profile .meta {
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    padding: 1rem 1.25rem 1.1rem;
+  }
+  .profile .meta b { font-family: var(--font-display); letter-spacing: .08em; font-weight: 600; }
+  .profile .meta small { font-family: var(--font-mono); font-size: .7rem; opacity: .55; }
+  .profile:hover { translate: 0 -3px; border-color: color-mix(in oklch, var(--color-secondary) 60%, transparent); }
+  .profile:hover .band { background-position: 100% 0; }
+  .profile.active {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 1px var(--color-primary), 0 0 36px -10px var(--color-primary);
+  }
+  .profile.active .meta b { color: var(--color-primary); }
+  .profile:focus-visible { outline: 2px solid var(--color-secondary); outline-offset: 3px; }
+
+  /* Slider row: label + live value on one line, range below. */
+  .ctl { display: flex; flex-direction: column; gap: .5rem; }
+  .ctl > span { display: flex; justify-content: space-between; font-size: .9rem; }
+  .ctl output { font-family: var(--font-mono); font-size: .8rem; color: var(--color-secondary); }
   .scanlines::after {
     content: "";
     position: absolute;
@@ -86,6 +118,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tilt { transform: none; }
+  .profile, .profile .band { transition: none; }
   .neon-edge { transition: none; }
 }
