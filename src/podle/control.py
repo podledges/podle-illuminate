@@ -180,6 +180,7 @@ class Controller:
                 return  # a newer switch is waiting; let it win instead of flashing through this one
             prep = self._prepare(slug)
             wireless = self.wireless if prep.wireless is not None else None
+            wireless_was_suspended = wireless.suspended if wireless is not None else False
             installed = False
             was_running = self._running
 
@@ -209,7 +210,11 @@ class Controller:
                     require_running=was_running,
                 )
             except BaseException as error:
-                if wireless is not None and not isinstance(error, WirelessPartialUploadError):
+                if (
+                    wireless is not None
+                    and not wireless_was_suspended
+                    and not isinstance(error, WirelessPartialUploadError)
+                ):
                     wireless.resume()
                 if not installed:
                     for s in prep.started.values():

@@ -95,6 +95,22 @@ def test_targets_select_pump_and_strimers():
     assert out.lcd is not None
 
 
+@pytest.mark.parametrize("suspended", [False, True])
+def test_pause_timeout_restores_previous_suspension(suspended, monkeypatch):
+    out, _, _ = make_output()
+    if suspended:
+        out._suspended.set()
+    out._busy.set()
+    times = iter([0.0, 6.0])
+    monkeypatch.setattr("podle.outputs.wireless.time.perf_counter", lambda: next(times))
+    monkeypatch.setattr("podle.outputs.wireless.time.sleep", lambda _: None)
+
+    with pytest.raises(RuntimeError, match="didn't finish"):
+        out.pause_for_retarget()
+
+    assert out.suspended is suspended
+
+
 @needs_yuz
 def test_tempo_loop_is_uploaded_to_each_target():
     out, t, clock = make_output()

@@ -322,7 +322,7 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
             current is old
             for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
         )
-        assert w._suspended.is_set()
+        assert w.suspended
 
         blocked_packets = len(transport.packets)
         ctl.engine.signal_values.update({"bpm": 120.0, "bpm_conf": 1.0, "silent": 0.0})
@@ -337,6 +337,25 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
         assert len(transport.packets) == blocked_packets
         monkeypatch.setattr(w, "_queue", queue)
 
+        def fail_before_first(device, rf, interval, loop):
+            raise OSError("forced clean upload failure")
+
+        monkeypatch.setattr(w, "_upload_device", fail_before_first)
+        with pytest.raises(WirelessUploadError) as clean_exc:
+            ctl.switch("sakura-hydroshift")
+        assert not isinstance(clean_exc.value, WirelessPartialUploadError)
+        assert w.suspended
+
+        packets_after_failed_reapply = len(transport.packets)
+        now[0] += max(w.refresh_s, w.lcd_interval) + 1.0
+        queue = w._queue
+        queued = []
+        monkeypatch.setattr(w, "_queue", lambda job: queued.append(job[0]))
+        w.send({})
+        assert queued == []
+        assert len(transport.packets) == packets_after_failed_reapply
+        monkeypatch.setattr(w, "_queue", queue)
+
         completed = []
         uploaded = threading.Event()
 
@@ -348,7 +367,7 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
         monkeypatch.setattr(w, "_upload_device", succeed)
         ctl.switch("sakura-hydroshift")
         assert ctl.profile.slug == "sakura-hydroshift"
-        assert not w._suspended.is_set()
+        assert not w.suspended
         assert completed == [d.name for d in w.devices]
         assert len(transport.packets) > blocked_packets
 
@@ -419,6 +438,7 @@ def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
         transport_factory=DryRunTransport,
     )
     ctl.attach_wireless(w)
+    w._suspended.set()
 
     def fail_pause():
         raise RuntimeError("forced pause failure")
@@ -433,6 +453,7 @@ def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
         assert ctl.profile is previous
         assert "audio" not in ctl._signals
         assert [s.name for s in ctl.engine.signals] == ["clock"]
+        assert w.suspended
     finally:
         ctl.close()
     assert audio[0].stopped == 1

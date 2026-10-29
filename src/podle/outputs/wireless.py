@@ -144,6 +144,10 @@ class WirelessOutput:
         """The engine's live signal dict (read at upload time)."""
         self.signals = values
 
+    @property
+    def suspended(self) -> bool:
+        return self._suspended.is_set()
+
     def prepare_retarget(
         self,
         theme,
@@ -187,13 +191,15 @@ class WirelessOutput:
 
     def pause_for_retarget(self) -> None:
         """Discard pending old-profile work and wait for any active upload to finish."""
+        was_suspended = self.suspended
         self._suspended.set()
         with self._jobs_lock:
             self._jobs.clear()
         deadline = time.perf_counter() + 5.0
         while self._busy.is_set():
             if time.perf_counter() >= deadline:
-                self.resume()
+                if not was_suspended:
+                    self.resume()
                 raise RuntimeError("wireless upload didn't finish within 5 s")
             time.sleep(0.001)
 
@@ -222,11 +228,13 @@ class WirelessOutput:
         if "targets" not in kw:
             kw["targets"] = [d.name for d in self.devices]
         plan = self.prepare_retarget(theme, render, params, **kw)
+        was_suspended = self.suspended
         self.pause_for_retarget()
         try:
             self.apply_retarget(plan)
         except Exception:
-            self.resume()
+            if not was_suspended:
+                self.resume()
             raise
 
     def upload_current(self) -> None:
