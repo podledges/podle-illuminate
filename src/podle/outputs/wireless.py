@@ -9,7 +9,7 @@ every engine frame, this output:
    synthetic beat at that tempo) into a preallocated loop buffer, on the engine thread;
 3. hands the loop to a background worker that compresses and uploads it, device by device.
 
-Confirmed profile switches run settling, rendering, compression, loop uploads, and any LCD write on the caller thread before the controller commits the profile.
+Confirmed profile switches settle on the caller thread, render on the engine thread, then compress and upload on the caller thread before the controller commits the profile.
 With `lcd` settings it also sends the HydroShift LCD block every `lcd_interval` seconds.
 The protocol has no readback or atomic multi-device commit, so a transport failure can leave devices mismatched until a profile is re-applied.
 Dry-run unless `send=True`; see `podle.wireless.transport` for the safety guards.
@@ -17,6 +17,7 @@ Dry-run unless `send=True`; see `podle.wireless.transport` for the safety guards
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import deque
@@ -36,6 +37,13 @@ from podle.wireless.packets import EffectHeader, new_effect_index, parse_mac, up
 from podle.wireless.transport import DryRunTransport, UsbTransport, execute
 
 LCD_SLOTS = ("cpu_temp", "cpu_load", "gpu_temp", "gpu_load")
+
+
+def _refresh_interval(value: float) -> float:
+    interval = float(value)
+    if not math.isfinite(interval) or interval <= 0:
+        raise ValueError("wireless refresh_s must be finite and positive")
+    return interval
 
 
 @dataclass
@@ -81,6 +89,15 @@ class _Retarget:
     last_bpm: float = 0.0
 
 
+@dataclass
+class _RenderedRetarget:
+    key: tuple
+    interval: float
+    loops: dict[str, np.ndarray]
+    bpm: float
+    lcd: tuple[Device, bytes] | None
+
+
 class WirelessOutput:
     name = "wireless"
 
@@ -110,7 +127,8 @@ class WirelessOutput:
 
         self.theme, self.params, self.send_for_real = theme, params, send
         self._looper = SimpleNamespace(render=render)  # theme + reactions, as LoopBuffer expects
-        self.refresh_s, self.settle_s, self.beats, self.min_conf = refresh_s, settle_s, beats, min_conf
+        self.refresh_s = _refresh_interval(refresh_s)
+        self.settle_s, self.beats, self.min_conf = settle_s, beats, min_conf
         self.frames_per_beat = frames_per_beat
         self.buf = LoopBuffer(self.devices, frames=beats * frames_per_beat, interval=0.1)
         self._fake = FakeAudio()
@@ -167,6 +185,7 @@ class WirelessOutput:
             raise WirelessCoverageError(
                 f"wireless retarget would leave devices on the previous profile: {', '.join(removed)}"
             )
+        next_refresh = self.refresh_s if refresh_s is None else _refresh_interval(refresh_s)
         next_beats = self.beats if beats is None else int(beats)
         next_frames = self.frames_per_beat if frames_per_beat is None else int(frames_per_beat)
         if next_beats < 1 or next_frames < 1:
@@ -184,7 +203,7 @@ class WirelessOutput:
             pump=pump,
             lcd=self._lcd_settings(lcd) if lcd and pump else None,
             lcd_slots={k: (lcd or {}).get(k) for k in LCD_SLOTS},
-            refresh_s=self.refresh_s if refresh_s is None else float(refresh_s),
+            refresh_s=next_refresh,
             beats=next_beats,
             frames_per_beat=next_frames,
         )
@@ -258,12 +277,14 @@ class WirelessOutput:
         self._settle_until = 0.0
         self.stats.last_bpm = bpm
 
-    def upload_retarget(self, plan: _Retarget, signals: dict) -> None:
+    def wait_for_retarget_upload(self, plan: _Retarget) -> None:
         if self._transport is None:
             names = ", ".join(d.name for d in plan.devices)
             raise WirelessUploadError(f"wireless profile was not applied to devices: {names}")
         if self.settle_s > 0:
             time.sleep(self.settle_s)
+
+    def render_retarget(self, plan: _Retarget, signals: dict) -> _RenderedRetarget:
         key = self._tempo(signals)
         interval, loops, bpm = self._render_loop_for(
             plan.theme, plan.params, plan.buf, plan.render, plan.beats, key, signals
@@ -272,11 +293,21 @@ class WirelessOutput:
             plan.pump,
             self._lcd_packet_for(plan.lcd, plan.lcd_slots, plan.pump, plan.rf, signals),
         )
-        self._upload_devices(plan.devices, plan.rf, interval, loops, lcd=lcd, confirmed_switch=True)
-        plan.tempo_key = key
+        return _RenderedRetarget(key, interval, loops, bpm, lcd)
+
+    def upload_retarget(self, plan: _Retarget, rendered: _RenderedRetarget) -> None:
+        self._upload_devices(
+            plan.devices,
+            plan.rf,
+            rendered.interval,
+            rendered.loops,
+            lcd=rendered.lcd,
+            confirmed_switch=True,
+        )
+        plan.tempo_key = rendered.key
         plan.next_upload = self._clock() + plan.refresh_s
-        plan.next_lcd = self._clock() + self.lcd_interval if lcd is not None else 0.0
-        plan.last_bpm = bpm
+        plan.next_lcd = self._clock() + self.lcd_interval if rendered.lcd is not None else 0.0
+        plan.last_bpm = rendered.bpm
 
     def update_render(self, theme, render: Callable, params: dict, lcd: dict | None = None) -> None:
         """Refresh rendering settings without changing the selected devices or loop buffer."""

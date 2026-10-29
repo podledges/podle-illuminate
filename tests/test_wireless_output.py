@@ -95,6 +95,18 @@ def test_targets_select_pump_and_strimers():
     assert out.lcd is not None
 
 
+@pytest.mark.parametrize("refresh_s", [0.0, -1.0, float("nan"), float("inf"), float("-inf")])
+def test_refresh_interval_must_be_finite_and_positive(refresh_s):
+    with pytest.raises(ValueError, match="refresh_s"):
+        make_output(refresh_s=refresh_s)
+
+    out, _, _ = make_output()
+    previous = out.refresh_s
+    with pytest.raises(ValueError, match="refresh_s"):
+        out.prepare_retarget(out.theme, out._looper.render, out.params, refresh_s=refresh_s)
+    assert out.refresh_s == previous
+
+
 @pytest.mark.parametrize("suspended", [False, True])
 def test_pause_timeout_restores_previous_suspension(suspended, monkeypatch):
     out, _, _ = make_output()

@@ -203,7 +203,13 @@ class Controller:
                     for seed in prep.seeds.values():
                         values.update(seed)
                     wireless.pause_for_retarget()
-                    wireless.upload_retarget(prep.wireless, values)
+                    wireless.wait_for_retarget_upload(prep.wireless)
+                    rendered = self._apply(
+                        lambda: wireless.render_retarget(prep.wireless, values),
+                        timeout=None,
+                        require_running=was_running,
+                    )
+                    wireless.upload_retarget(prep.wireless, rendered)
                 stale = self._apply(
                     install,
                     timeout=None if wireless is not None else APPLY_TIMEOUT_S,

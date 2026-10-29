@@ -278,6 +278,58 @@ def test_wireless_switch_becomes_active_after_upload(devices, monkeypatch):
         ctl.close()
 
 
+def test_wireless_switch_renders_on_engine_thread_and_uploads_on_caller(devices, monkeypatch):
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-hydroshift")
+    cfg = ctl.profile.wireless
+    w = dry_wireless(
+        devices,
+        ctl.theme,
+        ctl.loop_render,
+        ctl.wireless_params(),
+        targets=cfg.get("targets"),
+    )
+    ctl.attach_wireless(w)
+    ready = threading.Event()
+    render_threads = []
+    wait_threads = []
+    upload_threads = []
+    real_render = w.render_retarget
+    real_wait = w.wait_for_retarget_upload
+    real_upload = w.upload_retarget
+
+    def render_retarget(*args):
+        render_threads.append(threading.get_ident())
+        return real_render(*args)
+
+    def wait_for_retarget_upload(*args):
+        wait_threads.append(threading.get_ident())
+        return real_wait(*args)
+
+    def upload_retarget(*args):
+        upload_threads.append(threading.get_ident())
+        return real_upload(*args)
+
+    monkeypatch.setattr(w, "render_retarget", render_retarget)
+    monkeypatch.setattr(w, "wait_for_retarget_upload", wait_for_retarget_upload)
+    monkeypatch.setattr(w, "upload_retarget", upload_retarget)
+    thread = threading.Thread(target=ctl.run, kwargs={"on_ready": ready.set})
+    caller = threading.get_ident()
+    try:
+        thread.start()
+        assert ready.wait(5)
+        assert thread.is_alive()
+        ctl.switch("sakura-frost")
+        assert ctl.profile.slug == "sakura-frost"
+        assert render_threads == [thread.ident]
+        assert wait_threads == upload_threads == [caller]
+    finally:
+        ctl.engine.stop()
+        thread.join(5)
+        ctl.close()
+        assert not thread.is_alive()
+
+
 def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypatch):
     ctl, _ = make_controller(devices)
     ctl.switch("sakura-hydroshift")
