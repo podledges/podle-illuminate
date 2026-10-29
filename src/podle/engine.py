@@ -6,6 +6,7 @@ One uint8 buffer per device ([led_count, 3]) is allocated here and reused every 
 from __future__ import annotations
 
 import time
+from collections import deque
 from contextlib import ExitStack
 from typing import Callable, Iterable
 
@@ -44,9 +45,16 @@ class Engine:
             self.signal_values.update(s.read())
         self.ticks = 0
         self._running = False
+        self._calls: deque[Callable[[], None]] = deque()
+
+    def call_soon(self, fn: Callable[[], None]) -> None:
+        """Run `fn` on the engine thread before the next tick (thread-safe). Used for live changes."""
+        self._calls.append(fn)
 
     def tick(self, t: float) -> None:
         """One frame. Allocation-free as long as signals, theme and outputs are."""
+        while self._calls:
+            self._calls.popleft()()
         values = self.signal_values
         for s in self.signals:
             values.update(s.read())

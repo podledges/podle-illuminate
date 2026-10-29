@@ -1,0 +1,279 @@
+"""Live control behind `illuminate serve`: switch profiles and set master brightness/speed while running.
+
+Changes are prepared on the caller's thread (load the profile, start any new signals), then installed on
+the engine thread between ticks via `Engine.call_soon`, so render never sees a half-swapped state.
+
+Masters apply on top of any profile:
+- brightness (and per-group brightness) scales each rendered frame in place, using preallocated
+  uint16 scratch buffers;
+- speed scales the clock the theme sees in the live render. Wireless loops can't change their clock, so
+  there speed scales the theme's `LOOP_SPEEDS` params instead (see `podle.loop`).
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from types import ModuleType
+from typing import Callable
+
+import numpy as np
+
+from podle.config import Device, Profile, load_profile
+from podle.engine import Engine
+from podle.reactions import compose, make_reaction
+from podle.signals import make_signal as _make_signal
+from podle.signals.base import Signal
+from podle.themes import build_params, load_theme
+
+GROUPS = ("fans", "strimer", "pump")  # device kinds in devices.toml
+SPEED_RANGE = (0.25, 4.0)
+
+
+class Masters:
+    """Master brightness/speed and per-group brightness, applied to frames in place (no allocation)."""
+
+    def __init__(self, devices: list[Device]):
+        self.brightness = 1.0
+        self.speed = 1.0
+        self.groups = {g: 1.0 for g in GROUPS}
+        self._kind = {d.name: d.kind for d in devices}
+        self._scratch = {d.name: np.zeros((d.led_count, 3), np.uint16) for d in devices}
+        self._k: dict[str, int] = {}
+        self._update()
+
+    @staticmethod
+    def check(brightness=None, speed=None, groups=None) -> None:
+        """Raise ValueError for input `set` would reject (lets callers validate off the engine thread)."""
+        for v in (brightness, speed, *(groups or {}).values()):
+            if v is not None and float(v) != float(v):
+                raise ValueError("not a number")
+        for g in groups or {}:
+            if g not in GROUPS:
+                raise ValueError(f"unknown group {g!r}; known: {', '.join(GROUPS)}")
+
+    def set(self, brightness: float | None = None, speed: float | None = None, groups: dict | None = None) -> None:
+        self.check(brightness, speed, groups)
+        if brightness is not None:
+            self.brightness = _clamp(float(brightness), 0.0, 1.0)
+        if speed is not None:
+            self.speed = _clamp(float(speed), *SPEED_RANGE)
+        for g, v in (groups or {}).items():
+            self.groups[g] = _clamp(float(v), 0.0, 1.0)
+        self._update()
+
+    def _update(self) -> None:
+        # Fixed-point factor per device: 256 = unchanged, 0 = off.
+        self._k = {
+            name: int(round(self.brightness * self.groups.get(kind, 1.0) * 256))
+            for name, kind in self._kind.items()
+        }
+
+    def apply(self, frames: dict[str, np.ndarray]) -> None:
+        k_by_name, scratch = self._k, self._scratch
+        for name, frame in frames.items():
+            k = k_by_name[name]
+            if k >= 256:
+                continue
+            if k == 0:
+                frame.fill(0)
+                continue
+            s = scratch[name]
+            np.copyto(s, frame)
+            np.multiply(s, k, out=s)
+            np.right_shift(s, 8, out=s)
+            np.copyto(frame, s, casting="unsafe")
+
+    def as_dict(self) -> dict:
+        return {"brightness": self.brightness, "speed": self.speed, "groups": dict(self.groups)}
+
+
+def _clamp(x: float, lo: float, hi: float) -> float:
+    return min(max(x, lo), hi)
+
+
+@dataclass
+class _Prepared:
+    profile: Profile
+    theme: ModuleType
+    params: dict
+    render: Callable
+    loop_render: Callable
+    started: dict[str, Signal] = field(default_factory=dict)
+
+
+class Controller:
+    """Owns the engine's render function and signals; swaps profiles live."""
+
+    def __init__(
+        self,
+        devices: list[Device],
+        fps: float = 30.0,
+        make_signal: Callable[[str], Signal] = _make_signal,
+        lcd: bool = True,
+    ):
+        self.devices = devices
+        self.masters = Masters(devices)
+        self.engine = Engine(devices, self.render, {}, (), (), fps=fps)
+        self.wireless = None
+        self.lcd = lcd
+        self.profile: Profile | None = None
+        self.theme: ModuleType | None = None
+        self.params: dict = {}
+        self._make_signal = make_signal
+        self._signals: dict[str, Signal] = {}
+        self._signal_keys: dict[str, tuple[str, ...]] = {}
+        self._render: Callable = _blank
+        self._loop_render: Callable = _blank
+        self._lock = threading.Lock()  # one change at a time
+        self._running = False
+        self._vt = 0.0
+        self._last_t: float | None = None
+
+    # -- hot path (engine thread) -----------------------------------------------------
+    def render(self, t: float, values: dict, params: dict, frames: dict) -> None:
+        last = self._last_t
+        if last is not None:
+            self._vt += (t - last) * self.masters.speed
+        self._last_t = t
+        self._render(self._vt, values, params, frames)
+        self.masters.apply(frames)
+
+    def loop_render(self, t: float, values: dict, params: dict, frames: dict) -> None:
+        """Render used by the wireless output's loop buffer: no clock scaling, masters applied."""
+        self._loop_render(t, values, params, frames)
+        self.masters.apply(frames)
+
+    # -- control (any thread) -----------------------------------------------------------
+    def attach_wireless(self, wireless) -> None:
+        self.wireless = wireless
+        wireless.bind_signals(self.engine.signal_values)
+        self.engine.outputs.append(wireless)
+
+    def wireless_params(self) -> dict:
+        """The active params with the theme's loop speeds scaled by the master speed."""
+        out = dict(self.params)
+        for key in getattr(self.theme, "LOOP_SPEEDS", ()):
+            if key in out:
+                out[key] = out[key] * self.masters.speed
+        return out
+
+    def switch(self, slug: str) -> None:
+        with self._lock:
+            prep = self._prepare(slug)
+            stale = self._apply(lambda: self._install(prep))
+            for s in stale:
+                s.stop()
+
+    def set_masters(self, **kw) -> None:
+        with self._lock:
+            Masters.check(**kw)
+
+            def change():
+                self.masters.set(**kw)
+                self._retarget_wireless()
+
+            self._apply(change)
+
+    def close(self) -> None:
+        with self._lock:
+            for s in self._signals.values():
+                s.stop()
+            self._signals.clear()
+
+    def run(self, duration: float | None = None, on_ready: Callable[[], None] | None = None) -> None:
+        self._running = True
+        try:
+            self.engine.run(duration=duration, on_ready=on_ready)
+        finally:
+            self._running = False
+
+    def state(self) -> dict:
+        p = self.profile
+        w = self.wireless
+        return {
+            "profile": p.slug if p else None,
+            "name": p.name if p else None,
+            "theme": p.theme if p else None,
+            "masters": self.masters.as_dict(),
+            "fps": self.engine.fps,
+            "ticks": self.engine.ticks,
+            "wireless": None if w is None else {
+                "sending": bool(w.send_for_real),
+                "devices": [d.name for d in w.devices],
+                "uploads": w.stats.uploads,
+                "last_upload_ms": round(w.stats.last_upload_ms),
+                "last_bpm": w.stats.last_bpm,
+                "errors": list(w.stats.errors),
+            },
+        }
+
+    # -- internals --------------------------------------------------------------------
+    def _apply(self, fn: Callable):
+        """Run fn on the engine thread (or now, if the engine isn't running) and return its result."""
+        if not self._running:
+            return fn()
+        done = threading.Event()
+        box = []
+
+        def call():
+            try:
+                box.append(fn())
+            finally:
+                done.set()
+
+        self.engine.call_soon(call)
+        if not done.wait(5.0):
+            raise RuntimeError("engine didn't apply the change within 5 s")
+        return box[0] if box else None
+
+    def _prepare(self, slug: str) -> _Prepared:
+        p = load_profile(slug)
+        theme = load_theme(p.theme)
+        params = build_params(theme, self.devices, p.palette, p.params)
+        render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
+        # Own reaction instances for loops, so loop rendering can't disturb the live smoothing state.
+        loop_render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
+        prep = _Prepared(p, theme, params, render, loop_render)
+        try:
+            for name in dict.fromkeys(p.signals):
+                if name not in self._signals:
+                    s = self._make_signal(name)
+                    s.start()
+                    prep.started[name] = s
+        except Exception:
+            for s in prep.started.values():
+                s.stop()
+            raise
+        return prep
+
+    def _install(self, prep: _Prepared) -> list[Signal]:
+        """Engine thread. Returns signals no longer needed, for the caller to stop off-thread."""
+        values = self.engine.signal_values
+        for name, s in prep.started.items():
+            self._signals[name] = s
+            seed = s.read()
+            self._signal_keys[name] = tuple(seed)
+            values.update(seed)
+        wanted = list(dict.fromkeys(prep.profile.signals))
+        stale = []
+        for name in [n for n in self._signals if n not in wanted]:
+            for key in self._signal_keys.pop(name, ()):
+                values[key] = 0.0  # don't let e.g. an old bpm drive the next profile
+            stale.append(self._signals.pop(name))
+        self.engine.signals = [self._signals[n] for n in wanted]
+        self.engine.params = prep.params
+        self.profile, self.theme, self.params = prep.profile, prep.theme, prep.params
+        self._render, self._loop_render = prep.render, prep.loop_render
+        self._retarget_wireless()
+        return stale
+
+    def _retarget_wireless(self) -> None:
+        w = self.wireless
+        if w is not None and self.profile is not None:
+            w.retarget(self.theme, self.loop_render, self.wireless_params(), lcd=self.profile.lcd if self.lcd else None)
+
+
+def _blank(t, values, params, frames) -> None:
+    for f in frames.values():
+        f.fill(0)

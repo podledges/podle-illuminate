@@ -116,6 +116,14 @@ class WirelessOutput:
         """The engine's live signal dict (read at upload time)."""
         self.signals = values
 
+    def retarget(self, theme, render: Callable, params: dict, lcd: dict | None = None) -> None:
+        """Show a different theme/params (engine thread only). The next send() uploads a fresh loop."""
+        self.theme, self.params = theme, params
+        self._looper.render = render
+        self.lcd = self._lcd_settings(lcd) if lcd and self.pump else None
+        self.lcd_slots = {k: (lcd or {}).get(k) for k in LCD_SLOTS}
+        self._tempo_key = None
+
     def open(self) -> None:
         t = self._factory()  # UsbTransport.for_master returns it already open
         if isinstance(t, DryRunTransport) and not t.is_open:

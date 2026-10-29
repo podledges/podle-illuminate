@@ -43,6 +43,20 @@ illuminate run sakura-hydroshift -o wireless -o preview --send # real lights + b
 illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump screen and pump speed alone
 ```
 
+## Control site
+`illuminate serve` runs one engine and the control site at `http://127.0.0.1:8765/`.
+Click a profile to switch live; Brightness, Speed and the per-group sliders apply on top of any profile.
+Same wireless rules as above: preview only unless you add `--wireless`, and a dry run unless you add `--send`.
+On the PC, each change shows after the next loop upload (a few seconds); the browser preview is instant.
+
+```bash
+illuminate serve --open                                  # preview only
+illuminate serve sakura-music --wireless                 # dry run: validates packets, sends nothing
+illuminate serve sakura-music --wireless --send          # real lights (L-Connect stopped)
+```
+
+Spec and roadmap: `docs/control-site.md`.
+
 ## Make your own
 - **New profile:** copy `profiles/sakura-music.toml` and change the theme, palette, or reactions.
 - **New reaction:** copy `src/podle/reactions/intensity.py`, rename it, and edit `apply`. Use it with `type = "<file name>"`.

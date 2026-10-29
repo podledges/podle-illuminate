@@ -7,16 +7,16 @@
 <link rel="stylesheet" href="site.css">
 </head>
 <body class="min-h-screen bg-base-100 text-base-content">
-<!-- Shell page: layout and controls only, not wired to the engine yet. `illuminate serve` (#4) fills it in. -->
+<!-- Served by `illuminate serve` (src/podle/serve.py). Opened as a plain file it shows "offline". -->
 <header class="flex flex-wrap items-center gap-4 px-6 lg:px-10 py-4 border-b border-base-300">
   <h1 class="font-display text-xl tracking-[0.3em] uppercase text-primary neon-text">Podle<span class="text-secondary">Illuminate</span></h1>
   <div class="ml-auto flex flex-wrap items-center gap-3 font-mono text-xs">
     <span class="opacity-60">output</span>
     <div class="join">
-      <button class="join-item btn btn-xs btn-secondary">preview</button>
-      <button class="join-item btn btn-xs btn-outline">hardware</button>
+      <span class="join-item btn btn-xs btn-secondary pointer-events-none">preview</span>
+      <span class="join-item btn btn-xs btn-outline pointer-events-none" id="hw" title="Start with: illuminate serve --wireless --send">hardware off</span>
     </div>
-    <span class="status status-warning"></span><span class="opacity-70">not connected</span>
+    <span class="status status-warning" id="dot"></span><span class="opacity-70" id="conn">connecting…</span>
   </div>
 </header>
 
@@ -26,35 +26,10 @@
   <section class="min-w-0">
     <div class="flex items-baseline gap-4 mb-5">
       <h2 class="font-display tracking-[0.25em] uppercase text-secondary">Profiles</h2>
-      <span class="text-xs font-mono opacity-50">6 in profiles/</span>
+      <span class="text-xs font-mono opacity-50" id="count"></span>
     </div>
-    <div class="grid gap-5 sm:grid-cols-2 2xl:grid-cols-3" id="profiles">
-      <!-- data-colors: the profile's palette, drawn as the tile's band. -->
-      <button class="profile active" data-colors="#FFF1E6,#FF9ED8,#5CE1E6">
-        <span class="band"></span>
-        <span class="meta"><b>Sakura Frost</b><small>sakura_frost · clock</small></span>
-      </button>
-      <button class="profile" data-colors="#FFF1E6,#FF9ED8,#5CE1E6,#FF9ED8">
-        <span class="band"></span>
-        <span class="meta"><b>Sakura Music</b><small>sakura_frost · audio</small></span>
-      </button>
-      <button class="profile" data-colors="#FF9ED8,#FFF1E6,#5CE1E6">
-        <span class="band"></span>
-        <span class="meta"><b>Sakura HydroShift</b><small>sakura_frost · audio · pump LCD</small></span>
-      </button>
-      <button class="profile" data-colors="#0B2A7A,#4FC3F7,#2EF2B0">
-        <span class="band"></span>
-        <span class="meta"><b>Glacier Aurora</b><small>glacier_aurora · clock</small></span>
-      </button>
-      <button class="profile" data-colors="#2D5BFF,#FF2D6F,#FFFFFF">
-        <span class="band"></span>
-        <span class="meta"><b>Audio Pulse</b><small>audio_pulse · audio</small></span>
-      </button>
-      <button class="profile" data-colors="#0B2A7A,#4FC3F7,#2EF2B0">
-        <span class="band"></span>
-        <span class="meta"><b>Voice Calm</b><small>glacier_aurora · app audio</small></span>
-      </button>
-    </div>
+    <!-- Tiles come from GET /api/profiles; each band is the profile's palette. -->
+    <div class="grid gap-5 sm:grid-cols-2 2xl:grid-cols-3" id="profiles"></div>
 
     <!-- Case sketch from media/case-2026-10-29.jpg (rear on the left, front on the right). Becomes the live preview in #8. -->
     <div class="flex items-baseline gap-4 mt-10 mb-5">
@@ -99,71 +74,152 @@
     <div class="card-body gap-6">
       <div class="flex items-center justify-between">
         <h2 class="font-display tracking-[0.25em] uppercase text-primary">Controls</h2>
-        <span class="text-xs font-mono opacity-50" id="active-name">Sakura Frost</span>
+        <span class="text-xs font-mono opacity-50" id="active-name">–</span>
       </div>
 
       <div class="grid gap-5">
         <label class="ctl">
-          <span>Brightness <output>60%</output></span>
-          <input type="range" class="range range-primary range-sm" min="0" max="100" value="60" data-unit="%">
+          <span>Brightness <output></output></span>
+          <input type="range" class="range range-primary range-sm" min="0" max="100" value="100" data-unit="%" data-master="brightness">
         </label>
         <label class="ctl">
-          <span>Speed <output>1.0×</output></span>
-          <input type="range" class="range range-secondary range-sm" min="25" max="400" value="100" step="5" data-scale="0.01" data-unit="×" data-fixed="1">
+          <span>Speed <output></output></span>
+          <input type="range" class="range range-secondary range-sm" min="25" max="400" value="100" step="5" data-scale="0.01" data-unit="×" data-fixed="2" data-master="speed">
         </label>
       </div>
 
-      <div class="divider my-0 text-xs font-mono opacity-60">per group</div>
+      <div class="divider my-0 text-xs font-mono opacity-60">per group · 100% = as the profile has it</div>
       <div class="grid gap-4">
-        <label class="ctl"><span>Fans <output>60%</output></span><input type="range" class="range range-xs" min="0" max="100" value="60" data-unit="%"></label>
-        <label class="ctl"><span>Strimers <output>45%</output></span><input type="range" class="range range-xs" min="0" max="100" value="45" data-unit="%"></label>
-        <label class="ctl"><span>Pump ring <output>50%</output></span><input type="range" class="range range-xs" min="0" max="100" value="50" data-unit="%"></label>
+        <label class="ctl"><span>Fans <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="fans"></label>
+        <label class="ctl"><span>Strimers <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="strimer"></label>
+        <label class="ctl"><span>Pump ring <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="pump"></label>
       </div>
 
-      <div class="divider my-0 text-xs font-mono opacity-60">audio</div>
-      <div class="grid gap-4">
+      <div class="divider my-0 text-xs font-mono opacity-60">audio · coming in #7</div>
+      <div class="grid gap-4 opacity-50 pointer-events-none" aria-disabled="true">
         <label class="flex items-center justify-between gap-3">
-          <span>Audio reactive</span><input type="checkbox" class="toggle toggle-secondary" checked>
+          <span>Audio reactive</span><input type="checkbox" class="toggle toggle-secondary" checked disabled>
         </label>
         <label class="ctl">
           <span>Response <output>0.08 s</output></span>
-          <input type="range" class="range range-xs" min="0" max="50" value="8" data-scale="0.01" data-unit=" s" data-fixed="2">
+          <input type="range" class="range range-xs" min="0" max="50" value="8" data-scale="0.01" data-unit=" s" data-fixed="2" disabled>
         </label>
       </div>
 
-      <div class="flex gap-2 pt-2">
-        <button class="btn btn-primary flex-1">Save</button>
-        <button class="btn btn-outline btn-secondary flex-1">Save as…</button>
+      <div class="flex gap-2 pt-2" title="Saving comes in #6">
+        <button class="btn btn-primary flex-1" disabled>Save</button>
+        <button class="btn btn-outline btn-secondary flex-1" disabled>Save as…</button>
       </div>
+      <p class="text-xs font-mono opacity-50 -mt-2" id="note"></p>
     </div>
   </aside>
 </main>
 
 <script>
-  // Profile tiles: draw each palette as a gradient band; clicking marks the tile active.
-  for (const tile of document.querySelectorAll(".profile")) {
-    const c = tile.dataset.colors.split(",");
-    tile.querySelector(".band").style.background = `linear-gradient(110deg, ${c.join(", ")})`;
-    tile.addEventListener("click", () => {
-      document.querySelector(".profile.active")?.classList.remove("active");
-      tile.classList.add("active");
-      document.getElementById("active-name").textContent = tile.querySelector("b").textContent;
-      // Tint the case sketch with this palette.
-      const stops = document.querySelectorAll("#pal stop");
-      stops.forEach((s, i) => s.setAttribute("stop-color", c[Math.round(i * (c.length - 1) / (stops.length - 1))]));
+  const $ = (id) => document.getElementById(id);
+
+  async function api(path, body) {
+    const r = await fetch(path, body === undefined ? {} :
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    return data;
+  }
+
+  function online(ok, text) {
+    $("dot").className = "status " + (ok ? "status-success" : "status-error");
+    $("conn").textContent = text;
+  }
+
+  // Tint the case sketch with a palette.
+  function tint(colors) {
+    const stops = document.querySelectorAll("#pal stop");
+    stops.forEach((s, i) => s.setAttribute("stop-color", colors[Math.round(i * (colors.length - 1) / (stops.length - 1))]));
+  }
+
+  function readout(input) {
+    const v = input.value * (Number(input.dataset.scale) || 1);
+    input.parentElement.querySelector("output").textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
+  }
+
+  // Reflect server state: active tile, sliders, wireless status.
+  function show(state) {
+    $("active-name").textContent = state.name || "–";
+    for (const tile of document.querySelectorAll(".profile")) {
+      const on = tile.dataset.slug === state.profile;
+      tile.classList.toggle("active", on);
+      tile.setAttribute("aria-pressed", on);
+      if (on) tint(tile.dataset.colors.split(","));
+    }
+    const m = state.masters;
+    for (const input of document.querySelectorAll(".ctl input[data-master], .ctl input[data-group]")) {
+      if (input === document.activeElement) continue;  // don't fight the slider being dragged
+      const v = input.dataset.master ? m[input.dataset.master] : m.groups[input.dataset.group];
+      input.value = Math.round(v * 100);
+      readout(input);
+    }
+    const w = state.wireless;
+    $("hw").textContent = !w ? "hardware off" : w.sending ? `hardware · ${w.uploads} uploads` : "hardware dry run";
+    $("hw").className = "join-item btn btn-xs pointer-events-none " + (w && w.sending ? "btn-primary" : "btn-outline");
+    $("note").textContent = w && w.sending ? "On the PC, changes show after the next loop upload." : "";
+    online(true, `live · ${state.fps} fps`);
+  }
+
+  async function loadProfiles() {
+    const list = await api("/api/profiles");
+    const box = $("profiles");
+    box.replaceChildren();
+    for (const p of list) {
+      const tile = document.createElement("button");
+      tile.className = "profile";
+      tile.dataset.slug = p.slug;
+      tile.dataset.colors = p.palette.join(",");
+      const tags = p.error ? ["broken: " + p.error] : [p.theme, ...p.signals.filter((s) => s !== "clock"), ...(p.lcd ? ["pump LCD"] : [])];
+      tile.innerHTML = '<span class="band"></span><span class="meta"><b></b><small></small></span>';
+      tile.querySelector(".band").style.background = p.palette.length ? `linear-gradient(110deg, ${p.palette.join(", ")})` : "var(--color-base-300)";
+      tile.querySelector("b").textContent = p.name;
+      tile.querySelector("small").textContent = tags.join(" · ");
+      tile.disabled = !!p.error;
+      tile.addEventListener("click", async () => {
+        tile.classList.add("active");
+        try { show(await api("/api/profile", { slug: p.slug })); }
+        catch (e) { online(false, e.message); }
+      });
+      box.append(tile);
+    }
+    $("count").textContent = `${list.length} in profiles/`;
+  }
+
+  // Sliders: update the readout immediately, send at most one request per 80 ms while dragging.
+  let pending = null, timer = null;
+  function sendMasters() {
+    timer = null;
+    const body = pending;
+    pending = null;
+    api("/api/masters", body).then(show, (e) => online(false, e.message));
+  }
+  for (const input of document.querySelectorAll(".ctl input[type=range]")) {
+    readout(input);
+    if (!input.dataset.master && !input.dataset.group) continue;
+    input.addEventListener("input", () => {
+      readout(input);
+      pending = pending || {};
+      const v = input.value / 100;
+      if (input.dataset.master) pending[input.dataset.master] = v;
+      else (pending.groups = pending.groups || {})[input.dataset.group] = v;
+      timer = timer || setTimeout(sendMasters, 80);
     });
   }
 
-  // Slider readouts.
-  for (const input of document.querySelectorAll(".ctl input[type=range]")) {
-    const out = input.parentElement.querySelector("output");
-    const show = () => {
-      const v = input.value * (Number(input.dataset.scale) || 1);
-      out.textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
-    };
-    input.addEventListener("input", show);
-    show();
-  }
+  (async () => {
+    try {
+      await loadProfiles();
+      show(await api("/api/state"));
+      setInterval(() => api("/api/state").then(show, () => online(false, "offline")), 3000);
+    } catch {
+      online(false, "offline: run illuminate serve");
+    }
+  })();
 
   // Pointer position as --mx / --my (0..1) on each [data-pointer] element; at most one update per animation frame.
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {

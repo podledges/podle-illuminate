@@ -97,6 +97,54 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_serve(args) -> int:
+    """The control site: one engine, switch profiles and set brightness/speed live from the browser."""
+    from podle.control import Controller
+    from podle.serve import SiteServer
+
+    if args.send and not args.wireless:
+        print("--send only applies with --wireless", file=sys.stderr)
+        return 2
+    devices = load_devices()
+    ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
+    preview = PreviewOutput(devices, serve=False)
+    ctl.engine.outputs.append(preview)
+    site = SiteServer(ctl, preview, port=args.port)
+    try:
+        ctl.switch(args.profile)
+        if args.wireless:
+            w = ctl.profile.wireless
+            targets = args.targets.split(",") if args.targets else w.get("targets")
+            ctl.attach_wireless(WirelessOutput(
+                devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
+                targets=targets, send=args.send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
+                refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
+                frames_per_beat=int(w.get("frames_per_beat", 6)),
+            ))
+        site.open()
+
+        def ready():
+            print(f"control site -> {site.url}   ({ctl.profile.name}, {args.fps:g} fps)   Ctrl+C to stop")
+            if ctl.wireless is not None:
+                mode = "SENDING to hardware" if args.send else "dry run (add --send to light the PC)"
+                print(f"  wireless -> {', '.join(d.name for d in ctl.wireless.devices)}   {mode}")
+            if args.open:
+                webbrowser.open(site.url)
+
+        ctl.run(duration=args.duration, on_ready=ready)
+    except OSError as e:
+        print(f"couldn't start: {e}", file=sys.stderr)
+        return 1
+    except RuntimeError as e:  # e.g. L-Connect still running, dongle not found
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        site.close()
+        ctl.close()
+    print(f"stopped after {ctl.engine.ticks} frames")
+    return 0
+
+
 def _bar(x: float, width: int = 20) -> str:
     n = int(round(min(max(x, 0.0), 1.0) * width))
     return "#" * n + "." * (width - n)
@@ -161,6 +209,17 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--duration", type=float, help="stop after this many seconds")
     r.add_argument("--open", action="store_true", help="open the preview in the default browser")
     r.set_defaults(fn=cmd_run)
+    v = sub.add_parser("serve", help="run the control site: switch profiles and set brightness/speed live")
+    v.add_argument("profile", nargs="?", default="sakura-frost", help="profile to start with (default sakura-frost)")
+    v.add_argument("--wireless", action="store_true", help="also drive the PC through the wireless output")
+    v.add_argument("--send", action="store_true", help="wireless: really send to the PC (L-Connect must be stopped)")
+    v.add_argument("--targets", help="wireless: comma-separated device kinds/roles/names, e.g. pump,strimer")
+    v.add_argument("--no-lcd", action="store_true", help="wireless: leave the HydroShift LCD (and pump speed) alone")
+    v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
+    v.add_argument("--port", type=int, default=8765, help="site port (default 8765)")
+    v.add_argument("--duration", type=float, help="stop after this many seconds")
+    v.add_argument("--open", action="store_true", help="open the site in the default browser")
+    v.set_defaults(fn=cmd_serve)
     m = sub.add_parser("monitor", help="show live signal values (default: audio app_audio focus)")
     m.add_argument("signals", nargs="*", help=f"any of: {', '.join(SIGNALS)}")
     m.add_argument("--duration", type=float, help="stop after this many seconds")
