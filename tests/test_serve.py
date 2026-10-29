@@ -318,6 +318,10 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
             for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
         )
         assert not w._suspended.is_set()
+        queued = []
+        monkeypatch.setattr(w, "_queue", queued.append)
+        w.send({})
+        assert queued == []
     finally:
         w.close()
         ctl.close()
@@ -695,83 +699,15 @@ def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, pr
     assert status == 200 and json.loads(body)["profile"] == "sakura-frost"
 
 
-def test_empty_catalog_exits_cleanly(tmp_path, monkeypatch, capsys):
+def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypatch, capsys):
     from podle.cli import main
 
-    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
-    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
-    output = capsys.readouterr()
-    assert "no profiles found" in output.err
-    assert "Traceback" not in output.err
-
-
-def test_restart_resolves_default_from_current_catalog(tmp_path, monkeypatch, capsys):
-    from podle.cli import main
-
-    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
-    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
-    (tmp_path / "first.toml").write_text('name = "First"\ntheme = "sakura_frost"\n')
-    real_open = SiteServer.open
-
-    def open_site(srv):
-        assert srv.controller.profile.slug == "first"
-        real_open(srv)
-
-    monkeypatch.setattr(SiteServer, "open", open_site)
-    assert main(["serve", "--duration", "0.05", "--port", "0"]) == 0
-    output = capsys.readouterr()
-    assert "control site ->" in output.out
-    assert "First" in output.out
-
-
-def test_implicit_startup_skips_broken_profile_and_lists_it(tmp_path, monkeypatch):
-    from podle.cli import main
-
-    (tmp_path / "sakura-frost.toml").write_text('theme = [invalid TOML')
     (tmp_path / "working.toml").write_text('name = "Working"\ntheme = "sakura_frost"\n')
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
-    real_open = SiteServer.open
-
-    def open_site(srv):
-        assert srv.controller.profile.slug == "working"
-        real_open(srv)
-        status, body = request(srv, "GET", "/api/profiles")
-        profiles = {p["slug"]: p for p in json.loads(body)}
-        assert status == 200
-        assert profiles["working"]["active"]
-        assert profiles["sakura-frost"]["error"]
-        assert not profiles["sakura-frost"]["active"]
-
-    monkeypatch.setattr(SiteServer, "open", open_site)
-    assert main(["serve", "--duration", "0.05", "--port", "0"]) == 0
-
-
-def test_implicit_wireless_startup_skips_unusable_profile(tmp_path, monkeypatch):
-    from podle.cli import main
-
-    (tmp_path / "sakura-frost.toml").write_text(
-        'name = "Bad wireless"\ntheme = "sakura_frost"\n[wireless]\ntargets = ["keyboard"]\n'
-    )
-    (tmp_path / "working.toml").write_text(
-        'name = "Working"\ntheme = "sakura_frost"\n[wireless]\ntargets = ["pump"]\n'
-    )
-    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
-    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
-    real_open = SiteServer.open
-
-    def open_site(srv):
-        assert srv.controller.profile.slug == "working"
-        assert [d.kind for d in srv.controller.wireless.devices] == ["pump"]
-        real_open(srv)
-        status, body = request(srv, "GET", "/api/profiles")
-        profiles = {p["slug"]: p for p in json.loads(body)}
-        assert status == 200
-        assert set(profiles) == {"sakura-frost", "working"}
-        assert profiles["working"]["active"]
-        assert not profiles["sakura-frost"]["active"]
-
-    monkeypatch.setattr(SiteServer, "open", open_site)
-    assert main(["serve", "--wireless", "--duration", "0.05", "--port", "0"]) == 0
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    output = capsys.readouterr()
+    assert "sakura-frost" in output.err
+    assert "Traceback" not in output.err
 
 
 def test_explicit_unusable_wireless_profile_is_not_substituted(tmp_path, monkeypatch, capsys):
@@ -786,18 +722,6 @@ def test_explicit_unusable_wireless_profile_is_not_substituted(tmp_path, monkeyp
     assert main(["serve", "sakura-frost", "--wireless", "--duration", "0.01", "--port", "0"]) == 1
     output = capsys.readouterr()
     assert "match no device" in output.err
-    assert "Traceback" not in output.err
-
-
-def test_implicit_startup_reports_when_no_profile_is_loadable(tmp_path, monkeypatch, capsys):
-    from podle.cli import main
-
-    (tmp_path / "broken.toml").write_text('theme = [invalid TOML')
-    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
-    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
-    output = capsys.readouterr()
-    assert "no loadable profiles found" in output.err
-    assert "broken" in output.err
     assert "Traceback" not in output.err
 
 

@@ -215,7 +215,6 @@ class WirelessOutput:
         self._suspended.clear()
 
     def resume(self) -> None:
-        self._tempo_key = None
         self._suspended.clear()
 
     def retarget(self, theme, render: Callable, params: dict, **kw) -> None:

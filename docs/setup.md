@@ -47,8 +47,8 @@ illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump 
 `illuminate serve` runs one engine and the control site at `http://127.0.0.1:8765/`.
 Click a profile to switch live; the **Active** label follows the confirmed running profile.
 The list refreshes from `profiles/*.toml` every three seconds, including newly added files.
-With no loadable profiles, `illuminate serve` exits with a clear error; otherwise it starts from the first usable profile on disk.
-Broken profiles remain in the list with an error instead of blocking the site; a failed selection leaves the running profile unchanged.
+`illuminate serve` starts `sakura-frost` by default; pass a profile name to start another one.
+While the site is running, broken profiles remain in the list with an error; a failed selection leaves the running profile unchanged.
 While wireless is active, a profile that would drop currently driven devices is refused so no device remains on the previous loop.
 A wireless switch is shown as active only after every target upload succeeds.
 The protocol cannot switch devices atomically, so a mid-sequence failure is reported loudly with the devices on each side; the previous profile remains reported active but may be wrong for devices already written until a profile is re-applied.

@@ -105,10 +105,6 @@ def cmd_serve(args) -> int:
     if args.send and not args.wireless:
         print("--send only applies with --wireless", file=sys.stderr)
         return 2
-    catalog = list_profiles()
-    if args.profile is None and not catalog:
-        print("error: no profiles found in profiles/", file=sys.stderr)
-        return 1
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     preview = PreviewOutput(devices, serve=False)
@@ -116,40 +112,18 @@ def cmd_serve(args) -> int:
     site = SiteServer(ctl, preview, port=args.port)
     target_override = args.targets.split(",") if args.targets else None
 
-    def activate(slug: str) -> None:
-        ctl.switch(slug)
-        if not args.wireless:
-            return
-        w = ctl.profile.wireless
-        targets = target_override if target_override is not None else w.get("targets")
-        wireless = WirelessOutput(
-            devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
-            targets=targets, send=args.send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
-            refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
-            frames_per_beat=int(w.get("frames_per_beat", 6)),
-        )
-        ctl.attach_wireless(wireless, targets=target_override)
-
     try:
-        if args.profile is not None:
-            activate(args.profile)
-        else:
-            candidates = (["sakura-frost"] if "sakura-frost" in catalog else []) + [
-                slug for slug in catalog if slug != "sakura-frost"
-            ]
-            failures = []
-            for slug in candidates:
-                try:
-                    activate(slug)
-                except Exception as e:
-                    failures.append((slug, e))
-                else:
-                    break
-            else:
-                print("error: no loadable profiles found in profiles/", file=sys.stderr)
-                for slug, error in failures:
-                    print(f"  {slug}: {error}", file=sys.stderr)
-                return 1
+        ctl.switch(args.profile)
+        if args.wireless:
+            w = ctl.profile.wireless
+            targets = target_override if target_override is not None else w.get("targets")
+            wireless = WirelessOutput(
+                devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
+                targets=targets, send=args.send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
+                refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
+                frames_per_beat=int(w.get("frames_per_beat", 6)),
+            )
+            ctl.attach_wireless(wireless, targets=target_override)
 
         def ready():
             if ctl.wireless is not None:
@@ -241,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--open", action="store_true", help="open the preview in the default browser")
     r.set_defaults(fn=cmd_run)
     v = sub.add_parser("serve", help="run the control site: switch profiles and set brightness/speed live")
-    v.add_argument("profile", nargs="?", help="profile to start with (default sakura-frost, otherwise first available)")
+    v.add_argument("profile", nargs="?", default="sakura-frost", help="profile to start with (default sakura-frost)")
     v.add_argument("--wireless", action="store_true", help="also drive the PC through the wireless output")
     v.add_argument("--send", action="store_true", help="wireless: really send to the PC (L-Connect must be stopped)")
     v.add_argument("--targets", help="wireless: comma-separated device kinds/roles/names, e.g. pump,strimer")
@@ -259,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         return args.fn(args)
-    except (FileNotFoundError, TypeError, ValueError) as e:
+    except (FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
