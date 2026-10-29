@@ -111,7 +111,10 @@ def cmd_serve(args) -> int:
     ctl.engine.outputs.append(preview)
     site = SiteServer(ctl, preview, port=args.port)
     try:
-        ctl.switch(args.profile)
+        # An empty catalog can still serve the switcher in preview mode.
+        # Explicit profiles and wireless startup retain their normal validation.
+        if args.profile is not None or list_profiles() or args.wireless:
+            ctl.switch("sakura-frost" if args.profile is None else args.profile)
         if args.wireless:
             w = ctl.profile.wireless
             targets = args.targets.split(",") if args.targets else w.get("targets")
@@ -124,7 +127,8 @@ def cmd_serve(args) -> int:
         site.open()
 
         def ready():
-            print(f"control site -> {site.url}   ({ctl.profile.name}, {args.fps:g} fps)   Ctrl+C to stop")
+            name = ctl.profile.name if ctl.profile else "no active profile"
+            print(f"control site -> {site.url}   ({name}, {args.fps:g} fps)   Ctrl+C to stop")
             if ctl.wireless is not None:
                 mode = "SENDING to hardware" if args.send else "dry run (add --send to light the PC)"
                 print(f"  wireless -> {', '.join(d.name for d in ctl.wireless.devices)}   {mode}")
@@ -210,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--open", action="store_true", help="open the preview in the default browser")
     r.set_defaults(fn=cmd_run)
     v = sub.add_parser("serve", help="run the control site: switch profiles and set brightness/speed live")
-    v.add_argument("profile", nargs="?", default="sakura-frost", help="profile to start with (default sakura-frost)")
+    v.add_argument("profile", nargs="?", help="profile to start with (default sakura-frost; blank preview if no profiles)")
     v.add_argument("--wireless", action="store_true", help="also drive the PC through the wireless output")
     v.add_argument("--send", action="store_true", help="wireless: really send to the PC (L-Connect must be stopped)")
     v.add_argument("--targets", help="wireless: comma-separated device kinds/roles/names, e.g. pump,strimer")

@@ -3,6 +3,7 @@
   "private": true,
   "description": "Builds the control site's CSS into src/podle/web/site.css (committed; running the site never needs Node).",
   "scripts": {
+    "test": "node --test tests/profiles.test.cjs",
     "build": "tailwindcss -i src/site.css -o ../src/podle/web/site.css --minify",
     "watch": "tailwindcss -i src/site.css -o ../src/podle/web/site.css --watch"
   },

@@ -45,7 +45,11 @@ illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump 
 
 ## Control site
 `illuminate serve` runs one engine and the control site at `http://127.0.0.1:8765/`.
-Click a profile to switch live; Brightness, Speed and the per-group sliders apply on top of any profile.
+Click a profile to switch live; the **Active** label follows the confirmed running profile.
+The list refreshes from `profiles/*.toml` every three seconds, including newly added files.
+With no profiles, `illuminate serve` starts a blank preview until one is added and selected.
+Broken profiles show an error instead of blocking the list; a failed selection leaves the running profile unchanged.
+Brightness, Speed and the per-group sliders apply on top of any profile.
 Same wireless rules as above: preview only unless you add `--wireless`, and a dry run unless you add `--send`.
 On the PC, each change shows after the next loop upload (a few seconds); the browser preview is instant.
 
@@ -83,4 +87,8 @@ Spec: `docs/control-site.md`.
 ## Run the tests
 ```powershell
 python -m pytest -q
+```
+The profile-switcher page tests use Node's built-in test runner (no extra dependencies):
+```powershell
+cd web; npm test
 ```

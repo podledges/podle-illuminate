@@ -10,7 +10,7 @@ import tracemalloc
 import numpy as np
 import pytest
 
-from podle.config import list_profiles
+from podle.config import list_profiles, profiles_dir
 from podle.control import Controller, Masters
 from podle.outputs.preview import PreviewOutput
 from podle.outputs.wireless import WirelessOutput
@@ -283,3 +283,153 @@ def test_api_rejects_other_sites(site, headers):
     status, _ = request(site, "POST", "/api/masters", {"brightness": 0}, headers)
     assert status == 403
     assert site.controller.masters.brightness == 1.0
+
+
+@pytest.fixture
+def profile_files(site, tmp_path, monkeypatch):
+    """An editable catalog isolated from the checked-in profiles and all hardware."""
+    source = profiles_dir()
+    for slug in ("sakura-frost", "glacier-aurora"):
+        (tmp_path / f"{slug}.toml").write_bytes((source / f"{slug}.toml").read_bytes())
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    return tmp_path
+
+
+def test_api_discovers_new_profiles_at_request_time(site, profile_files):
+    status, body = request(site, "GET", "/api/profiles")
+    assert status == 200 and len(json.loads(body)) == 2
+    (profile_files / "new-profile.toml").write_text('name = "New profile"\ntheme = "sakura_frost"\n')
+    status, body = request(site, "GET", "/api/profiles")
+    assert status == 200
+    assert {p["slug"] for p in json.loads(body)} == {"sakura-frost", "glacier-aurora", "new-profile"}
+    status, body = request(site, "POST", "/api/profile", {"slug": "new-profile"})
+    assert status == 200 and json.loads(body)["profile"] == "new-profile"
+
+
+def test_api_empty_catalog_keeps_running_profile(site, profile_files):
+    for path in profile_files.glob("*.toml"):
+        path.unlink()
+    status, body = request(site, "GET", "/api/profiles")
+    assert status == 200 and json.loads(body) == []
+    assert site.controller.state()["profile"] == "sakura-frost"
+
+
+@pytest.mark.parametrize("slug", ["broken", "sakura-frost"])
+def test_api_malformed_profile_does_not_break_catalog_or_active_state(site, profile_files, slug):
+    (profile_files / f"{slug}.toml").write_text('theme = [invalid TOML')
+    status, body = request(site, "GET", "/api/profiles")
+    profiles = {p["slug"]: p for p in json.loads(body)}
+    assert status == 200
+    assert profiles[slug]["error"] and profiles[slug]["palette"] == []
+    assert profiles["sakura-frost"]["active"]  # loaded state survives a bad edit on disk
+    assert "error" not in profiles["glacier-aurora"]
+    status, body = request(site, "POST", "/api/profile", {"slug": slug})
+    assert status == 400 and json.loads(body)["error"]
+    assert site.controller.state()["profile"] == "sakura-frost"
+    status, _ = request(site, "POST", "/api/profile", {"slug": "glacier-aurora"})
+    assert status == 200  # a broken file never prevents selecting another profile
+
+
+def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, profile_files):
+    status, body = request(site, "GET", "/api/profiles")
+    assert status == 200 and any(p["slug"] == "glacier-aurora" for p in json.loads(body))
+    (profile_files / "glacier-aurora.toml").unlink()
+    status, body = request(site, "POST", "/api/profile", {"slug": "glacier-aurora"})
+    assert status == 400 and "no profile" in json.loads(body)["error"]
+    status, body = request(site, "GET", "/api/state")
+    assert status == 200 and json.loads(body)["profile"] == "sakura-frost"
+
+
+def test_empty_catalog_can_start_site_and_select_new_profile(tmp_path, monkeypatch, capsys):
+    from podle.cli import main
+
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    real_open = SiteServer.open
+
+    def open_site(srv):
+        real_open(srv)
+        status, body = request(srv, "GET", "/api/profiles")
+        assert status == 200 and json.loads(body) == []
+        status, body = request(srv, "GET", "/api/state")
+        assert status == 200 and json.loads(body)["profile"] is None
+        (tmp_path / "first.toml").write_text('theme = "sakura_frost"\n')
+        status, body = request(srv, "POST", "/api/profile", {"slug": "first"})
+        assert status == 200 and json.loads(body)["profile"] == "first"
+
+    monkeypatch.setattr(SiteServer, "open", open_site)
+    assert main(["serve", "--duration", "0.05", "--port", "0"]) == 0
+    assert "control site ->" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra", [[], ["missing"], ["--wireless"]])
+def test_empty_catalog_startup_preserves_explicit_and_wireless_validation(tmp_path, monkeypatch, capsys, extra):
+    from podle.cli import main
+
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    result = main(["serve", "--duration", "0.01", "--port", "0", *extra])
+    assert result == (1 if extra else 0)
+    output = capsys.readouterr()
+    if extra:
+        assert "no profile" in output.err
+    else:
+        assert "no active profile" in output.out
+
+
+def test_http_switch_renders_in_install_tick_without_restart(devices, monkeypatch):
+    """The POST acknowledges a live install; that very tick renders it on the same engine/buffers."""
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    engine, frames = ctl.engine, dict(ctl.engine.frames)
+    lifecycle, installed, rendered = [], [], []
+    ready, frame_ready = threading.Event(), threading.Event()
+    real_open, real_close = preview.open, preview.close
+    real_install, real_render = ctl._install, engine.render
+
+    def open_output():
+        lifecycle.append("open")
+        real_open()
+
+    def close_output():
+        lifecycle.append("close")
+        real_close()
+
+    def install(prep):
+        result = real_install(prep)
+        installed.append((engine.ticks, threading.get_ident()))
+        return result
+
+    def render(t, values, params, out):
+        real_render(t, values, params, out)
+        if ctl.profile.slug == "glacier-aurora" and not frame_ready.is_set():
+            rendered.append((engine.ticks, threading.get_ident()))
+            frame_ready.set()
+
+    monkeypatch.setattr(preview, "open", open_output)
+    monkeypatch.setattr(preview, "close", close_output)
+    monkeypatch.setattr(ctl, "_install", install)
+    monkeypatch.setattr(engine, "render", render)
+    srv = SiteServer(ctl, preview, port=0)
+    thread = threading.Thread(target=ctl.run, kwargs={"on_ready": ready.set})
+    try:
+        srv.open()
+        thread.start()
+        assert ready.wait(5)
+        status, body = request(srv, "POST", "/api/profile", {"slug": "glacier-aurora"})
+        assert status == 200 and json.loads(body)["profile"] == "glacier-aurora"
+        assert frame_ready.wait(5)
+        assert installed == rendered == [(installed[0][0], thread.ident)]
+        assert thread.is_alive() and ctl.engine is engine
+        assert lifecycle == ["open"]
+        assert all(engine.frames[name] is frame for name, frame in frames.items())
+        assert any(frame.any() for frame in frames.values())
+        status, body = request(srv, "GET", "/api/profiles")
+        assert status == 200
+        assert [p["slug"] for p in json.loads(body) if p["active"]] == ["glacier-aurora"]
+    finally:
+        srv.close()
+        engine.stop()
+        if thread.ident is not None:
+            thread.join(5)
+        ctl.close()
+    assert not thread.is_alive()
+    assert lifecycle == ["open", "close"]
