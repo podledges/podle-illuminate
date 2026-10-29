@@ -61,7 +61,7 @@ def make_controller(devices, made=None):
 
 def dry_wireless(devices, *args, **kwargs):
     kwargs["rf_devices"] = fake_registry(devices)
-    kwargs["transport_factory"] = DryRunTransport
+    kwargs.setdefault("transport_factory", DryRunTransport)
     kwargs["settle_s"] = 0.0
     out = WirelessOutput(devices, *args, **kwargs)
     out._upload_device = lambda *args: None
@@ -282,12 +282,17 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
     ctl, _ = make_controller(devices)
     ctl.switch("sakura-hydroshift")
     cfg = ctl.profile.wireless
+    now = [0.0]
+    transport = DryRunTransport()
     w = dry_wireless(
         devices,
         ctl.theme,
         ctl.loop_render,
         ctl.wireless_params(),
         targets=cfg.get("targets"),
+        lcd=ctl.profile.lcd,
+        clock=lambda: now[0],
+        transport_factory=lambda: transport,
     )
     ctl.attach_wireless(w)
     w.open()
@@ -296,12 +301,12 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
     failed_index = 1
     applied = []
 
-    def upload_device(device, rf, interval, loop):
+    def fail_partway(device, rf, interval, loop):
         if device.name == devices[failed_index].name:
             raise OSError("forced upload failure")
         applied.append(device.name)
 
-    monkeypatch.setattr(w, "_upload_device", upload_device)
+    monkeypatch.setattr(w, "_upload_device", fail_partway)
     try:
         with pytest.raises(WirelessPartialUploadError) as exc:
             ctl.switch("sakura-frost")
@@ -317,11 +322,45 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
             current is old
             for current, old in zip((ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf), previous)
         )
-        assert not w._suspended.is_set()
+        assert w._suspended.is_set()
+
+        blocked_packets = len(transport.packets)
+        ctl.engine.signal_values.update({"bpm": 120.0, "bpm_conf": 1.0, "silent": 0.0})
+        now[0] = max(w.refresh_s, w.lcd_interval) + 1.0
+        assert now[0] >= w._next_lcd and now[0] >= w._next_upload
+        assert w._tempo() != w._tempo_key
+        queue = w._queue
         queued = []
-        monkeypatch.setattr(w, "_queue", queued.append)
+        monkeypatch.setattr(w, "_queue", lambda job: queued.append(job[0]))
         w.send({})
         assert queued == []
+        assert len(transport.packets) == blocked_packets
+        monkeypatch.setattr(w, "_queue", queue)
+
+        completed = []
+        uploaded = threading.Event()
+
+        def succeed(device, rf, interval, loop):
+            completed.append(device.name)
+            if len(completed) == len(w.devices):
+                uploaded.set()
+
+        monkeypatch.setattr(w, "_upload_device", succeed)
+        ctl.switch("sakura-hydroshift")
+        assert ctl.profile.slug == "sakura-hydroshift"
+        assert not w._suspended.is_set()
+        assert completed == [d.name for d in w.devices]
+        assert len(transport.packets) > blocked_packets
+
+        completed.clear()
+        uploaded.clear()
+        packets_after_reapply = len(transport.packets)
+        ctl.engine.signal_values["bpm"] = 140.0
+        now[0] += max(w.refresh_s, w.lcd_interval) + 1.0
+        w.send({})
+        assert uploaded.wait(5)
+        assert completed == [d.name for d in w.devices]
+        assert len(transport.packets) > packets_after_reapply
     finally:
         w.close()
         ctl.close()

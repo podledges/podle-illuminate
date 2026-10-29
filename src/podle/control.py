@@ -23,6 +23,7 @@ import numpy as np
 
 from podle.config import Device, Profile, load_profile
 from podle.engine import Engine
+from podle.outputs.wireless import WirelessPartialUploadError
 from podle.reactions import compose, make_reaction
 from podle.signals import make_signal as _make_signal
 from podle.signals.base import Signal
@@ -207,8 +208,8 @@ class Controller:
                     timeout=None if wireless is not None else APPLY_TIMEOUT_S,
                     require_running=was_running,
                 )
-            except BaseException:
-                if wireless is not None:
+            except BaseException as error:
+                if wireless is not None and not isinstance(error, WirelessPartialUploadError):
                     wireless.resume()
                 if not installed:
                     for s in prep.started.values():
