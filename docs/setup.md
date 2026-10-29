@@ -51,7 +51,8 @@ The list refreshes from `profiles/*.toml` every three seconds, including newly a
 While the site is running, broken profiles remain in the list with an error; a failed selection leaves the running profile unchanged.
 While wireless is active, a profile that would drop currently driven devices is refused so no device remains on the previous loop.
 A wireless switch is shown as active only after every target upload succeeds.
-The protocol cannot switch devices atomically, so a mid-sequence failure is reported loudly with the devices on each side; the previous profile remains reported active but may be wrong for devices already written until a profile is re-applied.
+The protocol cannot switch devices atomically, so a mid-sequence failure is reported loudly with the devices on each side; the previous profile remains reported active but may be wrong for devices already written.
+Automatic wireless updates then stay suspended until an explicitly selected profile is applied successfully.
 Brightness, Speed and the per-group sliders apply on top of any profile.
 Same wireless rules as above: preview only unless you add `--wireless`, and a dry run unless you add `--send`.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.

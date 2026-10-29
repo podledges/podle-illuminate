@@ -2,7 +2,7 @@
 
 Changes are prepared on the caller's thread (load the profile, start any new signals), then installed on
 the engine thread between ticks via `Engine.call_soon`, so render never sees a half-swapped state.
-Profile switches are newest-wins: if several arrive while one is being applied, only the last is applied.
+Profile requests queued behind the switch lock are newest-wins: stale requests are skipped before preparation.
 
 Masters apply on top of any profile:
 - brightness (and per-group brightness) scales each rendered frame in place, using preallocated

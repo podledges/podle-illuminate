@@ -3,8 +3,8 @@
 The devices can't take per-frame updates; they loop an uploaded animation. So instead of sending
 every engine frame, this output:
 
-1. checks once per tick whether an upload is due (tempo changed, or `refresh_s` elapsed). After a
-   `retarget` it waits `settle_s` first, so a burst of quick changes uploads only the last one;
+1. checks once per tick whether an upload is due (tempo changed, or `refresh_s` elapsed). After
+   rendering settings change it waits `settle_s` first, so a burst of quick changes uploads only the last one;
 2. if so, renders `beats` beats of animation at the detected BPM (theme + reactions, with a
    synthetic beat at that tempo) into a preallocated loop buffer, on the engine thread;
 3. hands the loop to a background worker that compresses and uploads it, device by device.
