@@ -177,7 +177,12 @@ class Controller:
             prep = self._prepare(slug)
             wireless = self.wireless if prep.wireless is not None else None
             if wireless is not None:
-                wireless.pause_for_retarget()
+                try:
+                    wireless.pause_for_retarget()
+                except Exception:
+                    for s in prep.started.values():
+                        s.stop()
+                    raise
             try:
                 stale = self._apply(lambda: self._install(prep))
             except Exception:

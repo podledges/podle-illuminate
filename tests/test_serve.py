@@ -229,6 +229,39 @@ def test_wireless_follows_switches_and_masters(devices):
     ctl.close()
 
 
+def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
+    made = []
+    ctl, _ = make_controller(devices, made)
+    ctl.switch("sakura-frost")
+    previous = ctl.profile
+    w = WirelessOutput(
+        devices,
+        ctl.theme,
+        ctl.loop_render,
+        ctl.wireless_params(),
+        rf_devices=fake_registry(devices),
+        transport_factory=DryRunTransport,
+    )
+    ctl.attach_wireless(w)
+
+    def fail_pause():
+        raise RuntimeError("forced pause failure")
+
+    monkeypatch.setattr(w, "pause_for_retarget", fail_pause)
+    try:
+        with pytest.raises(RuntimeError, match="forced pause failure"):
+            ctl.switch("sakura-hydroshift")
+        audio = [s for s in made if s.name == "audio"]
+        assert len(audio) == 1
+        assert audio[0].started == 1 and audio[0].stopped == 1
+        assert ctl.profile is previous
+        assert "audio" not in ctl._signals
+        assert [s.name for s in ctl.engine.signals] == ["clock"]
+    finally:
+        ctl.close()
+    assert audio[0].stopped == 1
+
+
 def test_invalid_wireless_retarget_leaves_previous_profile_intact(devices, tmp_path, monkeypatch):
     ctl, _ = make_controller(devices)
     ctl.switch("sakura-hydroshift")
