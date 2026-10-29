@@ -55,6 +55,13 @@ illuminate serve sakura-music --wireless                 # dry run: validates pa
 illuminate serve sakura-music --wireless --send          # real lights (L-Connect stopped)
 ```
 
+The shortcut does all of it: closes L-Connect, runs the site on the real PC, and restores L-Connect when you press Ctrl+C.
+It asks for admin once.
+```powershell
+.\scripts\lights.ps1                 # Cyberpunk
+.\scripts\lights.ps1 sakura-music    # any profile
+```
+
 Spec and roadmap: `docs/control-site.md`.
 
 ## Make your own
