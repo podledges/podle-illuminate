@@ -54,6 +54,12 @@ def make_controller(devices, made=None):
     return ctl, preview
 
 
+def dry_wireless(devices, *args, **kwargs):
+    kwargs["rf_devices"] = fake_registry(devices)
+    kwargs["transport_factory"] = DryRunTransport
+    return WirelessOutput(devices, *args, **kwargs)
+
+
 # --- masters -------------------------------------------------------------------
 
 def test_masters_scale_in_place(devices):
@@ -258,6 +264,34 @@ def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
         assert "audio" not in ctl._signals
         assert [s.name for s in ctl.engine.signals] == ["clock"]
     finally:
+        ctl.close()
+    assert audio[0].stopped == 1
+
+
+def test_apply_timeout_cancels_install_and_stops_prepared_signals(devices, monkeypatch):
+    made = []
+    ctl, _ = make_controller(devices, made)
+    ctl.switch("sakura-frost")
+    previous = ctl.profile
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
+    ctl.attach_wireless(w)
+    monkeypatch.setattr("podle.control.APPLY_TIMEOUT_S", 0.01)
+    ctl._running = True
+    try:
+        with pytest.raises(RuntimeError, match="didn't apply"):
+            ctl.switch("sakura-hydroshift")
+        audio = [s for s in made if s.name == "audio"]
+        assert len(audio) == 1
+        assert audio[0].started == 1 and audio[0].stopped == 1
+        assert ctl.profile is previous
+        assert "audio" not in ctl._signals
+        assert len(ctl.engine._calls) == 1
+        ctl.engine.tick(0.0)
+        assert ctl.profile is previous
+        assert "audio" not in ctl._signals
+        assert not ctl.engine._calls
+    finally:
+        ctl._running = False
         ctl.close()
     assert audio[0].stopped == 1
 
@@ -470,6 +504,49 @@ def test_implicit_startup_skips_broken_profile_and_lists_it(tmp_path, monkeypatc
 
     monkeypatch.setattr(SiteServer, "open", open_site)
     assert main(["serve", "--duration", "0.05", "--port", "0"]) == 0
+
+
+def test_implicit_wireless_startup_skips_unusable_profile(tmp_path, monkeypatch):
+    from podle.cli import main
+
+    (tmp_path / "sakura-frost.toml").write_text(
+        'name = "Bad wireless"\ntheme = "sakura_frost"\n[wireless]\ntargets = ["keyboard"]\n'
+    )
+    (tmp_path / "working.toml").write_text(
+        'name = "Working"\ntheme = "sakura_frost"\n[wireless]\ntargets = ["pump"]\n'
+    )
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    real_open = SiteServer.open
+
+    def open_site(srv):
+        assert srv.controller.profile.slug == "working"
+        assert [d.kind for d in srv.controller.wireless.devices] == ["pump"]
+        real_open(srv)
+        status, body = request(srv, "GET", "/api/profiles")
+        profiles = {p["slug"]: p for p in json.loads(body)}
+        assert status == 200
+        assert set(profiles) == {"sakura-frost", "working"}
+        assert profiles["working"]["active"]
+        assert not profiles["sakura-frost"]["active"]
+
+    monkeypatch.setattr(SiteServer, "open", open_site)
+    assert main(["serve", "--wireless", "--duration", "0.05", "--port", "0"]) == 0
+
+
+def test_explicit_unusable_wireless_profile_is_not_substituted(tmp_path, monkeypatch, capsys):
+    from podle.cli import main
+
+    (tmp_path / "sakura-frost.toml").write_text(
+        'theme = "sakura_frost"\n[wireless]\ntargets = ["keyboard"]\n'
+    )
+    (tmp_path / "working.toml").write_text('theme = "sakura_frost"\n')
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    assert main(["serve", "sakura-frost", "--wireless", "--duration", "0.01", "--port", "0"]) == 1
+    output = capsys.readouterr()
+    assert "match no device" in output.err
+    assert "Traceback" not in output.err
 
 
 def test_implicit_startup_reports_when_no_profile_is_loadable(tmp_path, monkeypatch, capsys):

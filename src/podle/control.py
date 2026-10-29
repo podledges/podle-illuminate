@@ -29,6 +29,7 @@ from podle.themes import build_params, load_theme
 
 GROUPS = ("fans", "strimer", "pump")  # device kinds in devices.toml
 SPEED_RANGE = (0.25, 4.0)
+APPLY_TIMEOUT_S = 5.0
 
 
 class Masters:
@@ -176,18 +177,24 @@ class Controller:
                 return  # a newer switch is waiting; let it win instead of flashing through this one
             prep = self._prepare(slug)
             wireless = self.wireless if prep.wireless is not None else None
-            if wireless is not None:
-                try:
-                    wireless.pause_for_retarget()
-                except Exception:
-                    for s in prep.started.values():
-                        s.stop()
-                    raise
+            installed = False
+
+            def install():
+                nonlocal installed
+                stale = self._install(prep)
+                installed = True
+                return stale
+
             try:
-                stale = self._apply(lambda: self._install(prep))
+                if wireless is not None:
+                    wireless.pause_for_retarget()
+                stale = self._apply(install)
             except Exception:
                 if wireless is not None:
                     wireless.resume()
+                if not installed:
+                    for s in prep.started.values():
+                        s.stop()
                 raise
             for s in stale:
                 s.stop()
@@ -241,18 +248,36 @@ class Controller:
         if not self._running:
             return fn()
         done = threading.Event()
-        box = []
+        guard = threading.Lock()
+        state = ["pending"]
+        result = []
+        error: list[BaseException] = []
 
         def call():
+            with guard:
+                if state[0] == "cancelled":
+                    done.set()
+                    return
+                state[0] = "running"
             try:
-                box.append(fn())
+                result.append(fn())
+            except BaseException as e:
+                error.append(e)
             finally:
+                with guard:
+                    state[0] = "done"
                 done.set()
 
         self.engine.call_soon(call)
-        if not done.wait(5.0):
-            raise RuntimeError("engine didn't apply the change within 5 s")
-        return box[0] if box else None
+        if not done.wait(APPLY_TIMEOUT_S):
+            with guard:
+                if state[0] == "pending":
+                    state[0] = "cancelled"
+                    raise RuntimeError(f"engine didn't apply the change within {APPLY_TIMEOUT_S:g} s")
+            done.wait()
+        if error:
+            raise error[0]
+        return result[0] if result else None
 
     def _prepare(self, slug: str) -> _Prepared:
         p = load_profile(slug)

@@ -114,9 +114,25 @@ def cmd_serve(args) -> int:
     preview = PreviewOutput(devices, serve=False)
     ctl.engine.outputs.append(preview)
     site = SiteServer(ctl, preview, port=args.port)
+    target_override = args.targets.split(",") if args.targets else None
+
+    def activate(slug: str) -> None:
+        ctl.switch(slug)
+        if not args.wireless:
+            return
+        w = ctl.profile.wireless
+        targets = target_override if target_override is not None else w.get("targets")
+        wireless = WirelessOutput(
+            devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
+            targets=targets, send=args.send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
+            refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
+            frames_per_beat=int(w.get("frames_per_beat", 6)),
+        )
+        ctl.attach_wireless(wireless, targets=target_override)
+
     try:
         if args.profile is not None:
-            ctl.switch(args.profile)
+            activate(args.profile)
         else:
             candidates = (["sakura-frost"] if "sakura-frost" in catalog else []) + [
                 slug for slug in catalog if slug != "sakura-frost"
@@ -124,7 +140,7 @@ def cmd_serve(args) -> int:
             failures = []
             for slug in candidates:
                 try:
-                    ctl.switch(slug)
+                    activate(slug)
                 except Exception as e:
                     failures.append((slug, e))
                 else:
@@ -134,16 +150,6 @@ def cmd_serve(args) -> int:
                 for slug, error in failures:
                     print(f"  {slug}: {error}", file=sys.stderr)
                 return 1
-        if args.wireless:
-            w = ctl.profile.wireless
-            target_override = args.targets.split(",") if args.targets else None
-            targets = target_override if target_override is not None else w.get("targets")
-            ctl.attach_wireless(WirelessOutput(
-                devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
-                targets=targets, send=args.send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
-                refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
-                frames_per_beat=int(w.get("frames_per_beat", 6)),
-            ), targets=target_override)
         site.open()
 
         def ready():
