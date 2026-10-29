@@ -47,8 +47,8 @@ illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump 
 `illuminate serve` runs one engine and the control site at `http://127.0.0.1:8765/`.
 Click a profile to switch live; the **Active** label follows the confirmed running profile.
 The list refreshes from `profiles/*.toml` every three seconds, including newly added files.
-With no profiles, `illuminate serve` exits with a clear error; after profiles are added, it starts from an available profile on disk.
-Broken profiles show an error instead of blocking the list; a failed selection leaves the running profile unchanged.
+With no loadable profiles, `illuminate serve` exits with a clear error; otherwise it starts from the first usable profile on disk.
+Broken profiles remain in the list with an error instead of blocking the site; a failed selection leaves the running profile unchanged.
 Brightness, Speed and the per-group sliders apply on top of any profile.
 Same wireless rules as above: preview only unless you add `--wireless`, and a dry run unless you add `--send`.
 On the PC, each change shows after the next loop upload (a few seconds); the browser preview is instant.

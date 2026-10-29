@@ -417,6 +417,52 @@ def test_restart_resolves_default_from_current_catalog(tmp_path, monkeypatch, ca
     assert "First" in output.out
 
 
+def test_implicit_startup_skips_broken_profile_and_lists_it(tmp_path, monkeypatch):
+    from podle.cli import main
+
+    (tmp_path / "sakura-frost.toml").write_text('theme = [invalid TOML')
+    (tmp_path / "working.toml").write_text('name = "Working"\ntheme = "sakura_frost"\n')
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    real_open = SiteServer.open
+
+    def open_site(srv):
+        assert srv.controller.profile.slug == "working"
+        real_open(srv)
+        status, body = request(srv, "GET", "/api/profiles")
+        profiles = {p["slug"]: p for p in json.loads(body)}
+        assert status == 200
+        assert profiles["working"]["active"]
+        assert profiles["sakura-frost"]["error"]
+        assert not profiles["sakura-frost"]["active"]
+
+    monkeypatch.setattr(SiteServer, "open", open_site)
+    assert main(["serve", "--duration", "0.05", "--port", "0"]) == 0
+
+
+def test_implicit_startup_reports_when_no_profile_is_loadable(tmp_path, monkeypatch, capsys):
+    from podle.cli import main
+
+    (tmp_path / "broken.toml").write_text('theme = [invalid TOML')
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    output = capsys.readouterr()
+    assert "no loadable profiles found" in output.err
+    assert "broken" in output.err
+    assert "Traceback" not in output.err
+
+
+def test_explicit_broken_profile_is_not_substituted(tmp_path, monkeypatch, capsys):
+    from podle.cli import main
+
+    (tmp_path / "broken.toml").write_text('theme = [invalid TOML')
+    (tmp_path / "working.toml").write_text('theme = "sakura_frost"\n')
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    assert main(["serve", "broken", "--duration", "0.01", "--port", "0"]) == 1
+    output = capsys.readouterr()
+    assert "error:" in output.err
+    assert "Traceback" not in output.err
+
+
 @pytest.mark.parametrize("extra", [["missing"], ["--wireless"]])
 def test_empty_catalog_preserves_explicit_and_wireless_validation(tmp_path, monkeypatch, capsys, extra):
     from podle.cli import main

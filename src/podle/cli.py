@@ -106,20 +106,34 @@ def cmd_serve(args) -> int:
         print("--send only applies with --wireless", file=sys.stderr)
         return 2
     catalog = list_profiles()
-    if args.profile is None:
-        if not catalog:
-            print("error: no profiles found in profiles/", file=sys.stderr)
-            return 1
-        start_profile = "sakura-frost" if "sakura-frost" in catalog else catalog[0]
-    else:
-        start_profile = args.profile
+    if args.profile is None and not catalog:
+        print("error: no profiles found in profiles/", file=sys.stderr)
+        return 1
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     preview = PreviewOutput(devices, serve=False)
     ctl.engine.outputs.append(preview)
     site = SiteServer(ctl, preview, port=args.port)
     try:
-        ctl.switch(start_profile)
+        if args.profile is not None:
+            ctl.switch(args.profile)
+        else:
+            candidates = (["sakura-frost"] if "sakura-frost" in catalog else []) + [
+                slug for slug in catalog if slug != "sakura-frost"
+            ]
+            failures = []
+            for slug in candidates:
+                try:
+                    ctl.switch(slug)
+                except Exception as e:
+                    failures.append((slug, e))
+                else:
+                    break
+            else:
+                print("error: no loadable profiles found in profiles/", file=sys.stderr)
+                for slug, error in failures:
+                    print(f"  {slug}: {error}", file=sys.stderr)
+                return 1
         if args.wireless:
             w = ctl.profile.wireless
             target_override = args.targets.split(",") if args.targets else None
@@ -237,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         return args.fn(args)
-    except (FileNotFoundError, ValueError) as e:
+    except (FileNotFoundError, TypeError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
