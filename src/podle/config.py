@@ -88,9 +88,13 @@ def update_palette_text(text: str, colors: dict[str, str]) -> str:
     for key, value in colors.items():
         i = rows[key]
         m = _COLOR_LINE.match(lines[i].rstrip("\r\n"))
-        hexpart = value.lstrip("#").upper()
+        hexpart = _HEX.match(value)
+        if not hexpart:
+            raise PaletteRewriteError(
+                f'palette colour {key} is {value!r}, not a "#RRGGBB" value; refusing to rewrite'
+            )
         lines[i] = (
-            f"{m.group(1)}{key}{m.group(3)}{m.group(4)}#{hexpart}{m.group(4)}{m.group(6)}"
+            f"{m.group(1)}{key}{m.group(3)}{m.group(4)}#{hexpart.group(1).upper()}{m.group(4)}{m.group(6)}"
             f"{_newline(lines[i])}"
         )
     return "".join(lines)

@@ -125,6 +125,23 @@ def test_update_palette_text_refuses_a_value_in_any_other_toml_form():
             update_palette_text(text, {"white": "#000000"})
 
 
+# The writer honours the same one #RRGGBB contract `_HEX` holds the reader to, so no spelling the
+# loader would reject can be persisted, and no malformed value can land on a working profile.
+@pytest.mark.parametrize("value", ["FFF1E6", "not a colour", " #FFF1E6 ", "#FFF1E", ""])
+def test_save_refuses_a_value_that_is_not_the_documented_form(value, tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "sakura-frost.toml"
+    path.write_text(SAMPLE, encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(PaletteRewriteError, match="cyan"):
+        save_profile_palette("sakura-frost", {"cyan": value})
+
+    assert path.read_bytes() == before  # the working profile is never overwritten with a bad value
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["palette"]["cyan"] == "#5CE1E6"
+    assert list(tmp_path.glob(".*")) == []
+
+
 def test_update_palette_text_refuses_a_colour_not_in_the_file():
     with pytest.raises(PaletteRewriteError, match="gold") as refusal:
         update_palette_text(SAMPLE, {"cyan": "#000000", "gold": "#FFD700"})

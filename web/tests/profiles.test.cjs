@@ -446,4 +446,8 @@ test("a Save refusal reports the error and leaves the active profile untouched",
   await settle();
   assert.match(p.elements["palette-error"].textContent, /refusing to rewrite/);
   assert.equal(p.elements["save-note"].textContent, "");
+
+  p.server.state = { ...p.server.state, profile: "second", name: "second", colors: { white: "#FFFFFF" } };
+  await p.poll();  // whoever switched, one profile's refusal must not sit under another's swatches
+  assert.equal(p.elements["palette-error"].textContent, "");
 });

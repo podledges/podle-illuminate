@@ -184,6 +184,7 @@
       liveColors = {};  // another profile's colours aren't this one's, and neither is its save note
       want.palette = want.save = null;  // whoever switched, a queued edit now targets the profile we left
       $("save-note").textContent = "";
+      $("palette-error").textContent = "";
     }
     activeProfile = state.profile;
     showActive();
