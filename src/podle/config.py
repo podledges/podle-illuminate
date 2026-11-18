@@ -23,7 +23,7 @@ def home() -> Path:
 
 def hex_to_rgb(value: str) -> np.ndarray:
     """'#FF9ED8' -> float32 [255, 158, 216]."""
-    m = _HEX.match(value.strip())
+    m = _HEX.match(value.strip()) if isinstance(value, str) else None
     if not m:
         raise ValueError(f"not a #RRGGBB colour: {value!r}")
     h = m.group(1)
@@ -51,12 +51,10 @@ def _palette_header(line: str) -> bool:
     return rest == "" or rest.startswith("#")
 
 
-def _newline(line: str, fallback: str) -> str:
+def _newline(line: str) -> str:
     if line.endswith("\r\n"):
         return "\r\n"
-    if line.endswith("\n"):
-        return "\n"
-    return fallback
+    return "\n" if line.endswith("\n") else ""
 
 
 def update_palette_text(text: str, colors: dict[str, str]) -> str:
@@ -87,14 +85,13 @@ def update_palette_text(text: str, colors: dict[str, str]) -> str:
             f"palette colour(s) {', '.join(missing)} aren't simple \"#RRGGBB\" lines; refusing to rewrite"
             f' - rewrite each as {missing[0]} = "#RRGGBB" in the profile file, then save again'
         )
-    fallback = "\r\n" if "\r\n" in text else "\n"
     for key, value in colors.items():
         i = rows[key]
         m = _COLOR_LINE.match(lines[i].rstrip("\r\n"))
         hexpart = value.lstrip("#").upper()
         lines[i] = (
             f"{m.group(1)}{key}{m.group(3)}{m.group(4)}#{hexpart}{m.group(4)}{m.group(6)}"
-            f"{_newline(lines[i], fallback)}"
+            f"{_newline(lines[i])}"
         )
     return "".join(lines)
 
@@ -104,7 +101,8 @@ def save_profile_palette(slug: str, colors: dict[str, str]) -> None:
     path = profiles_dir() / f"{slug}.toml"
     if not path.is_file():
         raise FileNotFoundError(f"no profile file {slug!r} to save")
-    updated = update_palette_text(path.read_text(encoding="utf-8"), colors)
+    with path.open("r", encoding="utf-8", newline="") as f:  # keep the file's own line endings
+        updated = update_palette_text(f.read(), colors)
     tmp = path.with_name(f".{path.name}.tmp")
     try:
         tmp.write_bytes(updated.encode("utf-8"))

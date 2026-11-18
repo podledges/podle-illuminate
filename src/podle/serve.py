@@ -5,7 +5,7 @@ the static site from `podle.web` and a small API. Local-only for now; the PIN an
 
     GET  /                 the site (podle/web/index.html)
     GET  /site.css         built styles (see web/)
-    GET  /api/profiles     every profile with its palette, for the tiles
+    GET  /api/profiles     every profile with its rendered palette ({name: "#RRGGBB"}), for the tiles
     GET  /api/state        active profile, live colours, masters, wireless status
     POST /api/profile      {"slug": "sakura-frost"}
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
@@ -40,10 +40,10 @@ def profile_summaries(active: str | None) -> list[dict]:
             out.append({
                 "slug": slug, "name": p.name, "theme": p.theme, "signals": p.signals,
                 "reactions": [r.get("type") for r in p.reactions], "lcd": bool(p.lcd),
-                "palette": list(palette.values()), "active": slug == active,
+                "palette": palette, "active": slug == active,
             })
         except Exception as e:  # a broken profile shouldn't break the list
-            out.append({"slug": slug, "name": slug, "error": str(e), "palette": [], "active": slug == active})
+            out.append({"slug": slug, "name": slug, "error": str(e), "palette": {}, "active": slug == active})
     return out
 
 

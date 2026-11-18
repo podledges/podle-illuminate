@@ -23,6 +23,7 @@ from podle.outputs.wireless import (
 from podle.serve import SiteServer
 from podle.signals import make_signal
 from podle.signals.fake_audio import FakeAudio
+from podle.themes import load_theme
 from podle.wireless.transport import DryRunTransport
 
 from test_wireless_output import fake_registry
@@ -652,7 +653,10 @@ def test_api_lists_profiles_with_palettes(site):
     assert status == 200 and {p["slug"] for p in profiles} == set(list_profiles())
     active = [p for p in profiles if p["active"]]
     assert [p["slug"] for p in active] == ["sakura-frost"]
-    assert all(c.startswith("#") for p in profiles for c in p["palette"])
+    assert all(c.startswith("#") for p in profiles for c in p["palette"].values())
+    # The tile band is the rendered palette: theme defaults merged with the profile's own [palette].
+    calm = next(p for p in profiles if p["slug"] == "voice-calm")
+    assert calm["palette"] == load_theme("glacier_aurora").PALETTE
 
 
 def test_api_switch_and_masters(site):
@@ -795,7 +799,7 @@ def test_api_malformed_profile_does_not_break_catalog_or_active_state(site, prof
     status, body = request(site, "GET", "/api/profiles")
     profiles = {p["slug"]: p for p in json.loads(body)}
     assert status == 200
-    assert profiles[slug]["error"] and profiles[slug]["palette"] == []
+    assert profiles[slug]["error"] and profiles[slug]["palette"] == {}
     assert profiles["sakura-frost"]["active"]  # loaded state survives a bad edit on disk
     assert "error" not in profiles["glacier-aurora"]
     status, body = request(site, "POST", "/api/profile", {"slug": slug})
@@ -1059,6 +1063,10 @@ def test_api_save_refuses_an_unsupported_palette_form(site, profile_files):
     ("/api/palette", {"slug": "sakura-frost", "colors": {}}),
     ("/api/palette", {"slug": "sakura-frost"}),
     ("/api/palette", {"colors": {"cyan": "#FF0000"}}),
+    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": 5}}),
+    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": None}}),
+    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": ["#FF0000"]}}),
+    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": "not a colour"}}),
     ("/api/save", {}),
 ])
 def test_api_palette_and_save_reject_bad_input(site, path, body):

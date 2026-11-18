@@ -113,7 +113,7 @@
       </div>
 
       <div class="flex flex-col gap-1 pt-2">
-        <button class="btn btn-primary" id="save">Save colours</button>
+        <button class="btn btn-primary" id="save" disabled>Save colours</button>
         <p class="text-xs font-mono opacity-50 empty:hidden" id="save-note" role="status"></p>
         <p class="text-xs font-mono text-error empty:hidden" id="palette-error" role="alert"></p>
       </div>
@@ -151,12 +151,11 @@
 
   let catalog = null, activeProfile = null, paletteKeys = null, liveColors = {};
 
-  // The sketch follows the live palette while it is being edited, and the saved tile band otherwise.
+  // The sketch shows the same rendered palette as the active tile's band, with live edits over it.
   function tintActive() {
-    const live = Object.values(liveColors);
     for (const tile of document.querySelectorAll(".profile")) {
       if (tile.dataset.slug !== activeProfile) continue;
-      const colors = live.length ? live : (tile.dataset.colors ? tile.dataset.colors.split(",") : []);
+      const colors = Object.values({ ...JSON.parse(tile.dataset.colors), ...liveColors });
       if (colors.length) tint(colors);
     }
   }
@@ -254,15 +253,18 @@
       const tile = document.createElement("button");
       tile.className = "profile";
       tile.dataset.slug = p.slug;
-      tile.dataset.colors = p.palette.join(",");
+      tile.dataset.colors = JSON.stringify(p.palette);
+      const band = Object.values(p.palette);
       const tags = p.error ? ["broken: " + p.error] : [p.theme, ...p.signals.filter((s) => s !== "clock"), ...(p.lcd ? ["pump LCD"] : [])];
       tile.innerHTML = '<span class="band"></span><span class="meta"><b></b><small></small><span class="profile-state text-xs font-mono text-primary empty:hidden"></span></span>';
-      tile.querySelector(".band").style.background = p.palette.length ? `linear-gradient(110deg, ${p.palette.join(", ")})` : "var(--color-base-300)";
+      tile.querySelector(".band").style.background = band.length ? `linear-gradient(110deg, ${band.join(", ")})` : "var(--color-base-300)";
       tile.querySelector("b").textContent = p.name;
       tile.querySelector("small").textContent = tags.join(" · ");
       tile.disabled = !!p.error;
       tile.addEventListener("click", () => {
         want.profile = p.slug;
+        want.palette = want.save = null;  // edits queued for the profile being left are abandoned
+        $("save-note").textContent = "";
         changed(0, true);
       });
       box.append(tile);

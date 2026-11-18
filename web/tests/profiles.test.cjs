@@ -36,11 +36,17 @@ class Element {
 }
 
 function profile(slug, extra = {}) {
-  return { slug, name: slug, theme: "sakura_frost", signals: ["clock"], palette: ["#FFFFFF", "#FF00FF"], ...extra };
+  return { slug, name: slug, theme: "sakura_frost", signals: ["clock"],
+           palette: { white: "#FFFFFF", pink: "#FF00FF" }, ...extra };
 }
 
 async function page(list = [profile("first"), profile("second")], offline = false) {
-  const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map((m) => [m[1], new Element()]));
+  // Elements start in the state the markup gives them, so a `disabled` attribute is honoured.
+  const elements = Object.fromEntries([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map((m) => {
+    const el = new Element();
+    el.disabled = /\sdisabled[\s>=]/.test(m[0]);
+    return [m[1], el];
+  }));
   const server = { list, offline, state: { profile: "first", name: "first", masters: {}, fps: 30 } };
   const posts = [], timers = new Map(), intervals = [];
   // The three gradient stops of the case sketch's <linearGradient id="pal">, as in index.html.
@@ -144,7 +150,7 @@ test("a disappeared profile leaves the active selection intact and reports a per
 test("empty and malformed catalogs are readable; new files appear on refresh", async () => {
   const p = await page([]);
   assert.match(p.elements["profile-status"].textContent, /No profiles.*profiles\//);
-  p.server.list = [profile("first"), profile("broken", { error: "Invalid TOML", palette: [] })];
+  p.server.list = [profile("first"), profile("broken", { error: "Invalid TOML", palette: {} })];
   await p.poll();
   assert.equal(p.elements["profile-status"].textContent, "");
   assert.match(p.elements.count.textContent, /2 in profiles\//);
@@ -316,6 +322,49 @@ test("the case sketch follows a live colour edit, not just the saved palette", a
   input.value = "#112233";
   input.listeners.input();
   assert.deepEqual(p.sketch(), ["#112233", "#FF9ED8", "#5CE1E6"], "the drawing moves with the picker, before Save");
+});
+
+test("Save is dead until real state arrives, so it can never hang on \"Saving…\"", async () => {
+  const p = await page([profile("first")], true);  // the server never answers
+  assert.equal(p.elements.save.disabled, true);
+  p.elements.save.click();
+  assert.equal(p.posts.length, 0, "a click with no known palette sends nothing");
+  assert.equal(p.elements["save-note"].textContent, "", "and leaves no note that can never clear");
+});
+
+test("switching profiles abandons a Save queued for the profile being left", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  p.elements.save.click();
+  assert.equal(p.posts[0].path, "/api/palette");
+
+  p.tile("second").click();  // the user moves on before the save lands
+  await p.reply(0, "first");
+  assert.equal(p.posts[1].path, "/api/profile", "the switch wins the queue");
+  await p.reply(1, "second");
+  assert.equal(p.posts.length, 2, "no /api/save fires against the profile the user left");
+  assert.equal(p.elements["save-note"].textContent, "");
+  assert.equal(p.elements["palette-error"].textContent, "");
+});
+
+test("a profile overriding only part of its theme palette still tints the whole sketch", async () => {
+  const theme = { deep: "#001018", ice: "#8FE6FF", aurora: "#6CFFC2" };
+  const p = await page([profile("first", { theme: "glacier_aurora", palette: theme })]);
+  assert.deepEqual(p.sketch(), ["#001018", "#8FE6FF", "#6CFFC2"], "the band is the rendered palette");
+
+  p.server.state = { ...p.server.state, colors: { ice: "#00E5FF" } };  // the one key the file overrides
+  await p.poll();
+  assert.deepEqual(p.elements.palette.children.map((l) => l.dataset.color), ["ice"], "only the override is editable");
+  assert.deepEqual(p.sketch(), ["#001018", "#00E5FF", "#6CFFC2"], "the theme's other colours stay on the sketch");
+
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  assert.deepEqual(p.sketch(), ["#001018", "#112233", "#6CFFC2"]);
 });
 
 test("a Save refusal reports the error and leaves the active profile untouched", async () => {

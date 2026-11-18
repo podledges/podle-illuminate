@@ -149,7 +149,32 @@ def test_save_profile_palette_round_trips_through_the_file(tmp_path, monkeypatch
     assert data["palette"]["white"] == "#FFF1E6"
     assert data["params"]["fan_brightness"] == 0.6
     assert "# warm white" in text
+    assert b"\r" not in (tmp_path / "sakura-frost.toml").read_bytes()  # an LF file stays LF
     assert list(tmp_path.glob(".*")) == []  # the atomic-write temp file is cleaned up
+
+
+def test_save_profile_palette_keeps_a_windows_files_crlf_line_endings(tmp_path, monkeypatch):
+    """Save rewrites only the [palette] colour values, so a CRLF-authored profile stays CRLF."""
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "windows.toml"
+    path.write_bytes(SAMPLE.replace("\n", "\r\n").encode("utf-8"))
+
+    save_profile_palette("windows", {"cyan": "#112233"})
+
+    raw = path.read_bytes()
+    assert raw.count(b"\r\n") == SAMPLE.count("\n")
+    assert b"\n" not in raw.replace(b"\r\n", b"")  # no line was silently converted to bare LF
+    assert tomllib.loads(raw.decode("utf-8"))["palette"]["cyan"] == "#112233"
+
+
+def test_save_profile_palette_does_not_add_a_newline_the_file_never_had(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "tail.toml"
+    path.write_bytes(b'theme = "sakura_frost"\n[palette]\ncyan = "#5CE1E6"')  # no trailing newline
+
+    save_profile_palette("tail", {"cyan": "#112233"})
+
+    assert path.read_bytes() == b'theme = "sakura_frost"\n[palette]\ncyan = "#112233"'
 
 
 def test_save_profile_palette_leaves_the_file_untouched_when_it_refuses(tmp_path, monkeypatch):
