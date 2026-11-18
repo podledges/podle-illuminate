@@ -90,6 +90,7 @@ SAMPLE = (
     'white = "#FFF1E6"   # warm white\n'
     "pink = '#FF9ED8'    # blush pink\n"
     'cyan = "#5CE1E6"    # ice cyan\n'
+    'ice-blue = "#4FC3F7"\n'
     '\n'
     '[params]\n'
     'fan_brightness = 0.6\n'
@@ -104,7 +105,9 @@ def test_rgb_to_hex_round_trips_with_hex_to_rgb():
 def test_update_palette_text_rewrites_only_named_colours_and_keeps_everything_else():
     out = update_palette_text(SAMPLE, {"cyan": "#112233"})
     data = tomllib.loads(out)
-    assert data["palette"] == {"white": "#FFF1E6", "pink": "#FF9ED8", "cyan": "#112233"}
+    assert data["palette"] == {
+        "white": "#FFF1E6", "pink": "#FF9ED8", "cyan": "#112233", "ice-blue": "#4FC3F7",
+    }
     assert data["params"]["fan_brightness"] == 0.6
     assert "# warm white" in out and "# blush pink" in out  # comments on untouched lines survive
     assert "pink = '#FF9ED8'" in out  # the quote style of an untouched line is untouched too
@@ -124,7 +127,32 @@ def test_update_palette_text_refuses_a_value_in_any_other_toml_form():
 def test_update_palette_text_refuses_a_colour_not_in_the_file():
     with pytest.raises(PaletteRewriteError, match="gold") as refusal:
         update_palette_text(SAMPLE, {"cyan": "#000000", "gold": "#FFD700"})
-    assert 'gold = "#RRGGBB"' in str(refusal.value)  # the refusal names the edit that makes Save work
+    assert "bare key" in str(refusal.value)  # the refusal names the edit that makes Save work
+
+
+# TOML's bare-key grammar is `[A-Za-z0-9_-]+`, and load_profile accepts every one of these,
+# so Save has to be able to rewrite them all rather than refusing a profile it happily renders.
+@pytest.mark.parametrize("key", ["ice_blue", "ice-blue", "2cool", "-x", "ICE", "a-b_c-9"])
+def test_update_palette_text_rewrites_every_toml_bare_key(key):
+    text = f'theme = "sakura_frost"\n\n[palette]\n{key} = "#4FC3F7"   # a comment\n'
+    assert tomllib.loads(text)["palette"] == {key: "#4FC3F7"}  # the loader's view, independently
+
+    out = update_palette_text(text, {key: "#112233"})
+
+    assert tomllib.loads(out)["palette"] == {key: "#112233"}
+    assert "# a comment" in out
+
+
+def test_update_palette_text_refuses_a_quoted_key_without_advising_invalid_toml():
+    """A quoted key is loadable but outside the rewriter's contract; the refusal must stay honest."""
+    text = 'theme = "sakura_frost"\n\n[palette]\n"ice blue" = "#4FC3F7"\n'
+    assert tomllib.loads(text)["palette"] == {"ice blue": "#4FC3F7"}
+
+    with pytest.raises(PaletteRewriteError, match="ice blue") as refusal:
+        update_palette_text(text, {"ice blue": "#112233"})
+
+    assert 'ice blue = "#RRGGBB"' not in str(refusal.value)  # that line would not even parse as TOML
+    assert "bare key" in str(refusal.value)
 
 
 def test_update_palette_text_with_no_colours_is_a_no_op_even_without_a_palette_table():
@@ -141,11 +169,12 @@ def test_save_profile_palette_round_trips_through_the_file(tmp_path, monkeypatch
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     (tmp_path / "sakura-frost.toml").write_text(SAMPLE, encoding="utf-8")
 
-    save_profile_palette("sakura-frost", {"cyan": "#112233"})
+    save_profile_palette("sakura-frost", {"cyan": "#112233", "ice-blue": "#0A0B0C"})
 
     text = (tmp_path / "sakura-frost.toml").read_text(encoding="utf-8")
     data = tomllib.loads(text)
     assert data["palette"]["cyan"] == "#112233"
+    assert data["palette"]["ice-blue"] == "#0A0B0C"
     assert data["palette"]["white"] == "#FFF1E6"
     assert data["params"]["fan_brightness"] == 0.6
     assert "# warm white" in text

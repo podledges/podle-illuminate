@@ -12,7 +12,7 @@ import numpy as np
 
 KINDS = ("pump", "fans", "strimer")
 _HEX = re.compile(r"^#?([0-9a-fA-F]{6})$")
-_COLOR_LINE = re.compile(r'^(\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(["\'])#([0-9A-Fa-f]{6})\4(.*)$')
+_COLOR_LINE = re.compile(r'^(\s*)([A-Za-z0-9_-]+)(\s*=\s*)(["\'])#([0-9A-Fa-f]{6})\4(.*)$')  # TOML bare key
 
 
 def home() -> Path:
@@ -83,7 +83,7 @@ def update_palette_text(text: str, colors: dict[str, str]) -> str:
     if missing:
         raise PaletteRewriteError(
             f"palette colour(s) {', '.join(missing)} aren't simple \"#RRGGBB\" lines; refusing to rewrite"
-            f' - rewrite each as {missing[0]} = "#RRGGBB" in the profile file, then save again'
+            ' - each needs a bare key and a quoted "#RRGGBB" value in the profile file, then save again'
         )
     for key, value in colors.items():
         i = rows[key]

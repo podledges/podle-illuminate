@@ -18,9 +18,10 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), and p
   Nothing is saved until **Save**, which overwrites only the `[palette]` section of that profile's file.
   No Save as, new-profile creation, snapshots, versioning, or undo; no editing of params, signals,
   fps, or anything beyond palette colours.
-  The TOML rewriter only understands a simple `key = "#RRGGBB"` line per colour; a palette value in
-  any other form (an array, inline table, dotted key, …) makes Save refuse with a clear error instead
-  of widening what the rewriter understands.
+  The TOML rewriter only understands a simple `key = "#RRGGBB"` line per colour, where `key` is a
+  TOML bare key (letters, digits, `_`, `-`); a quoted key, or a value in any other form (an array,
+  inline table, dotted key, …), makes Save refuse with a clear error instead of widening what the
+  rewriter understands.
   A profile with no `[palette]` of its own (it renders from its theme's defaults, like `voice-calm`)
   has nothing to edit: the swatches are hidden and Save is disabled, rather than the site offering to
   write a `[palette]` section that isn't there.
