@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 KINDS = ("pump", "fans", "strimer")
-_HEX = re.compile(r"^#?([0-9a-fA-F]{6})$")
+_HEX = re.compile(r"^#([0-9a-fA-F]{6})\Z")  # the one colour form the palette rewriter can write back
 _COLOR_LINE = re.compile(r'^(\s*)([A-Za-z0-9_-]+)(\s*=\s*)(["\'])#([0-9A-Fa-f]{6})\4(.*)$')  # TOML bare key
 
 
@@ -23,7 +23,7 @@ def home() -> Path:
 
 def hex_to_rgb(value: str) -> np.ndarray:
     """'#FF9ED8' -> float32 [255, 158, 216]."""
-    m = _HEX.match(value.strip()) if isinstance(value, str) else None
+    m = _HEX.match(value) if isinstance(value, str) else None
     if not m:
         raise ValueError(f"not a #RRGGBB colour: {value!r}")
     h = m.group(1)
@@ -211,11 +211,17 @@ def load_profile(name_or_path: str | Path) -> Profile:
     fps = float(data.get("fps", 30))
     if fps <= 0:
         raise ValueError(f"{path}: fps must be positive")
+    palette = {}
+    for key, value in data.get("palette", {}).items():
+        try:
+            palette[key] = hex_to_rgb(value)
+        except ValueError as e:
+            raise ValueError(f'{path}: palette colour {key!r} must be a quoted "#RRGGBB" value: {e}') from e
     return Profile(
         slug=path.stem,
         name=data.get("name", path.stem),
         theme=data["theme"],
-        palette={k: hex_to_rgb(v) for k, v in data.get("palette", {}).items()},
+        palette=palette,
         params=dict(data.get("params", {})),
         signals=list(data.get("signals", ["clock"])),
         fps=fps,

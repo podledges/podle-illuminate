@@ -118,6 +118,7 @@ def test_update_palette_text_refuses_a_value_in_any_other_toml_form():
         '[palette]\nwhite = { r = 255, g = 241, b = 230 }\n',  # inline table
         '[palette]\nwhite = ["#FFF1E6"]\n',  # array
         'palette.white = "#FFF1E6"\n',  # dotted key, no [palette] table
+        '[palette]\nwhite = """#FFF1E6"""\n',  # multi-line basic string
     ):
         text = f'name = "x"\ntheme = "sakura_frost"\n{bad_palette}'
         with pytest.raises(PaletteRewriteError):
@@ -238,6 +239,38 @@ def test_save_profile_palette_leaves_no_temp_file_behind_when_the_write_fails(tm
 
     assert path.read_bytes() == before
     assert list(tmp_path.glob(".*")) == []
+
+
+# docs/control-site.md:21-24 states one colour contract - a quoted "#RRGGBB" value - and the loader
+# has to hold the same line, or the site offers an editable swatch whose Save can only ever fail.
+@pytest.mark.parametrize("value", ['"FFF1E6"', '" #FFF1E6 "'])
+def test_a_palette_value_the_rewriter_cannot_save_does_not_load_either(value, tmp_path):
+    text = f'theme = "sakura_frost"\n\n[palette]\nwhite = {value}\n'
+    path = tmp_path / "odd.toml"
+    path.write_text(text, encoding="utf-8")
+    assert tomllib.loads(text)["palette"]  # valid TOML: the colour contract is what rejects it
+
+    with pytest.raises(PaletteRewriteError):
+        update_palette_text(text, {"white": "#000000"})
+    with pytest.raises(ValueError, match="white"):
+        load_profile(path)
+
+
+def test_the_documented_colour_form_both_loads_and_saves(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "ok.toml"
+    path.write_text('theme = "sakura_frost"\n\n[palette]\nwhite = "#FFF1E6"\n', encoding="utf-8")
+    assert load_profile(path).palette["white"].tolist() == [0xFF, 0xF1, 0xE6]
+
+    save_profile_palette("ok", {"white": "#0A0B0C"})
+
+    assert load_profile(path).palette["white"].tolist() == [0x0A, 0x0B, 0x0C]
+
+
+@pytest.mark.parametrize("value", ["FFF1E6", " #FFF1E6 ", "#FFF1E6\n", "#fff1e", "", None, 5])
+def test_hex_to_rgb_takes_only_the_documented_form(value):
+    with pytest.raises(ValueError):
+        hex_to_rgb(value)
 
 
 def test_save_profile_palette_requires_an_existing_file(tmp_path, monkeypatch):

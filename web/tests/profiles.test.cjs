@@ -41,10 +41,11 @@ function profile(slug, extra = {}) {
 }
 
 async function page(list = [profile("first"), profile("second")], offline = false) {
-  // Elements start in the state the markup gives them, so a `disabled` attribute is honoured.
+  // Elements start in the state the markup gives them, so `disabled` and `hidden` are honoured.
   const elements = Object.fromEntries([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map((m) => {
     const el = new Element();
     el.disabled = /\sdisabled[\s>=]/.test(m[0]);
+    el.hidden = /\shidden[\s>=]/.test(m[0]);
     return [m[1], el];
   }));
   const server = { list, offline, state: { profile: "first", name: "first", masters: {}, fps: 30 } };
@@ -164,6 +165,10 @@ test("empty and malformed catalogs are readable; new files appear on refresh", a
 test("an initial network failure recovers on the next poll", async () => {
   const p = await page([profile("first")], true);
   assert.match(p.elements["profile-status"].textContent, /Unable to load profiles/);
+  // No state has arrived, so nothing owns the colours section yet: it must not show an empty band.
+  assert.equal(p.elements["palette-divider"].hidden, true);
+  assert.equal(p.elements.palette.hidden, true);
+  assert.equal(p.elements.save.disabled, true);
   p.server.offline = false;
   await p.poll();
   assert.equal(p.elements["profile-status"].textContent, "");
