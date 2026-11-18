@@ -832,11 +832,13 @@ def test_api_lan_bind_trusts_ip_literals_only(lan_site):
     for host in [f"my-pc:{port}", f"evil.example:{port}", "192.168.0.9:1", "192.168.0.9"]:
         status, _ = request(lan_site, "POST", "/api/masters", {"brightness": 0}, {"Host": host})
         assert status == 403, host
-    status, _ = request(
-        lan_site, "POST", "/api/masters", {"brightness": 0},
-        {"Host": f"192.168.0.9:{port}", "Origin": "http://evil.example"},
-    )
-    assert status == 403
+    # A page served from another box on the LAN is still another site, IP literal or not.
+    for origin in ["http://evil.example", f"http://203.0.113.5:{port}", f"http://192.168.0.9:{port + 1}"]:
+        status, _ = request(
+            lan_site, "POST", "/api/masters", {"brightness": 0},
+            {"Host": f"192.168.0.9:{port}", "Origin": origin},
+        )
+        assert status == 403, origin
     assert lan_site.controller.masters.brightness == 1.0
 
 
@@ -891,6 +893,19 @@ def test_api_malformed_profile_does_not_break_catalog_or_active_state(site, prof
     assert site.controller.state()["profile"] == "sakura-frost"
     status, _ = request(site, "POST", "/api/profile", {"slug": "glacier-aurora"})
     assert status == 200  # a broken file never prevents selecting another profile
+
+
+def test_api_state_only_offers_profiles_that_can_be_selected(site, profile_files):
+    (profile_files / "broken.toml").write_text('theme = [invalid TOML')
+    status, body = request(site, "GET", "/api/profiles")
+    assert status == 200 and any(p["slug"] == "broken" and p["error"] for p in json.loads(body))
+
+    status, body = request(site, "GET", "/api/state")
+    offered = json.loads(body)["profiles"]
+    assert status == 200 and "sakura-frost" in offered
+    assert "broken" not in offered  # the HA select binds its options to this list
+    status, _ = request(site, "POST", "/api/profile", {"slug": "broken"})
+    assert status == 400  # which is exactly what offering it would have led to
 
 
 def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, profile_files):

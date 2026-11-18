@@ -17,10 +17,17 @@ Add `--wireless --send` to drive the real lights, as in `docs/setup.md`.
 Home Assistant must call the PC by IP address, not by DNS name: only IP literals are trusted on a LAN bind.
 Windows Firewall will ask once to allow Python on private networks; allow it for private networks only.
 
+Run the device-cap check once on this PC before trusting Pink Nebula on hardware - it needs L-Connect's codec, so it is skipped everywhere else:
+
+```powershell
+pytest tests/test_wireless_transport.py -k fits_device_cap
+```
+
 ## In Home Assistant
 
 1. Copy `integrations/home-assistant/podle-illuminate.yaml` into the Home Assistant config as `packages/podle-illuminate.yaml`.
 2. Replace `192.168.1.20` with the PC's LAN address, every occurrence.
+   Reserve a static DHCP lease for the PC (or give it a fixed address) first: the address is hardcoded here, so a new lease breaks every entity until the YAML is edited again.
 3. Make sure packages are enabled in `configuration.yaml`:
 
    ```yaml
@@ -42,7 +49,7 @@ All endpoints are served by `illuminate serve` (see `src/podle/serve.py`).
 
 | Endpoint | Used for |
 |---|---|
-| `GET /api/state` | `profile` (active slug), `on` (power), `masters.brightness` (0-1), `profiles` (all slugs). Polled every 10 s. |
+| `GET /api/state` | `profile` (active slug), `on` (power), `masters.brightness` (0-1), `profiles` (slugs that load, so the select never offers a broken one). Polled every 10 s. |
 | `POST /api/profile` `{"slug": "..."}` | the profile select |
 | `POST /api/power` `{"on": true/false}` | light on/off |
 | `POST /api/masters` `{"brightness": 0-1}` | light brightness |
@@ -54,4 +61,4 @@ Every POST answers with the resulting controller state, or `{"error": ...}` with
 The API has no authentication; the PIN is planned separately (control-site issue #10).
 `--host 0.0.0.0` therefore means anyone on the home LAN can switch the PC's lighting.
 That is the intended scope: keep the port LAN-only, and never port-forward or tunnel it to the internet.
-Requests are only trusted when their `Host` (and `Origin`, if present) is loopback or an IP literal; this blocks DNS-rebinding and cross-site requests even on the LAN.
+Requests are only trusted when their `Host` is loopback or an IP literal, and any `Origin` they carry names that same host; this blocks DNS-rebinding and cross-site requests even on the LAN.

@@ -6,7 +6,7 @@ the static site from `podle.web` and a small API.
     GET  /                 the site (podle/web/index.html)
     GET  /site.css         built styles (see web/)
     GET  /api/profiles     every profile with its rendered palette ({name: "#RRGGBB"}), for the tiles
-    GET  /api/state        active profile, live colours, power, masters, wireless status, profile slugs
+    GET  /api/state        active profile, live colours, power, masters, wireless status, loadable profile slugs
     POST /api/profile      {"slug": "sakura-frost"}
     POST /api/power        {"on": false}  black out / restore, keeping masters as they are
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
@@ -16,8 +16,9 @@ the static site from `podle.web` and a small API.
 
 Local-only by default. `illuminate serve --host 0.0.0.0` exposes the site and API to the LAN
 (for Home Assistant, see docs/home-assistant.md) with no authentication; the PIN is still #10.
-Requests are trusted only when their Host (and Origin, if any) is a loopback name or - on a LAN
-bind - an IP literal, which cannot be DNS-rebound.
+Requests are trusted only when their Host is a loopback name or - on a LAN bind - an IP literal,
+which cannot be DNS-rebound, and any Origin they carry names that same host, so no other page on
+the LAN can post here.
 """
 
 from __future__ import annotations
@@ -54,6 +55,12 @@ def profile_summaries(active: str | None) -> list[dict]:
         except Exception as e:  # a broken profile shouldn't break the list
             out.append({"slug": slug, "name": slug, "error": str(e), "palette": {}, "active": slug == active})
     return out
+
+
+def loadable_profiles() -> list[str]:
+    """Slugs `load_profile` accepts, so a consumer never offers one that POST /api/profile rejects."""
+    return [p["slug"] for p in profile_summaries(None) if "error" not in p]
+
 
 
 def _hostname(value: str) -> tuple[str, str]:
@@ -138,7 +145,7 @@ class _SiteHandler(_Handler):
         elif path == "/api/profiles":
             self._json(200, profile_summaries(ctl.profile.slug if ctl.profile else None))
         elif path == "/api/state":
-            self._json(200, {**ctl.state(), "profiles": list_profiles()})
+            self._json(200, {**ctl.state(), "profiles": loadable_profiles()})
         elif path == "/layout":
             self._reply(200, "application/json", self.server.preview._layout)
         elif path == "/stream":
@@ -186,10 +193,10 @@ class _SiteHandler(_Handler):
         self._json(200, ctl.state())
 
     def _trusted(self) -> bool:
-        """Only hosts we answer as, and only pages served by us (blocks DNS rebinding and cross-site POSTs)."""
+        """Only hosts we answer as, and only pages from that same host (blocks DNS rebinding and cross-site POSTs)."""
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
-        if not self.server.allows(host) or (origin is not None and not self.server.allows(origin.removeprefix("http://"))):
+        if not self.server.allows(host) or (origin is not None and origin.removeprefix("http://") != host):
             self._reply(403, "text/plain", b"forbidden")
             return False
         return True
