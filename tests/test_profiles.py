@@ -256,6 +256,27 @@ def test_a_palette_value_the_rewriter_cannot_save_does_not_load_either(value, tm
         load_profile(path)
 
 
+# docs/control-site.md:25-29: a spelling TOML resolves to "#RRGGBB" but writes differently loads and
+# renders, and only Save refuses - the loader sees parsed values, never the source line.
+@pytest.mark.parametrize("value", ['"""#FFF1E6"""', "'''#FFF1E6'''", '"\\u0023FFF1E6"'])
+def test_a_colour_spelling_the_rewriter_cannot_write_still_loads_and_renders(value, tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "odd.toml"
+    path.write_text(
+        f'theme = "sakura_frost"\n\n[palette]\nwhite = {value}\npink = "#FF9ED8"\n', encoding="utf-8"
+    )
+    before = path.read_bytes()
+
+    assert load_profile(path).palette["white"].tolist() == [0xFF, 0xF1, 0xE6]  # editable swatch, Save on
+
+    with pytest.raises(PaletteRewriteError, match="white") as refusal:
+        save_profile_palette("odd", {"white": "#112233", "pink": "#FF9ED8"})
+
+    assert "pink" not in str(refusal.value)  # the refusal names the one line to rewrite, not all of them
+    assert "bare key" in str(refusal.value)
+    assert path.read_bytes() == before
+
+
 def test_the_documented_colour_form_both_loads_and_saves(tmp_path, monkeypatch):
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     path = tmp_path / "ok.toml"

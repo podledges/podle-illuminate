@@ -144,6 +144,12 @@
     stops.forEach((s, i) => s.setAttribute("stop-color", colors[Math.round(i * (colors.length - 1) / (stops.length - 1))]));
   }
 
+  // Paint a profile tile's gradient strip with that profile's palette.
+  function band(tile, colors) {
+    tile.querySelector(".band").style.background =
+      colors.length ? `linear-gradient(110deg, ${colors.join(", ")})` : "var(--color-base-300)";
+  }
+
   function readout(input) {
     const v = input.value * (Number(input.dataset.scale) || 1);
     input.parentElement.querySelector("output").textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
@@ -151,12 +157,14 @@
 
   let catalog = null, activeProfile = null, paletteKeys = null, liveColors = {};
 
-  // The sketch shows the same rendered palette as the active tile's band, with live edits over it.
+  // The sketch and the active tile's own band show the same rendered palette, with live edits over it.
   function tintActive() {
     for (const tile of document.querySelectorAll(".profile")) {
       if (tile.dataset.slug !== activeProfile) continue;
       const colors = Object.values({ ...JSON.parse(tile.dataset.colors), ...liveColors });
-      if (colors.length) tint(colors);
+      if (!colors.length) continue;
+      tint(colors);
+      band(tile, colors);
     }
   }
   function showActive() {
@@ -174,6 +182,7 @@
     $("active-name").textContent = state.name || "–";
     if (state.profile !== activeProfile) {
       liveColors = {};  // another profile's colours aren't this one's, and neither is its save note
+      want.palette = want.save = null;  // whoever switched, a queued edit now targets the profile we left
       $("save-note").textContent = "";
     }
     activeProfile = state.profile;
@@ -254,10 +263,9 @@
       tile.className = "profile";
       tile.dataset.slug = p.slug;
       tile.dataset.colors = JSON.stringify(p.palette);
-      const band = Object.values(p.palette);
       const tags = p.error ? ["broken: " + p.error] : [p.theme, ...p.signals.filter((s) => s !== "clock"), ...(p.lcd ? ["pump LCD"] : [])];
       tile.innerHTML = '<span class="band"></span><span class="meta"><b></b><small></small><span class="profile-state text-xs font-mono text-primary empty:hidden"></span></span>';
-      tile.querySelector(".band").style.background = band.length ? `linear-gradient(110deg, ${band.join(", ")})` : "var(--color-base-300)";
+      band(tile, Object.values(p.palette));
       tile.querySelector("b").textContent = p.name;
       tile.querySelector("small").textContent = tags.join(" · ");
       tile.disabled = !!p.error;

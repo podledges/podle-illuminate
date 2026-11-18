@@ -356,6 +356,37 @@ test("switching profiles abandons a Save queued for the profile being left", asy
   assert.equal(p.elements["palette-error"].textContent, "");
 });
 
+test("the active tile's own band follows a live colour edit, like the sketch", async () => {
+  const p = await page();
+  const strip = (slug) => p.tile(slug).querySelector(".band").style.background;
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6", pink: "#FF9ED8" } };
+  await p.poll();
+  assert.equal(strip("first"), "linear-gradient(110deg, #FFF1E6, #FF9ED8)");
+
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+
+  assert.equal(strip("first"), "linear-gradient(110deg, #112233, #FF9ED8)", "the edited tile keeps up");
+  assert.equal(strip("second"), "linear-gradient(110deg, #FFFFFF, #FF00FF)", "other tiles still show their own");
+});
+
+test("a Save clicked during a profile switch is dropped, not sent against the profile being left", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+
+  p.tile("second").click();  // the switch is in flight...
+  assert.equal(p.posts[0].path, "/api/profile");
+  p.elements.save.click();  // ...and Save still captures the profile being left
+  assert.equal(p.elements["save-note"].textContent, "Saving…");
+
+  await p.reply(0, "second");
+  assert.equal(p.posts.length, 1, "no /api/save fires against the profile the user left");
+  assert.equal(p.elements["save-note"].textContent, "", "and the note never sticks on Saving…");
+  assert.equal(p.elements["palette-error"].textContent, "");
+});
+
 test("a profile overriding only part of its theme palette still tints the whole sketch", async () => {
   const theme = { deep: "#001018", ice: "#8FE6FF", aurora: "#6CFFC2" };
   const p = await page([profile("first", { theme: "glacier_aurora", palette: theme })]);

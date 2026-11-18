@@ -22,6 +22,11 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), and p
   TOML bare key (letters, digits, `_`, `-`); a quoted key, or a value in any other form (an array,
   inline table, dotted key, …), makes Save refuse with a clear error instead of widening what the
   rewriter understands.
+  Deliberate consequence: a spelling that TOML resolves to the same string but writes differently -
+  `"""#RRGGBB"""`, `'''#RRGGBB'''`, or an escaped `"#RRGGBB"` - loads and renders fine, and only
+  Save refuses, naming the colour to rewrite as a plain `key = "#RRGGBB"` line.
+  The loader sees parsed values, not source lines, so matching the two exactly would mean re-reading
+  the raw file at load time; the refusal is actionable, so that machinery is not worth it.
   A profile with no `[palette]` of its own (it renders from its theme's defaults, like `voice-calm`)
   has nothing to edit: the swatches are hidden and Save is disabled, rather than the site offering to
   write a `[palette]` section that isn't there.
