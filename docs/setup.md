@@ -54,6 +54,7 @@ A wireless switch is shown as active only after every target upload succeeds.
 The protocol cannot switch devices atomically, so a mid-sequence failure is reported loudly with the devices on each side; the previous profile remains reported active but may be wrong for devices already written.
 Automatic wireless updates then stay suspended until an explicitly selected profile is applied successfully.
 Brightness, Speed and the per-group sliders apply on top of any profile.
+The **Power** switch blacks out the LEDs without touching the profile or the sliders; Home Assistant toggles the same state (`docs/home-assistant.md`).
 The active profile's `[palette]` colours show as swatches; picking one applies it live, and **Save colours** writes the live palette back to that profile's file, leaving every other line alone.
 A profile with no `[palette]` of its own lights up from its theme's colours, so it has no swatches and Save is disabled.
 A palette line Save can't rewrite - anything that isn't a plain quoted `name = "#RRGGBB"` line - is refused with the colour named, and nothing is written; the limits are in `docs/control-site.md`.
