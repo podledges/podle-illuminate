@@ -6,9 +6,11 @@ the static site from `podle.web` and a small API. Local-only for now; the PIN an
     GET  /                 the site (podle/web/index.html)
     GET  /site.css         built styles (see web/)
     GET  /api/profiles     every profile with its palette, for the tiles
-    GET  /api/state        active profile, masters, wireless status
+    GET  /api/state        active profile, live colours, masters, wireless status
     POST /api/profile      {"slug": "sakura-frost"}
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
+    POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
+    POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)
     GET  /layout, /stream  device layout and live frames (as in the preview)
 """
 
@@ -18,9 +20,7 @@ import json
 import threading
 from importlib import resources
 
-import numpy as np
-
-from podle.config import list_profiles, load_profile
+from podle.config import list_profiles, load_profile, rgb_to_hex
 from podle.control import Controller
 from podle.outputs.preview import PreviewOutput, _Handler, _Server
 from podle.themes import load_theme
@@ -36,7 +36,7 @@ def profile_summaries(active: str | None) -> list[dict]:
             p = load_profile(slug)
             theme = load_theme(p.theme)
             palette = dict(getattr(theme, "PALETTE", {}))
-            palette.update({k: _hex(v) for k, v in p.palette.items()})
+            palette.update({k: rgb_to_hex(v) for k, v in p.palette.items()})
             out.append({
                 "slug": slug, "name": p.name, "theme": p.theme, "signals": p.signals,
                 "reactions": [r.get("type") for r in p.reactions], "lcd": bool(p.lcd),
@@ -45,10 +45,6 @@ def profile_summaries(active: str | None) -> list[dict]:
         except Exception as e:  # a broken profile shouldn't break the list
             out.append({"slug": slug, "name": slug, "error": str(e), "palette": [], "active": slug == active})
     return out
-
-
-def _hex(rgb: np.ndarray) -> str:
-    return "#" + "".join(f"{int(c):02X}" for c in rgb)
 
 
 class SiteServer:
@@ -123,6 +119,19 @@ class _SiteHandler(_Handler):
                 if "groups" in kw and not isinstance(kw["groups"], dict):
                     raise ValueError("groups must be an object")
                 ctl.set_masters(**kw)
+            elif path == "/api/palette":
+                slug = body.get("slug")
+                colors = body.get("colors")
+                if not isinstance(slug, str) or not slug:
+                    raise ValueError("slug is required")
+                if not isinstance(colors, dict) or not colors:
+                    raise ValueError("colors must be an object of colour name to #RRGGBB")
+                ctl.set_palette(slug, colors)
+            elif path == "/api/save":
+                slug = body.get("slug")
+                if not isinstance(slug, str) or not slug:
+                    raise ValueError("slug is required")
+                ctl.save_palette(slug)
             else:
                 return self._reply(404, "text/plain", b"not found")
         except (KeyError, ValueError, TypeError, FileNotFoundError) as e:

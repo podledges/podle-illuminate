@@ -12,6 +12,7 @@ import numpy as np
 
 KINDS = ("pump", "fans", "strimer")
 _HEX = re.compile(r"^#?([0-9a-fA-F]{6})$")
+_COLOR_LINE = re.compile(r'^(\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(["\'])#([0-9A-Fa-f]{6})\4(.*)$')
 
 
 def home() -> Path:
@@ -27,6 +28,91 @@ def hex_to_rgb(value: str) -> np.ndarray:
         raise ValueError(f"not a #RRGGBB colour: {value!r}")
     h = m.group(1)
     return np.array([int(h[i : i + 2], 16) for i in (0, 2, 4)], np.float32)
+
+
+def rgb_to_hex(rgb) -> str:
+    """float32 [255, 158, 216] -> '#FF9ED8'."""
+    return "#" + "".join(f"{int(c):02X}" for c in rgb)
+
+
+class PaletteRewriteError(ValueError):
+    """A profile's [palette] section isn't the simple quoted-hex form this rewriter understands."""
+
+
+def _is_table(line: str) -> bool:
+    return line.lstrip().startswith("[")
+
+
+def _palette_header(line: str) -> bool:
+    body = line.strip()
+    if not body.startswith("[palette]"):
+        return False
+    rest = body[len("[palette]") :].strip()
+    return rest == "" or rest.startswith("#")
+
+
+def _newline(line: str, fallback: str) -> str:
+    if line.endswith("\r\n"):
+        return "\r\n"
+    if line.endswith("\n"):
+        return "\n"
+    return fallback
+
+
+def update_palette_text(text: str, colors: dict[str, str]) -> str:
+    """Rewrite the given `[palette]` colours in place, keeping every other line, comment, and key.
+
+    Each colour must already be a `key = "#RRGGBB"` (or single-quoted) line in a `[palette]` table;
+    raises `PaletteRewriteError` instead of guessing when a value is in any other TOML form.
+    """
+    if not colors:
+        return text
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise PaletteRewriteError(f"profile is not valid TOML: {e}") from e
+    if not isinstance(data.get("palette", {}), dict):
+        raise PaletteRewriteError("[palette] is not a table; refusing to rewrite")
+    lines = text.splitlines(keepends=True)
+    header = next((i for i, line in enumerate(lines) if _palette_header(line)), None)
+    if header is None:
+        raise PaletteRewriteError("no [palette] table found; refusing to rewrite")
+    end = next((i for i in range(header + 1, len(lines)) if _is_table(lines[i])), len(lines))
+    rows: dict[str, int] = {}
+    for i in range(header + 1, end):
+        m = _COLOR_LINE.match(lines[i].rstrip("\r\n"))
+        if m:
+            rows[m.group(2)] = i
+    missing = sorted(key for key in colors if key not in rows)
+    if missing:
+        raise PaletteRewriteError(
+            f"palette colour(s) {', '.join(missing)} aren't simple \"#RRGGBB\" lines; refusing to rewrite"
+        )
+    fallback = "\r\n" if "\r\n" in text else "\n"
+    for key, value in colors.items():
+        i = rows[key]
+        m = _COLOR_LINE.match(lines[i].rstrip("\r\n"))
+        hexpart = value.lstrip("#").upper()
+        lines[i] = (
+            f"{m.group(1)}{key}{m.group(3)}{m.group(4)}#{hexpart}{m.group(4)}{m.group(6)}"
+            f"{_newline(lines[i], fallback)}"
+        )
+    return "".join(lines)
+
+
+def save_profile_palette(slug: str, colors: dict[str, str]) -> None:
+    """Overwrite only the `[palette]` colours in `profiles/<slug>.toml`; every other line stays."""
+    path = profiles_dir() / f"{slug}.toml"
+    if not path.is_file():
+        raise FileNotFoundError(f"no profile file {slug!r} to save")
+    updated = update_palette_text(path.read_text(encoding="utf-8"), colors)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_bytes(updated.encode("utf-8"))
+    try:
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 @dataclass(eq=False)

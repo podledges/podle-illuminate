@@ -12,7 +12,7 @@ const settle = () => new Promise(setImmediate);
 class Element {
   constructor() {
     this.dataset = {};
-    this.style = {};
+    this.style = { setProperty: (prop, value) => { this.style[prop] = value; } };
     this.attrs = {};
     this.children = [];
     this.parts = {};
@@ -22,7 +22,9 @@ class Element {
     this.classList = { toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name) };
   }
   set innerHTML(_) {
-    for (const selector of [".band", "b", "small", ".profile-state"]) this.parts[selector] = new Element();
+    for (const selector of [".band", "b", "small", ".profile-state", "input", ".name", ".chip"]) {
+      this.parts[selector] = new Element();
+    }
   }
   querySelector(selector) { return this.parts[selector]; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
@@ -174,4 +176,69 @@ test("state polling reflects another client's selection without rebuilding uncha
   await p.poll();
   assert.equal(p.tile("second"), tile);
   active(p, "second");
+});
+
+test("a colour edit debounces into /api/palette, and Save posts the active profile", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6", pink: "#FF9ED8" } };
+  await p.poll();
+  const row = p.elements.palette.children[0];
+  assert.equal(row.dataset.color, "white");
+  const input = row.querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  assert.equal(row.style["--swatch-color"], "#112233");
+  assert.equal(p.posts.length, 0, "a drag waits for the same debounce as the sliders");
+  for (const timer of p.timers.values()) timer.fn();
+  await settle();
+  assert.equal(p.posts.at(-1).path, "/api/palette");
+  assert.deepEqual(p.posts.at(-1).body, { slug: "first", colors: { white: "#112233" } });
+
+  p.server.state = { ...p.server.state, colors: { white: "#112233", pink: "#FF9ED8" } };
+  await p.reply(p.posts.length - 1, "first");
+
+  p.elements.save.click();
+  assert.equal(p.posts.at(-1).path, "/api/save");
+  assert.deepEqual(p.posts.at(-1).body, { slug: "first" });
+  await p.reply(p.posts.length - 1, "first");
+  assert.equal(p.elements["save-note"].textContent, "Saved.");
+});
+
+test("swatches rebuild only when the profile's colour names change", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6", pink: "#FF9ED8" } };
+  await p.poll();
+  const row = p.elements.palette.children[0];
+  p.server.state = { ...p.server.state, colors: { white: "#000000", pink: "#FF9ED8" } };
+  await p.poll();
+  assert.equal(p.elements.palette.children[0], row, "same colour names: the DOM node is reused");
+  assert.equal(row.querySelector("input").value, "#000000");
+
+  p.server.state = { ...p.server.state, colors: { red: "#FF0000" } };
+  await p.poll();
+  assert.equal(p.elements.palette.children.length, 1);
+  assert.equal(p.elements.palette.children[0].dataset.color, "red");
+});
+
+test("a colour picker left open is not overwritten by a poll", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+  const input = p.elements.palette.children[0].querySelector("input");
+  p.document.activeElement = input;
+  p.server.state = { ...p.server.state, colors: { white: "#ABCDEF" } };
+  await p.poll();
+  assert.notEqual(input.value, "#ABCDEF");
+});
+
+test("a Save refusal reports the error and leaves the active profile untouched", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+  p.elements.save.click();
+  const error = 'palette colour(s) white aren\'t simple "#RRGGBB" lines; refusing to rewrite';
+  p.posts.at(-1).resolve({ ok: false, json: async () => ({ error }) });
+  await settle();
+  assert.match(p.elements["palette-error"].textContent, /refusing to rewrite/);
+  assert.equal(p.elements["save-note"].textContent, "");
 });

@@ -21,7 +21,7 @@ from typing import Callable
 
 import numpy as np
 
-from podle.config import Device, Profile, load_profile
+from podle.config import Device, Profile, hex_to_rgb, load_profile, rgb_to_hex, save_profile_palette
 from podle.engine import Engine
 from podle.outputs.wireless import WirelessPartialUploadError
 from podle.reactions import compose, make_reaction
@@ -239,6 +239,43 @@ class Controller:
 
             self._apply(change)
 
+    def set_palette(self, slug: str, colors: dict) -> None:
+        """Preview a colour change on the running profile's palette. Applies live, writes nothing.
+
+        Only colours already named in the profile's `[palette]` may be changed.
+        A request for a profile that's no longer active is ignored: a newer switch already won.
+        """
+        if not isinstance(colors, dict) or not colors:
+            raise ValueError("colors must be a non-empty object of colour name to #RRGGBB")
+        with self._lock:
+            if self.profile is None:
+                raise ValueError("no profile is active")
+            if self.profile.slug != slug:
+                return
+            known = self.profile.palette
+            parsed = {}
+            for key, value in colors.items():
+                if key not in known:
+                    raise ValueError(f"unknown palette colour {key!r}; known: {', '.join(sorted(known))}")
+                parsed[key] = hex_to_rgb(value)
+
+            def change():
+                pal = self.params["palette"]
+                for key, rgb in parsed.items():
+                    pal[key][:] = rgb
+                self._retarget_wireless()
+
+            self._apply(change)
+
+    def save_palette(self, slug: str) -> None:
+        """Write the live palette to `profiles/<slug>.toml`; refuses unless that's the active profile."""
+        with self._lock:
+            if self.profile is None or self.profile.slug != slug:
+                active = self.profile.slug if self.profile else "none"
+                raise ValueError(f"cannot save {slug!r}: {active} is the active profile")
+            colors = {key: rgb_to_hex(self.params["palette"][key]) for key in self.profile.palette}
+        save_profile_palette(slug, colors)
+
     def close(self) -> None:
         with self._lock:
             for s in self._signals.values():
@@ -255,10 +292,15 @@ class Controller:
     def state(self) -> dict:
         p = self.profile
         w = self.wireless
+        colors = {}
+        if p is not None:
+            pal = self.params.get("palette", {})
+            colors = {key: rgb_to_hex(pal[key]) for key in p.palette if key in pal}
         return {
             "profile": p.slug if p else None,
             "name": p.name if p else None,
             "theme": p.theme if p else None,
+            "colors": colors,
             "masters": self.masters.as_dict(),
             "fps": self.engine.fps,
             "ticks": self.engine.ticks,

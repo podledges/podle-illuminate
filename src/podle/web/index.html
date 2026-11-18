@@ -97,6 +97,9 @@
         <label class="ctl"><span>Pump ring <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="pump"></label>
       </div>
 
+      <div class="divider my-0 text-xs font-mono opacity-60">colours · click a swatch</div>
+      <div class="flex flex-wrap gap-4" id="palette" aria-label="Profile palette"></div>
+
       <div class="divider my-0 text-xs font-mono opacity-60">audio · coming in #7</div>
       <div class="grid gap-4 opacity-50 pointer-events-none" aria-disabled="true">
         <label class="flex items-center justify-between gap-3">
@@ -108,9 +111,10 @@
         </label>
       </div>
 
-      <div class="flex gap-2 pt-2" title="Saving comes in #6">
-        <button class="btn btn-primary flex-1" disabled>Save</button>
-        <button class="btn btn-outline btn-secondary flex-1" disabled>Save as…</button>
+      <div class="flex flex-col gap-1 pt-2">
+        <button class="btn btn-primary" id="save">Save colours</button>
+        <p class="text-xs font-mono opacity-50 empty:hidden" id="save-note" role="status"></p>
+        <p class="text-xs font-mono text-error empty:hidden" id="palette-error" role="alert"></p>
       </div>
       <p class="text-xs font-mono opacity-50 -mt-2" id="note"></p>
     </div>
@@ -144,7 +148,7 @@
     input.parentElement.querySelector("output").textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
   }
 
-  let catalog = null, activeProfile = null;
+  let catalog = null, activeProfile = null, paletteKeys = null;
   function showActive() {
     for (const tile of document.querySelectorAll(".profile")) {
       const on = tile.dataset.slug === activeProfile;
@@ -161,8 +165,44 @@
     activeProfile = state.profile;
     showActive();
   }
+  // Swatches rebuild only when the set of colour names changes (a profile switch);
+  // otherwise just the colour values update, skipping a swatch under an open picker.
+  function showPalette(colors) {
+    const keys = Object.keys(colors || {});
+    const box = $("palette");
+    if (JSON.stringify(keys) !== JSON.stringify(paletteKeys)) {
+      box.replaceChildren();
+      for (const key of keys) {
+        const label = document.createElement("label");
+        label.className = "swatch";
+        label.dataset.color = key;
+        label.innerHTML = '<input type="color" aria-label="' + key + '"><span class="chip"></span><span class="name"></span>';
+        label.querySelector(".name").textContent = key;
+        const input = label.querySelector("input");
+        input.addEventListener("input", () => {
+          const value = input.value.toUpperCase();
+          label.style.setProperty("--swatch-color", value);
+          const edit = want.palette = want.palette || { slug: activeProfile, colors: {} };
+          edit.slug = activeProfile;
+          edit.colors[key] = value;
+          changed(80, false);
+        });
+        box.append(label);
+      }
+      paletteKeys = keys;
+    }
+    for (const label of box.children) {
+      const input = label.querySelector("input");
+      if (input === document.activeElement) continue;  // don't fight a picker the user has open
+      const value = colors[label.dataset.color];
+      if (!value) continue;
+      input.value = value;
+      label.style.setProperty("--swatch-color", value);
+    }
+  }
   function show(state) {
     showProfile(state);
+    showPalette(state.colors);
     const m = state.masters;
     for (const input of document.querySelectorAll(".ctl input[data-master], .ctl input[data-group]")) {
       if (input === document.activeElement) continue;  // don't fight the slider being dragged
@@ -210,8 +250,8 @@
   }
 
   // Changes go out one request at a time, newest wins, so quick clicks and drags can't land out of order.
-  // Profile clicks send immediately; sliders send at most every 80 ms while dragging.
-  const want = { profile: null, masters: null };
+  // Profile clicks send immediately; sliders and swatches send at most every 80 ms while dragging.
+  const want = { profile: null, masters: null, palette: null };
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
@@ -222,15 +262,20 @@
   async function flush() {
     timer = null;
     if (inflight) return;  // the request in flight calls flush again when it's done
-    const [path, body] = want.profile ? ["/api/profile", { slug: want.profile }] : want.masters ? ["/api/masters", want.masters] : [];
+    const [path, body] = want.profile ? ["/api/profile", { slug: want.profile }]
+      : want.masters ? ["/api/masters", want.masters]
+      : want.palette ? ["/api/palette", want.palette]
+      : [];
     if (!path) return;
-    if (want.profile) want.profile = null; else want.masters = null;
+    if (want.profile) want.profile = null;
+    else if (want.masters) want.masters = null;
+    else want.palette = null;
     inflight = true;
     if (path === "/api/profile") $("profile-error").textContent = "";
     try {
       const state = await api(path, body);
       showProfile(state);  // this install is real even if a subsequent selection fails
-      if (!want.profile && !want.masters && !timer) show(state);  // skip sliders: a newer change is on its way
+      if (!want.profile && !want.masters && !want.palette && !timer) show(state);  // a newer change is on its way
     } catch (e) {
       online(false, e.message);
       if (path === "/api/profile" && !want.profile) {
@@ -238,7 +283,7 @@
       }
     } finally {
       inflight = false;
-      if (!timer && (want.profile || want.masters)) flush();
+      if (!timer && (want.profile || want.masters || want.palette)) flush();
     }
   }
   let polling = false;
@@ -269,6 +314,19 @@
       changed(80, false);
     });
   }
+
+  $("save").addEventListener("click", async () => {
+    $("palette-error").textContent = "";
+    $("save-note").textContent = "Saving…";
+    try {
+      const state = await api("/api/save", { slug: activeProfile });
+      show(state);
+      $("save-note").textContent = "Saved.";
+    } catch (e) {
+      $("save-note").textContent = "";
+      $("palette-error").textContent = e.message;
+    }
+  });
 
   poll();
   setInterval(poll, 3000);
