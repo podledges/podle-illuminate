@@ -204,9 +204,10 @@
         const label = document.createElement("label");
         label.className = "swatch";
         label.dataset.color = key;
-        label.innerHTML = '<input type="color" aria-label="' + key + '"><span class="chip"></span><span class="name"></span>';
+        label.innerHTML = '<input type="color"><span class="chip"></span><span class="name"></span>';
         label.querySelector(".name").textContent = key;
         const input = label.querySelector("input");
+        input.setAttribute("aria-label", key);
         input.addEventListener("input", () => {
           const value = input.value.toUpperCase();
           label.style.setProperty("--swatch-color", value);
@@ -271,8 +272,6 @@
       tile.disabled = !!p.error;
       tile.addEventListener("click", () => {
         want.profile = p.slug;
-        want.palette = want.save = null;  // edits queued for the profile being left are abandoned
-        $("save-note").textContent = "";
         changed(0, true);
       });
       box.append(tile);

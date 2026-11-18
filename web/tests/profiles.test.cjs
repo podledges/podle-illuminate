@@ -356,6 +356,39 @@ test("switching profiles abandons a Save queued for the profile being left", asy
   assert.equal(p.elements["palette-error"].textContent, "");
 });
 
+test("a failed switch leaves the queued Save to fire against the profile still active", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  p.elements.save.click();
+  assert.equal(p.posts[0].path, "/api/palette");
+
+  p.tile("second").click();  // the user tries to move on while the save is still queued
+  await p.reply(0, "first");
+  assert.equal(p.posts[1].path, "/api/profile");
+  await p.reply(1, null, "audio: no WASAPI loopback device");  // the new profile's signal won't start
+
+  assert.equal(p.posts[2].path, "/api/save", "the save the user asked for is not silently dropped");
+  assert.deepEqual(p.posts[2].body, { slug: "first" }, "and goes to the profile that is still active");
+  await p.reply(2, "first");
+  active(p, "first");
+  assert.match(p.elements["profile-error"].textContent, /Could not switch to "second"/);
+  assert.equal(p.elements["save-note"].textContent, "Saved.");
+});
+
+test("each swatch is labelled with its colour name, whatever that name contains", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { 'ice"blue': "#4FC3F7" } };
+  await p.poll();
+
+  const label = p.elements.palette.children[0];
+  assert.equal(label.querySelector("input").attrs["aria-label"], 'ice"blue', "the name reaches the input intact");
+  assert.equal(label.querySelector(".name").textContent, 'ice"blue');
+});
+
 test("the active tile's own band follows a live colour edit, like the sketch", async () => {
   const p = await page();
   const strip = (slug) => p.tile(slug).querySelector(".band").style.background;
