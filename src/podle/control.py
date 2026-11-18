@@ -38,6 +38,7 @@ class Masters:
     """Master brightness/speed and per-group brightness, applied to frames in place (no allocation)."""
 
     def __init__(self, devices: list[Device]):
+        self.on = True
         self.brightness = 1.0
         self.speed = 1.0
         self.groups = {g: 1.0 for g in GROUPS}
@@ -66,10 +67,15 @@ class Masters:
             self.groups[g] = _clamp(float(v), 0.0, 1.0)
         self._update()
 
+    def set_power(self, on: bool) -> None:
+        """Black out (False) or restore (True) without touching the stored brightness."""
+        self.on = bool(on)
+        self._update()
+
     def _update(self) -> None:
         # Fixed-point factor per device: 256 = unchanged, 0 = off.
         self._k = {
-            name: int(round(self.brightness * self.groups.get(kind, 1.0) * 256))
+            name: int(round(self.brightness * self.groups.get(kind, 1.0) * 256)) if self.on else 0
             for name, kind in self._kind.items()
         }
 
@@ -239,6 +245,15 @@ class Controller:
 
             self._apply(change)
 
+    def set_power(self, on: bool) -> None:
+        with self._lock:
+
+            def change():
+                self.masters.set_power(on)
+                self._retarget_wireless()
+
+            self._apply(change)
+
     def set_palette(self, slug: str, colors: dict) -> None:
         """Preview a colour change on the running profile's palette. Applies live, writes nothing.
 
@@ -301,6 +316,7 @@ class Controller:
             "name": p.name if p else None,
             "theme": p.theme if p else None,
             "colors": colors,
+            "on": self.masters.on,
             "masters": self.masters.as_dict(),
             "fps": self.engine.fps,
             "ticks": self.engine.ticks,
@@ -384,6 +400,7 @@ class Controller:
                 speed=self.masters.speed,
                 groups=dict(self.masters.groups),
             )
+            loop_masters.set_power(self.masters.on)
 
             def wireless_render(t, values, loop_params, frames):
                 loop_render(t, values, loop_params, frames)

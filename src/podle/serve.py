@@ -1,21 +1,28 @@
 """HTTP server for `illuminate serve`: the control site, its JSON API, and the live frame stream.
 
 Grows out of the preview server (`podle.outputs.preview`): same stdlib server and SSE stream, plus
-the static site from `podle.web` and a small API. Local-only for now; the PIN and LAN access are #10.
+the static site from `podle.web` and a small API.
 
     GET  /                 the site (podle/web/index.html)
     GET  /site.css         built styles (see web/)
     GET  /api/profiles     every profile with its rendered palette ({name: "#RRGGBB"}), for the tiles
-    GET  /api/state        active profile, live colours, masters, wireless status
+    GET  /api/state        active profile, live colours, power, masters, wireless status, profile slugs
     POST /api/profile      {"slug": "sakura-frost"}
+    POST /api/power        {"on": false}  black out / restore, keeping masters as they are
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
     POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
     POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)
     GET  /layout, /stream  device layout and live frames (as in the preview)
+
+Local-only by default. `illuminate serve --host 0.0.0.0` exposes the site and API to the LAN
+(for Home Assistant, see docs/home-assistant.md) with no authentication; the PIN is still #10.
+Requests are trusted only when their Host (and Origin, if any) is loopback, an explicitly allowed
+name (`--allow-host`), or - on a LAN bind - an IP literal, which cannot be DNS-rebound.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import threading
 from importlib import resources
@@ -47,10 +54,31 @@ def profile_summaries(active: str | None) -> list[dict]:
     return out
 
 
+def _hostname(value: str) -> tuple[str, str]:
+    """Split a Host header value into (name, port): 'a:1' -> ('a', '1'), '[::1]:1' -> ('::1', '1')."""
+    if value.startswith("["):
+        name, _, rest = value[1:].partition("]")
+        return name, rest.removeprefix(":")
+    name, _, port = value.partition(":")
+    return name, port
+
+
+def _lan_bind(host: str) -> bool:
+    return host not in ("127.0.0.1", "localhost", "::1")
+
+
 class SiteServer:
-    def __init__(self, controller: Controller, preview: PreviewOutput, host: str = "127.0.0.1", port: int = 8765):
+    def __init__(
+        self,
+        controller: Controller,
+        preview: PreviewOutput,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        allow_hosts: tuple[str, ...] = (),
+    ):
         self.controller, self.preview = controller, preview
         self.host, self.port = host, port
+        self.allow_hosts = tuple(allow_hosts)
         self._server: _SiteHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -63,8 +91,8 @@ class SiteServer:
         self._server = _SiteHTTPServer((self.host, self.port), _SiteHandler)
         self._server.preview = self.preview
         self._server.controller = self.controller
-        port = self._server.server_address[1]
-        self._server.allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        self._server.lan = _lan_bind(self.host)
+        self._server.trusted_names = {"127.0.0.1", "localhost", *(h.lower() for h in self.allow_hosts)}
         self._thread = threading.Thread(target=self._server.serve_forever, name="podle-site", daemon=True)
         self._thread.start()
 
@@ -80,7 +108,23 @@ class SiteServer:
 
 class _SiteHTTPServer(_Server):
     controller: Controller
-    allowed_hosts: set[str]
+    lan: bool
+    trusted_names: set[str]
+
+    def allows(self, hostport: str) -> bool:
+        """A Host/Origin value we serve: our port, and a name that can't be DNS-rebound."""
+        name, port = _hostname(hostport)
+        if port != str(self.server_address[1]):
+            return False
+        if name.lower() in self.trusted_names:
+            return True
+        if not self.lan:
+            return False
+        try:
+            ipaddress.ip_address(name)  # an IP literal is first-party: rebinding needs a DNS name
+        except ValueError:
+            return False
+        return True
 
 
 class _SiteHandler(_Handler):
@@ -97,7 +141,7 @@ class _SiteHandler(_Handler):
         elif path == "/api/profiles":
             self._json(200, profile_summaries(ctl.profile.slug if ctl.profile else None))
         elif path == "/api/state":
-            self._json(200, ctl.state())
+            self._json(200, {**ctl.state(), "profiles": list_profiles()})
         elif path == "/layout":
             self._reply(200, "application/json", self.server.preview._layout)
         elif path == "/stream":
@@ -114,6 +158,10 @@ class _SiteHandler(_Handler):
             body = self._body()
             if path == "/api/profile":
                 ctl.switch(str(body["slug"]))
+            elif path == "/api/power":
+                if not isinstance(body.get("on"), bool):
+                    raise ValueError("on must be true or false")
+                ctl.set_power(body["on"])
             elif path == "/api/masters":
                 kw = {k: body[k] for k in ("brightness", "speed", "groups") if k in body}
                 if "groups" in kw and not isinstance(kw["groups"], dict):
@@ -141,11 +189,10 @@ class _SiteHandler(_Handler):
         self._json(200, ctl.state())
 
     def _trusted(self) -> bool:
-        """Only this PC, and only pages served by us (blocks DNS rebinding and cross-site POSTs)."""
+        """Only hosts we answer as, and only pages served by us (blocks DNS rebinding and cross-site POSTs)."""
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
-        allowed = self.server.allowed_hosts
-        if host not in allowed or (origin is not None and origin.removeprefix("http://") not in allowed):
+        if not self.server.allows(host) or (origin is not None and not self.server.allows(origin.removeprefix("http://"))):
             self._reply(403, "text/plain", b"forbidden")
             return False
         return True

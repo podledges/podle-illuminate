@@ -64,7 +64,10 @@ Preview-only switches are instant; with wireless enabled, the preview and active
 illuminate serve --open                                  # preview only
 illuminate serve sakura-music --wireless                 # dry run: validates packets, sends nothing
 illuminate serve sakura-music --wireless --send          # real lights (L-Connect stopped)
+illuminate serve pink-nebula --host 0.0.0.0              # also reachable from the LAN (Home Assistant)
 ```
+
+LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 
 The shortcut does all of it: closes L-Connect, runs the site on the real PC, and restores L-Connect when you press Ctrl+C.
 It asks for admin once.

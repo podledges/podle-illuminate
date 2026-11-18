@@ -748,10 +748,37 @@ def test_api_refuses_profile_that_would_drop_wireless_devices(devices):
     ("/api/profile", {}),
     ("/api/masters", {"groups": {"keyboard": 1}}),
     ("/api/masters", {"groups": [1]}),
+    ("/api/power", {}),
+    ("/api/power", {"on": 1}),
+    ("/api/power", {"on": "off"}),
 ])
 def test_api_rejects_bad_input(site, path, body):
     status, _ = request(site, "POST", path, body)
     assert status == 400
+
+
+def test_api_power_blacks_out_and_restores(site):
+    ctl = site.controller
+    ctl.set_masters(brightness=0.8)
+    status, body = request(site, "POST", "/api/power", {"on": False})
+    assert status == 200 and json.loads(body)["on"] is False
+    ctl.engine.tick(1.0)
+    assert all(not f.any() for f in ctl.engine.frames.values())
+    assert ctl.masters.brightness == 0.8  # the stored brightness survives the blackout
+
+    status, body = request(site, "POST", "/api/power", {"on": True})
+    assert status == 200 and json.loads(body)["on"] is True
+    ctl.engine.tick(2.0)
+    assert any(f.any() for f in ctl.engine.frames.values())
+    assert ctl.masters.brightness == 0.8
+
+
+def test_api_state_reports_power_and_profile_slugs(site):
+    status, body = request(site, "GET", "/api/state")
+    state = json.loads(body)
+    assert status == 200
+    assert state["on"] is True
+    assert state["profiles"] == list_profiles()
 
 
 @pytest.mark.parametrize("headers", [
@@ -762,6 +789,57 @@ def test_api_rejects_other_sites(site, headers):
     status, _ = request(site, "POST", "/api/masters", {"brightness": 0}, headers)
     assert status == 403
     assert site.controller.masters.brightness == 1.0
+
+
+def test_api_loopback_bind_rejects_lan_hosts(site):
+    port = site._server.server_address[1]
+    status, _ = request(site, "POST", "/api/masters", {"brightness": 0}, {"Host": f"192.168.0.9:{port}"})
+    assert status == 403
+    assert site.controller.masters.brightness == 1.0
+
+
+def test_api_lan_bind_trusts_ip_literals_and_allowed_names_only(site):
+    site._server.lan = True  # as `illuminate serve --host 0.0.0.0 --allow-host my-pc` would set up
+    site._server.trusted_names |= {"my-pc"}
+    port = site._server.server_address[1]
+
+    for host, origin in [
+        (f"192.168.0.9:{port}", None),  # Home Assistant calling by IP
+        (f"[fe80::1]:{port}", None),
+        (f"my-pc:{port}", None),  # an explicitly allowed name
+        (f"192.168.0.9:{port}", f"http://192.168.0.9:{port}"),  # the site opened from a phone
+    ]:
+        headers = {"Host": host, **({"Origin": origin} if origin else {})}
+        status, _ = request(site, "GET", "/api/state", headers=headers)
+        assert status == 200, host
+
+    for host in [f"evil.example:{port}", "192.168.0.9:1", "192.168.0.9"]:
+        status, _ = request(site, "POST", "/api/masters", {"brightness": 0}, {"Host": host})
+        assert status == 403, host
+    status, _ = request(
+        site, "POST", "/api/masters", {"brightness": 0},
+        {"Host": f"192.168.0.9:{port}", "Origin": "http://evil.example"},
+    )
+    assert status == 403
+    assert site.controller.masters.brightness == 1.0
+
+
+def test_serve_wires_lan_mode_and_allowed_names(devices):
+    from podle.serve import _lan_bind
+
+    assert not _lan_bind("127.0.0.1") and not _lan_bind("localhost")
+    assert _lan_bind("0.0.0.0") and _lan_bind("192.168.0.9")
+
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    srv = SiteServer(ctl, preview, port=0, allow_hosts=("My-PC",))
+    srv.open()
+    try:
+        assert srv._server.lan is False
+        assert "my-pc" in srv._server.trusted_names  # names are matched case-insensitively
+    finally:
+        srv.close()
+        ctl.close()
 
 
 @pytest.fixture
