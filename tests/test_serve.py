@@ -479,6 +479,35 @@ def test_wireless_lcd_failure_prevents_activation(devices, tmp_path, monkeypatch
         ctl.close()
 
 
+def test_power_off_blacks_out_leds_and_keeps_the_pump_lcd_on(devices):
+    """The contract docs/home-assistant.md states: power covers the LEDs, never a profile's pump LCD."""
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-hydroshift")
+    cfg = ctl.profile.wireless
+    w = dry_wireless(
+        devices,
+        ctl.theme,
+        ctl.loop_render,
+        ctl.wireless_params(),
+        targets=cfg.get("targets"),
+        lcd=ctl.profile.lcd,
+    )
+    ctl.attach_wireless(w)
+    w.open()
+    try:
+        ctl.set_power(False)
+        ctl.engine.tick(1.0)
+        assert all(not f.any() for f in ctl.engine.frames.values())
+        end = time.time() + 5
+        while not w.stats.lcd_updates and time.time() < end:
+            time.sleep(0.01)
+        assert w.stats.lcd_updates  # the 2-inch pump screen keeps showing while the LEDs are dark
+        assert not w.stats.errors
+    finally:
+        w.close()
+        ctl.close()
+
+
 def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
     made = []
     ctl, _ = make_controller(devices, made)
@@ -906,6 +935,16 @@ def test_api_state_only_offers_profiles_that_can_be_selected(site, profile_files
     assert "broken" not in offered  # the HA select binds its options to this list
     status, _ = request(site, "POST", "/api/profile", {"slug": "broken"})
     assert status == 400  # which is exactly what offering it would have led to
+
+
+def test_api_state_still_offers_the_active_profile_when_its_file_breaks(site, profile_files):
+    """The HA select binds its state to `profile` and its options to `profiles`, so the two can't disagree."""
+    (profile_files / "sakura-frost.toml").write_text('theme = [invalid TOML')
+    status, body = request(site, "GET", "/api/state")
+    state = json.loads(body)
+    assert status == 200 and state["profile"] == "sakura-frost"
+    assert state["profile"] in state["profiles"]  # else HA rejects the state as an invalid option
+    assert "glacier-aurora" in state["profiles"]
 
 
 def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, profile_files):

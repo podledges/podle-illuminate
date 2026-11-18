@@ -39,7 +39,8 @@ pytest tests/test_wireless_transport.py -k fits_device_cap
 
 This creates `light.podleilluminate`, `select.podleilluminate_profile`, and `sensor.podleilluminate_state`.
 The select lists profile slugs (`pink-nebula`, `sakura-frost`, ...) and follows new `profiles/*.toml` files automatically.
-Turning the light off blacks out the case but keeps the engine, profile, and brightness as they were; turning it on restores them.
+Turning the light off blacks out the LEDs but keeps the engine, profile, and brightness as they were; turning it on restores them.
+Power covers the LEDs only: a profile that drives the pump LCD (`sakura-hydroshift`) keeps that display on while the light is off.
 The control site shows the same power state and can toggle it back on, so a Home Assistant off is never a dead end.
 The entities become unavailable when `illuminate serve` is not running, and recover on their own.
 
@@ -49,7 +50,7 @@ All endpoints are served by `illuminate serve` (see `src/podle/serve.py`).
 
 | Endpoint | Used for |
 |---|---|
-| `GET /api/state` | `profile` (active slug), `on` (power), `masters.brightness` (0-1), `profiles` (slugs that load, so the select never offers a broken one). Polled every 10 s. |
+| `GET /api/state` | `profile` (active slug), `on` (power), `masters.brightness` (0-1), `profiles` (the select's options: every slug that loads, plus the active one, so the select's state is always among its options). Polled every 10 s. |
 | `POST /api/profile` `{"slug": "..."}` | the profile select |
 | `POST /api/power` `{"on": true/false}` | light on/off |
 | `POST /api/masters` `{"brightness": 0-1}` | light brightness |

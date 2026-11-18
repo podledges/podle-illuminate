@@ -262,7 +262,7 @@
     $("hw").textContent = !w ? "hardware off" : w.sending ? `hardware · ${w.uploads} uploads` : "hardware dry run";
     $("hw").className = "join-item btn btn-xs pointer-events-none " + (w && w.sending ? "btn-primary" : "btn-outline");
     $("note").textContent = w && w.sending ? "On the PC, changes show after the next loop upload." : "";
-    online(true, state.on ? `live · ${state.fps} fps` : `blacked out · ${state.fps} fps`,
+    online(true, state.on ? `live · ${state.fps} fps` : `LEDs off · ${state.fps} fps`,
            state.on ? null : "status-warning");
   }
 

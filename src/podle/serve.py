@@ -6,7 +6,7 @@ the static site from `podle.web` and a small API.
     GET  /                 the site (podle/web/index.html)
     GET  /site.css         built styles (see web/)
     GET  /api/profiles     every profile with its rendered palette ({name: "#RRGGBB"}), for the tiles
-    GET  /api/state        active profile, live colours, power, masters, wireless status, loadable profile slugs
+    GET  /api/state        active profile, live colours, power, masters, wireless status, selectable profile slugs
     POST /api/profile      {"slug": "sakura-frost"}
     POST /api/power        {"on": false}  black out / restore, keeping masters as they are
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
@@ -57,10 +57,12 @@ def profile_summaries(active: str | None) -> list[dict]:
     return out
 
 
-def loadable_profiles() -> list[str]:
-    """Slugs `load_profile` accepts, so a consumer never offers one that POST /api/profile rejects."""
-    return [p["slug"] for p in profile_summaries(None) if "error" not in p]
-
+def selectable_profiles(active: str | None) -> list[str]:
+    """Slugs a consumer may offer: those `load_profile` accepts, plus the active one, already installed."""
+    slugs = [p["slug"] for p in profile_summaries(None) if "error" not in p]
+    if active is not None and active not in slugs:
+        slugs.append(active)
+    return slugs
 
 
 def _hostname(value: str) -> tuple[str, str]:
@@ -145,7 +147,8 @@ class _SiteHandler(_Handler):
         elif path == "/api/profiles":
             self._json(200, profile_summaries(ctl.profile.slug if ctl.profile else None))
         elif path == "/api/state":
-            self._json(200, {**ctl.state(), "profiles": loadable_profiles()})
+            state = ctl.state()
+            self._json(200, {**state, "profiles": selectable_profiles(state["profile"])})
         elif path == "/layout":
             self._reply(200, "application/json", self.server.preview._layout)
         elif path == "/stream":
