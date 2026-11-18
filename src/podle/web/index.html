@@ -97,8 +97,9 @@
         <label class="ctl"><span>Pump ring <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="pump"></label>
       </div>
 
-      <div class="divider my-0 text-xs font-mono opacity-60">colours · click a swatch</div>
+      <div class="divider my-0 text-xs font-mono opacity-60" id="palette-divider">colours · click a swatch</div>
       <div class="flex flex-wrap gap-4" id="palette" aria-label="Profile palette"></div>
+      <p class="text-xs font-mono opacity-50 empty:hidden" id="palette-hint" role="status"></p>
 
       <div class="divider my-0 text-xs font-mono opacity-60">audio · coming in #7</div>
       <div class="grid gap-4 opacity-50 pointer-events-none" aria-disabled="true">
@@ -148,28 +149,47 @@
     input.parentElement.querySelector("output").textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
   }
 
-  let catalog = null, activeProfile = null, paletteKeys = null;
+  let catalog = null, activeProfile = null, paletteKeys = null, liveColors = {};
+
+  // The sketch follows the live palette while it is being edited, and the saved tile band otherwise.
+  function tintActive() {
+    const live = Object.values(liveColors);
+    for (const tile of document.querySelectorAll(".profile")) {
+      if (tile.dataset.slug !== activeProfile) continue;
+      const colors = live.length ? live : (tile.dataset.colors ? tile.dataset.colors.split(",") : []);
+      if (colors.length) tint(colors);
+    }
+  }
   function showActive() {
     for (const tile of document.querySelectorAll(".profile")) {
       const on = tile.dataset.slug === activeProfile;
       tile.classList.toggle("active", on);
       tile.setAttribute("aria-pressed", on);
       tile.querySelector(".profile-state").textContent = on ? "Active" : "";
-      if (on && tile.dataset.colors) tint(tile.dataset.colors.split(","));
     }
+    tintActive();
   }
 
   // Reflect confirmed server state, never an optimistic selection that might fail.
   function showProfile(state) {
     $("active-name").textContent = state.name || "–";
+    if (state.profile !== activeProfile) {
+      liveColors = {};  // another profile's colours aren't this one's, and neither is its save note
+      $("save-note").textContent = "";
+    }
     activeProfile = state.profile;
     showActive();
   }
   // Swatches rebuild only when the set of colour names changes (a profile switch);
   // otherwise just the colour values update, skipping a swatch under an open picker.
+  // A profile with no [palette] of its own has nothing to edit or save: hide the section and say why.
   function showPalette(colors) {
     const keys = Object.keys(colors || {});
     const box = $("palette");
+    $("palette-divider").hidden = !keys.length;
+    box.hidden = !keys.length;
+    $("palette-hint").textContent = keys.length ? "" : "This profile uses its theme's default colours.";
+    $("save").disabled = !keys.length;
     if (JSON.stringify(keys) !== JSON.stringify(paletteKeys)) {
       box.replaceChildren();
       for (const key of keys) {
@@ -182,6 +202,9 @@
         input.addEventListener("input", () => {
           const value = input.value.toUpperCase();
           label.style.setProperty("--swatch-color", value);
+          liveColors[key] = value;
+          tintActive();
+          $("save-note").textContent = "";  // this edit isn't in the file yet
           const edit = want.palette = want.palette || { slug: activeProfile, colors: {} };
           edit.slug = activeProfile;
           edit.colors[key] = value;
@@ -191,6 +214,7 @@
       }
       paletteKeys = keys;
     }
+    liveColors = { ...(colors || {}) };
     for (const label of box.children) {
       const input = label.querySelector("input");
       if (input === document.activeElement) continue;  // don't fight a picker the user has open
@@ -199,6 +223,7 @@
       input.value = value;
       label.style.setProperty("--swatch-color", value);
     }
+    tintActive();
   }
   function show(state) {
     showProfile(state);
@@ -250,8 +275,10 @@
   }
 
   // Changes go out one request at a time, newest wins, so quick clicks and drags can't land out of order.
-  // Profile clicks send immediately; sliders and swatches send at most every 80 ms while dragging.
-  const want = { profile: null, masters: null, palette: null };
+  // Profile clicks and Save send immediately; sliders and swatches send at most every 80 ms while dragging.
+  // Save is queued last, so a colour still waiting here is on the server before the file is written.
+  const want = { profile: null, masters: null, palette: null, save: null };
+  const pending = () => want.profile || want.masters || want.palette || want.save;
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
@@ -265,25 +292,35 @@
     const [path, body] = want.profile ? ["/api/profile", { slug: want.profile }]
       : want.masters ? ["/api/masters", want.masters]
       : want.palette ? ["/api/palette", want.palette]
+      : want.save ? ["/api/save", { slug: want.save }]
       : [];
     if (!path) return;
     if (want.profile) want.profile = null;
     else if (want.masters) want.masters = null;
-    else want.palette = null;
+    else if (want.palette) want.palette = null;
+    else want.save = null;
     inflight = true;
     if (path === "/api/profile") $("profile-error").textContent = "";
+    if (path === "/api/palette" || path === "/api/save") $("palette-error").textContent = "";
     try {
       const state = await api(path, body);
       showProfile(state);  // this install is real even if a subsequent selection fails
-      if (!want.profile && !want.masters && !want.palette && !timer) show(state);  // a newer change is on its way
+      const settled = !pending() && !timer;  // a newer change is on its way
+      if (path === "/api/save" && settled) $("save-note").textContent = "Saved.";
+      if (settled) show(state);
     } catch (e) {
       online(false, e.message);
       if (path === "/api/profile" && !want.profile) {
         $("profile-error").textContent = `Could not switch to "${body.slug}": ${e.message}`;
       }
+      if (path === "/api/palette") want.save = null;  // never write a colour the server refused
+      if (path === "/api/palette" || path === "/api/save") {
+        $("save-note").textContent = "";
+        $("palette-error").textContent = e.message;
+      }
     } finally {
       inflight = false;
-      if (!timer && (want.profile || want.masters || want.palette)) flush();
+      if (!timer && pending()) flush();
     }
   }
   let polling = false;
@@ -315,17 +352,10 @@
     });
   }
 
-  $("save").addEventListener("click", async () => {
-    $("palette-error").textContent = "";
+  $("save").addEventListener("click", () => {
     $("save-note").textContent = "Saving…";
-    try {
-      const state = await api("/api/save", { slug: activeProfile });
-      show(state);
-      $("save-note").textContent = "Saved.";
-    } catch (e) {
-      $("save-note").textContent = "";
-      $("palette-error").textContent = e.message;
-    }
+    want.save = activeProfile;
+    changed(0, true);  // flushes any still-debounced colour first, then saves
   });
 
   poll();

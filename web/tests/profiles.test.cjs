@@ -8,7 +8,7 @@ const html = readFileSync(`${__dirname}/../../src/podle/web/index.html`, "utf8")
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const settle = () => new Promise(setImmediate);
 
-// Only the DOM surface used by the page; unrelated sliders and the sketch are absent.
+// Only the DOM surface used by the page; unrelated sliders are absent.
 class Element {
   constructor() {
     this.dataset = {};
@@ -43,11 +43,14 @@ async function page(list = [profile("first"), profile("second")], offline = fals
   const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map((m) => [m[1], new Element()]));
   const server = { list, offline, state: { profile: "first", name: "first", masters: {}, fps: 30 } };
   const posts = [], timers = new Map(), intervals = [];
+  // The three gradient stops of the case sketch's <linearGradient id="pal">, as in index.html.
+  const stops = [new Element(), new Element(), new Element()];
   const document = {
     activeElement: null,
     getElementById: (id) => elements[id],
     createElement: () => new Element(),
-    querySelectorAll: (selector) => selector === ".profile" ? elements.profiles.children : [],
+    querySelectorAll: (selector) => selector === ".profile" ? elements.profiles.children
+      : selector === "#pal stop" ? stops : [],
   };
   const response = (data, ok = true) => ({ ok, json: async () => data });
   vm.runInNewContext(script, {
@@ -67,6 +70,7 @@ async function page(list = [profile("first"), profile("second")], offline = fals
   await settle();
   return {
     elements, server, posts, timers, document,
+    sketch: () => stops.map((s) => s.attrs["stop-color"]),
     tile: (slug) => elements.profiles.children.find((t) => t.dataset.slug === slug),
     poll: async () => { for (const fn of intervals) await fn(); await settle(); },
     reply: async (index, slug, error) => {
@@ -229,6 +233,89 @@ test("a colour picker left open is not overwritten by a poll", async () => {
   p.server.state = { ...p.server.state, colors: { white: "#ABCDEF" } };
   await p.poll();
   assert.notEqual(input.value, "#ABCDEF");
+});
+
+test("Save waits for a still-debounced colour edit instead of writing the previous colour", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  assert.equal(p.posts.length, 0, "the edit is still waiting out its debounce");
+
+  p.elements.save.click();
+  assert.equal(p.posts.length, 1);
+  assert.equal(p.posts[0].path, "/api/palette", "the newest colour reaches the server before the file is written");
+  assert.deepEqual(p.posts[0].body, { slug: "first", colors: { white: "#112233" } });
+
+  p.server.state = { ...p.server.state, colors: { white: "#112233" } };
+  await p.reply(0, "first");
+  assert.equal(p.posts.length, 2);
+  assert.equal(p.posts[1].path, "/api/save");
+  assert.equal(p.elements["save-note"].textContent, "Saving…", "nothing is claimed until the write comes back");
+  await p.reply(1, "first");
+  assert.equal(p.elements["save-note"].textContent, "Saved.");
+});
+
+test("an edit after a save clears the stale Saved. note", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+  p.elements.save.click();
+  await p.reply(0, "first");
+  assert.equal(p.elements["save-note"].textContent, "Saved.");
+
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  assert.equal(p.elements["save-note"].textContent, "", "an unsaved colour must not read as saved");
+});
+
+test("a refused colour is never written by a Save queued behind it", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  p.elements.save.click();
+
+  await p.reply(0, null, "unknown palette colour 'white'");
+  assert.equal(p.posts.length, 1, "the save is dropped with the colour the server refused");
+  assert.equal(p.elements["save-note"].textContent, "");
+  assert.match(p.elements["palette-error"].textContent, /unknown palette colour/);
+});
+
+test("a profile that has no palette of its own hides the swatches and disables Save", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+  assert.equal(p.elements.palette.hidden, false);
+  assert.equal(p.elements.save.disabled, false);
+
+  p.server.state = { ...p.server.state, profile: "second", name: "second", colors: {} };
+  await p.poll();
+  assert.equal(p.elements["palette-divider"].hidden, true);
+  assert.equal(p.elements.palette.hidden, true);
+  assert.match(p.elements["palette-hint"].textContent, /theme/i);
+  assert.equal(p.elements.save.disabled, true);
+  p.elements.save.click();
+  assert.equal(p.posts.length, 0, "a disabled Save sends nothing");
+});
+
+test("the case sketch follows a live colour edit, not just the saved palette", async () => {
+  const p = await page();
+  assert.deepEqual(p.sketch(), ["#FFFFFF", "#FF00FF", "#FF00FF"], "the tile band tints the sketch before any edit");
+
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6", pink: "#FF9ED8", cyan: "#5CE1E6" } };
+  await p.poll();
+  assert.deepEqual(p.sketch(), ["#FFF1E6", "#FF9ED8", "#5CE1E6"]);
+
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  assert.deepEqual(p.sketch(), ["#112233", "#FF9ED8", "#5CE1E6"], "the drawing moves with the picker, before Save");
 });
 
 test("a Save refusal reports the error and leaves the active profile untouched", async () => {

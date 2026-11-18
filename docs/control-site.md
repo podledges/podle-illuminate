@@ -21,6 +21,9 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), and p
   The TOML rewriter only understands a simple `key = "#RRGGBB"` line per colour; a palette value in
   any other form (an array, inline table, dotted key, …) makes Save refuse with a clear error instead
   of widening what the rewriter understands.
+  A profile with no `[palette]` of its own (it renders from its theme's defaults, like `voice-calm`)
+  has nothing to edit: the swatches are hidden and Save is disabled, rather than the site offering to
+  write a `[palette]` section that isn't there.
 - **Case preview**: a small drawing of the case with each fan group, the pump, and both Strimers in their real positions, lit by live frames.
   Replaces the full LED grid in `src/podle/outputs/preview.html` as the site's centrepiece.
 - **Behaviour controls**: one switch that turns audio reactivity on and off, plus live sliders for how the lights move.

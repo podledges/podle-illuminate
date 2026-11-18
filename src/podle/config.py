@@ -68,11 +68,9 @@ def update_palette_text(text: str, colors: dict[str, str]) -> str:
     if not colors:
         return text
     try:
-        data = tomllib.loads(text)
+        tomllib.loads(text)  # refuse to touch a file we can't parse; the rewrite itself is line-based
     except tomllib.TOMLDecodeError as e:
         raise PaletteRewriteError(f"profile is not valid TOML: {e}") from e
-    if not isinstance(data.get("palette", {}), dict):
-        raise PaletteRewriteError("[palette] is not a table; refusing to rewrite")
     lines = text.splitlines(keepends=True)
     header = next((i for i, line in enumerate(lines) if _palette_header(line)), None)
     if header is None:
@@ -87,6 +85,7 @@ def update_palette_text(text: str, colors: dict[str, str]) -> str:
     if missing:
         raise PaletteRewriteError(
             f"palette colour(s) {', '.join(missing)} aren't simple \"#RRGGBB\" lines; refusing to rewrite"
+            f' - rewrite each as {missing[0]} = "#RRGGBB" in the profile file, then save again'
         )
     fallback = "\r\n" if "\r\n" in text else "\n"
     for key, value in colors.items():
@@ -107,8 +106,8 @@ def save_profile_palette(slug: str, colors: dict[str, str]) -> None:
         raise FileNotFoundError(f"no profile file {slug!r} to save")
     updated = update_palette_text(path.read_text(encoding="utf-8"), colors)
     tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(updated.encode("utf-8"))
     try:
+        tmp.write_bytes(updated.encode("utf-8"))
         os.replace(tmp, path)
     except Exception:
         tmp.unlink(missing_ok=True)

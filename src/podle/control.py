@@ -274,7 +274,7 @@ class Controller:
                 active = self.profile.slug if self.profile else "none"
                 raise ValueError(f"cannot save {slug!r}: {active} is the active profile")
             colors = {key: rgb_to_hex(self.params["palette"][key]) for key in self.profile.palette}
-        save_profile_palette(slug, colors)
+            save_profile_palette(slug, colors)
 
     def close(self) -> None:
         with self._lock:

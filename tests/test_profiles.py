@@ -1,4 +1,5 @@
 import tomllib
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -121,8 +122,9 @@ def test_update_palette_text_refuses_a_value_in_any_other_toml_form():
 
 
 def test_update_palette_text_refuses_a_colour_not_in_the_file():
-    with pytest.raises(PaletteRewriteError, match="gold"):
+    with pytest.raises(PaletteRewriteError, match="gold") as refusal:
         update_palette_text(SAMPLE, {"cyan": "#000000", "gold": "#FFD700"})
+    assert 'gold = "#RRGGBB"' in str(refusal.value)  # the refusal names the edit that makes Save work
 
 
 def test_update_palette_text_with_no_colours_is_a_no_op_even_without_a_palette_table():
@@ -158,6 +160,27 @@ def test_save_profile_palette_leaves_the_file_untouched_when_it_refuses(tmp_path
 
     with pytest.raises(PaletteRewriteError):
         save_profile_palette("odd", {"white": "#000000"})
+
+    assert path.read_bytes() == before
+    assert list(tmp_path.glob(".*")) == []
+
+
+def test_save_profile_palette_leaves_no_temp_file_behind_when_the_write_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "sakura-frost.toml"
+    path.write_text(SAMPLE, encoding="utf-8")
+    before = path.read_bytes()
+    write_bytes = Path.write_bytes
+
+    def full_disk(self, data):
+        if self.name.startswith("."):  # the atomic-write temp file: half lands, then the disk fills up
+            write_bytes(self, data[: len(data) // 2])
+            raise OSError(28, "No space left on device")
+        return write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full_disk)
+    with pytest.raises(OSError):
+        save_profile_palette("sakura-frost", {"cyan": "#112233"})
 
     assert path.read_bytes() == before
     assert list(tmp_path.glob(".*")) == []
