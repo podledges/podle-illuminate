@@ -40,7 +40,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), and p
   - Reaction intensity.
   - Theme speeds such as `fan_speed` and `pulse_speed`.
   - `fps`.
-  Saved the same way as colours.
+  To be saved the same way as colours; not built yet, so these stay live-only while Save writes palette colours alone.
   On real hardware, the wireless output may limit how fast changes show; measure it and show the real limit in the UI.
 - **Output toggle**: preview by default.
   Real hardware (`wireless` output) needs a confirm click and refuses to start while L-Connect is running.
