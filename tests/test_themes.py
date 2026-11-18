@@ -64,6 +64,55 @@ def test_sakura_strimers_run_opposite_ways(devices):
     assert gpu > 0 > atx
 
 
+def test_pink_nebula_runs_on_clock_alone(devices):
+    out = render("pink_nebula", devices, 3.0, signals={})  # no audio keys at all
+    assert all(buf.max() > 0 for buf in out.values())
+
+
+def test_pink_nebula_stays_dim_and_pink(devices):
+    by = {d.name: d for d in devices}
+    caps = {"fans": 0.32, "strimer": 0.24, "pump": 0.30}
+    for t in (0.0, 3.6, 7.2, 11.0, 20.0, 60.0, 333.3):
+        out = render("pink_nebula", devices, t, signals={})
+        for name, buf in out.items():
+            assert buf.max() <= caps[by[name].kind] * 255 + 1, f"{name} too bright at t={t}"
+            # dark saturated pink around hs(330, 95): red leads, blue follows, green stays low
+            tot = buf.astype(int).sum(axis=0)
+            assert tot[0] > tot[2] > tot[1], f"{name} off-palette at t={t}: {tot}"
+
+
+def test_pink_nebula_does_not_repeat_within_ten_minutes(devices):
+    theme = load_theme("pink_nebula")
+    params = build_params(theme, devices)
+    out = frames_for(devices)
+    samples = []
+    for i in range(600):  # one sample per second for ten minutes
+        theme.render(float(i), {}, params, out)
+        samples.append(np.concatenate([buf.mean(axis=0) for buf in out.values()]))
+    arr = np.stack(samples)
+    for lag in range(1, 300):  # no lag up to five minutes brings the pattern back
+        diff = np.abs(arr[lag:] - arr[:-lag]).max()
+        assert diff > 2.0, f"pattern repeats at a lag of {lag}s (max diff {diff:.2f})"
+
+
+def test_pink_nebula_sparkles_come_and_go(devices):
+    theme = load_theme("pink_nebula")
+    params = build_params(theme, devices)
+    out = frames_for(devices)
+    total = sum(d.led_count for d in devices)
+    counts = []
+    for i in range(240):  # two minutes at 2 Hz
+        theme.render(i * 0.5, {}, params, out)
+        # a sparkle pulls green up toward the warm star colour; the base pink keeps green far below blue
+        counts.append(sum(
+            int(np.count_nonzero((buf[:, 1].astype(int) > 0.6 * buf[:, 2].astype(int)) & (buf[:, 1] > 8)))
+            for buf in out.values()
+        ))
+    assert max(counts) > 0, "no sparkle ever appeared"
+    assert max(counts) < 0.15 * total, "sparkles are not sparing"
+    assert min(counts) < max(counts), "sparkles never fade"
+
+
 def test_audio_pulse_follows_beat(devices):
     quiet = render("audio_pulse", devices, 1.0, {"beat": 0.0, "bass": 0.0})
     loud = render("audio_pulse", devices, 1.0, {"beat": 1.0, "bass": 1.0})

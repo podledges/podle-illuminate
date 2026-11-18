@@ -1,0 +1,13 @@
+# Pink Nebula: the case-side companion to the Home Assistant "Pink Atmosphere" lamp script.
+# Dark saturated pink around hs(330, 95), breathing near the lamps' ~14 s cycle without locking
+# to it, with a slowly evolving nebula field and sparing warm-white sparkles. Never repeats.
+name = "Pink Nebula"
+theme = "pink_nebula"
+signals = ["clock"]
+fps = 30
+
+[params]
+# Atmosphere, not illumination: keep the whole case in the dim range.
+fan_brightness = 0.32
+strimer_brightness = 0.24
+pump_brightness = 0.30
