@@ -423,6 +423,28 @@ test("a tile stops showing an abandoned colour edit once its profile is no longe
     "the abandoned edit is in no file, so the tile must show what is on disk");
 });
 
+test("a tile keeps a just-saved colour when the user switches away before the next poll", async () => {
+  const p = await page();
+  const strip = (slug) => p.tile(slug).querySelector(".band").style.background;
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6", pink: "#FF9ED8" } };
+  await p.poll();
+
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  p.elements.save.click();
+  await p.reply(0, "first");  // the colour edit
+  p.server.state = { ...p.server.state, colors: { white: "#112233", pink: "#FF9ED8" } };
+  await p.reply(1, "first");  // the save: the file now holds #112233
+  assert.equal(p.elements["save-note"].textContent, "Saved.");
+
+  p.tile("second").click();  // before /api/profiles has had a chance to notice the new file
+  await p.reply(2, "second");
+
+  assert.equal(strip("first"), "linear-gradient(110deg, #112233, #FF9ED8)",
+    "the colour is in the file, so the tile must not fall back to the pre-save catalog");
+});
+
 test("an unrelated queued request does not swallow the save's own outcome", async () => {
   const p = await page();
   p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };

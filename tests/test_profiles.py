@@ -311,6 +311,21 @@ def test_hex_to_rgb_takes_only_the_documented_form(value):
         hex_to_rgb(value)
 
 
+def test_save_profile_palette_with_no_colours_does_not_touch_the_file(tmp_path, monkeypatch):
+    """A profile with no [palette] (voice-calm) has nothing to write, so the file is left alone."""
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "voice-calm.toml"
+    path.write_text('name = "x"\ntheme = "voice_calm"\nsignals = ["clock"]\n', encoding="utf-8")
+    before = path.stat()
+
+    save_profile_palette("voice-calm", {})
+
+    after = path.stat()
+    assert after.st_ino == before.st_ino  # os.replace swaps the inode; nothing should have replaced it
+    assert after.st_mtime_ns == before.st_mtime_ns
+    assert list(tmp_path.glob(".*")) == []
+
+
 def test_save_profile_palette_requires_an_existing_file(tmp_path, monkeypatch):
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     with pytest.raises(FileNotFoundError):

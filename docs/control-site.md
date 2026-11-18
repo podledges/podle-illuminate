@@ -19,7 +19,8 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), and p
   No Save as, new-profile creation, snapshots, versioning, or undo; no editing of params, signals,
   fps, or anything beyond palette colours.
   The TOML rewriter only understands a simple `key = "#RRGGBB"` line per colour, where `key` is a
-  TOML bare key (letters, digits, `_`, `-`); a quoted key, or a value in any other form (an array,
+  TOML bare key (letters, digits, `_`, `-`) and the value is quoted with either `"` or `'`, whichever
+  the line already uses; a quoted key, or a value in any other form (an array,
   inline table, dotted key, …), makes Save refuse with a clear error instead of widening what the
   rewriter understands.
   Deliberate consequence: a spelling that TOML resolves to the same string but writes differently -

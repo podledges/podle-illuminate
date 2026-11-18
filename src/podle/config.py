@@ -74,11 +74,11 @@ def update_palette_text(text: str, colors: dict[str, str]) -> str:
     if header is None:
         raise PaletteRewriteError("no [palette] table found; refusing to rewrite")
     end = next((i for i in range(header + 1, len(lines)) if _is_table(lines[i])), len(lines))
-    rows: dict[str, int] = {}
+    rows: dict[str, tuple[int, re.Match]] = {}
     for i in range(header + 1, end):
         m = _COLOR_LINE.match(lines[i].rstrip("\r\n"))
         if m:
-            rows[m.group(2)] = i
+            rows[m.group(2)] = (i, m)
     missing = sorted(key for key in colors if key not in rows)
     if missing:
         raise PaletteRewriteError(
@@ -86,8 +86,7 @@ def update_palette_text(text: str, colors: dict[str, str]) -> str:
             ' - each needs a bare key and a quoted "#RRGGBB" value in the profile file, then save again'
         )
     for key, value in colors.items():
-        i = rows[key]
-        m = _COLOR_LINE.match(lines[i].rstrip("\r\n"))
+        i, m = rows[key]
         hexpart = _HEX.match(value)
         if not hexpart:
             raise PaletteRewriteError(
@@ -105,6 +104,8 @@ def save_profile_palette(slug: str, colors: dict[str, str]) -> None:
     path = profiles_dir() / f"{slug}.toml"
     if not path.is_file():
         raise FileNotFoundError(f"no profile file {slug!r} to save")
+    if not colors:
+        return
     with path.open("r", encoding="utf-8", newline="") as f:  # keep the file's own line endings
         updated = update_palette_text(f.read(), colors)
     tmp = path.with_name(f".{path.name}.tmp")

@@ -168,6 +168,13 @@
       if (active && colors.length) tint(colors);
     }
   }
+  // A save just changed what is on disk, so that tile's own palette is no longer the catalog's.
+  function saved(slug, colors) {
+    for (const tile of document.querySelectorAll(".profile")) {
+      if (tile.dataset.slug !== slug) continue;
+      tile.dataset.colors = JSON.stringify({ ...JSON.parse(tile.dataset.colors), ...colors });
+    }
+  }
   function showActive() {
     for (const tile of document.querySelectorAll(".profile")) {
       const on = tile.dataset.slug === activeProfile;
@@ -316,7 +323,10 @@
       const state = await api(path, body);
       showProfile(state);  // this install is real even if a subsequent selection fails
       const settled = !pending() && !timer;  // a newer change is on its way
-      if (path === "/api/save" && !want.palette) $("save-note").textContent = "Saved.";
+      if (path === "/api/save") {
+        saved(body.slug, state.colors);
+        if (!want.palette) $("save-note").textContent = "Saved.";
+      }
       if (settled) show(state);
     } catch (e) {
       online(false, e.message);
