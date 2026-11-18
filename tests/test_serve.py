@@ -822,7 +822,6 @@ def test_api_lan_bind_trusts_ip_literals_only(lan_site):
 
     for host, origin in [
         (f"192.168.0.9:{port}", None),  # Home Assistant calling by IP
-        (f"[fe80::1]:{port}", None),
         (f"127.0.0.1:{port}", None),
         (f"192.168.0.9:{port}", f"http://192.168.0.9:{port}"),  # the site opened from a phone
     ]:

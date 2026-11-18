@@ -34,8 +34,8 @@ from podle.themes import load_theme
 
 MAX_BODY = 4096
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/site.css": ("site.css", "text/css; charset=utf-8")}
-LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
-WILDCARD = frozenset({"", "0.0.0.0", "::"})
+LOOPBACK = frozenset({"127.0.0.1", "localhost"})
+WILDCARD = frozenset({"", "0.0.0.0"})
 
 
 def profile_summaries(active: str | None) -> list[dict]:
@@ -57,10 +57,7 @@ def profile_summaries(active: str | None) -> list[dict]:
 
 
 def _hostname(value: str) -> tuple[str, str]:
-    """Split a Host header value into (name, port): 'a:1' -> ('a', '1'), '[::1]:1' -> ('::1', '1')."""
-    if value.startswith("["):
-        name, _, rest = value[1:].partition("]")
-        return name, rest.removeprefix(":")
+    """Split a Host header value into (name, port): 'a:1' -> ('a', '1')."""
     name, _, port = value.partition(":")
     return name, port
 
@@ -87,7 +84,7 @@ class SiteServer:
         """A URL that actually connects: a wildcard bind is reachable here as loopback."""
         port = self._server.server_address[1] if self._server else self.port
         host = "127.0.0.1" if self.host in WILDCARD else self.host
-        return f"http://{f'[{host}]' if ':' in host else host}:{port}/"
+        return f"http://{host}:{port}/"
 
     def open(self) -> None:
         self._server = _SiteHTTPServer((self.host, self.port), _SiteHandler)

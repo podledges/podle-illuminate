@@ -70,12 +70,20 @@ def test_pink_nebula_runs_on_clock_alone(devices):
 
 
 def test_pink_nebula_stays_dim_and_pink(devices):
-    # The Pink Atmosphere lamp script tops out at 30% brightness: mood lighting, not task lighting.
-    ceiling = 0.35 * 255
+    by = {d.name: d for d in devices}
+    defaults = load_theme("pink_nebula").DEFAULTS
+    caps = {
+        "fans": defaults["fan_brightness"],
+        "strimer": defaults["strimer_brightness"],
+        "pump": defaults["pump_brightness"],
+    }
+    # The Pink Atmosphere lamp script breathes between 6% and 30%: mood lighting, not task
+    # lighting. The case may sit a sliver above the lamps' ceiling, nowhere near a third brighter.
+    assert all(0.06 <= c <= 0.33 for c in caps.values()), caps
     for t in (0.0, 3.6, 7.2, 11.0, 20.0, 60.0, 333.3):
         out = render("pink_nebula", devices, t, signals={})
         for name, buf in out.items():
-            assert buf.max() <= ceiling, f"{name} too bright at t={t}"
+            assert buf.max() <= caps[by[name].kind] * 255 + 1, f"{name} too bright at t={t}"
             # dark saturated pink around hs(330, 95): red leads, blue follows, green stays low
             tot = buf.astype(int).sum(axis=0)
             assert tot[0] > tot[2] > tot[1], f"{name} off-palette at t={t}: {tot}"

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from podle.config import load_devices
+from podle.config import list_profiles, load_devices
 from podle.loop import LoopBuffer
 from podle.wireless import packets, yuz
 from podle.wireless.transport import DryRunTransport, UsbTransport, check_effect_packet, execute
@@ -63,18 +63,28 @@ def test_usb_transport_write_requires_open():
 
 
 @pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
-def test_loop_buffer_output_fits_device_cap():
+@pytest.mark.parametrize("slug", list_profiles())
+def test_profile_loop_fits_device_cap(slug):
+    """Every checked-in profile's real uploaded loop must fit the devices' 12288-byte cap.
+
+    Geometry is the profile's own [wireless] block, rendered free-running at 0.1 s per frame -
+    what WirelessOutput uploads when no tempo is detected, and the longest span a loop can cover.
+    """
     from podle.config import load_profile
     from podle.loop import fit_to_loop
     from podle.themes import build_params, load_theme
     from podle.wireless.effect import compress_loop
 
     devices = load_devices()
-    prof = load_profile("sakura-frost")
+    prof = load_profile(slug)
     theme = load_theme(prof.theme)
-    buf = LoopBuffer(devices, frames=300, interval=0.054)
+    frames = int(prof.wireless.get("beats", 8)) * int(prof.wireless.get("frames_per_beat", 6))
+    buf = LoopBuffer(devices, frames=frames, interval=0.1)
     params = fit_to_loop(theme, build_params(theme, devices, prof.palette, prof.params), buf.period)
     data = buf.render(theme, params)
     for name, arr in data.items():
         assert (arr & 0b11 == 0).all(), name  # quantised to 6 bits
-        compress_loop(arr)  # raises if over the 12288-byte cap
+        try:
+            compress_loop(arr)
+        except ValueError as e:
+            pytest.fail(f"{slug} on {name} ({frames} frames x {arr.shape[1]} LEDs): {e}")
