@@ -404,6 +404,39 @@ test("the active tile's own band follows a live colour edit, like the sketch", a
   assert.equal(strip("second"), "linear-gradient(110deg, #FFFFFF, #FF00FF)", "other tiles still show their own");
 });
 
+test("a tile stops showing an abandoned colour edit once its profile is no longer active", async () => {
+  const p = await page();
+  const strip = (slug) => p.tile(slug).querySelector(".band").style.background;
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6", pink: "#FF9ED8" } };
+  await p.poll();
+
+  const input = p.elements.palette.children[0].querySelector("input");
+  input.value = "#112233";
+  input.listeners.input();
+  assert.equal(strip("first"), "linear-gradient(110deg, #112233, #FF9ED8)");
+
+  p.tile("second").click();  // the user moves on without ever saving that colour
+  assert.equal(p.posts[0].path, "/api/profile");
+  await p.reply(0, "second");
+
+  assert.equal(strip("first"), "linear-gradient(110deg, #FFFFFF, #FF00FF)",
+    "the abandoned edit is in no file, so the tile must show what is on disk");
+});
+
+test("an unrelated queued request does not swallow the save's own outcome", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };
+  await p.poll();
+  p.elements.save.click();
+  assert.equal(p.posts[0].path, "/api/save");
+
+  p.elements.save.click();  // an impatient second click queues behind the first
+  await p.reply(0, "first");
+
+  assert.equal(p.elements["save-note"].textContent, "Saved.", "the file was written, so say so");
+  assert.equal(p.posts[1].path, "/api/save", "and the queued one still goes out");
+});
+
 test("a Save clicked during a profile switch is dropped, not sent against the profile being left", async () => {
   const p = await page();
   p.server.state = { ...p.server.state, colors: { white: "#FFF1E6" } };

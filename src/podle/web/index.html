@@ -157,14 +157,15 @@
 
   let catalog = null, activeProfile = null, paletteKeys = null, liveColors = {};
 
-  // The sketch and the active tile's own band show the same rendered palette, with live edits over it.
+  // Every tile's band shows that profile's own palette. The active one carries the live edits
+  // on top, and the sketch shows the same thing it does.
   function tintActive() {
     for (const tile of document.querySelectorAll(".profile")) {
-      if (tile.dataset.slug !== activeProfile) continue;
-      const colors = Object.values({ ...JSON.parse(tile.dataset.colors), ...liveColors });
-      if (!colors.length) continue;
-      tint(colors);
+      const own = JSON.parse(tile.dataset.colors);
+      const active = tile.dataset.slug === activeProfile;
+      const colors = Object.values(active ? { ...own, ...liveColors } : own);
       band(tile, colors);
+      if (active && colors.length) tint(colors);
     }
   }
   function showActive() {
@@ -267,7 +268,6 @@
       tile.dataset.colors = JSON.stringify(p.palette);
       const tags = p.error ? ["broken: " + p.error] : [p.theme, ...p.signals.filter((s) => s !== "clock"), ...(p.lcd ? ["pump LCD"] : [])];
       tile.innerHTML = '<span class="band"></span><span class="meta"><b></b><small></small><span class="profile-state text-xs font-mono text-primary empty:hidden"></span></span>';
-      band(tile, Object.values(p.palette));
       tile.querySelector("b").textContent = p.name;
       tile.querySelector("small").textContent = tags.join(" · ");
       tile.disabled = !!p.error;
@@ -316,7 +316,7 @@
       const state = await api(path, body);
       showProfile(state);  // this install is real even if a subsequent selection fails
       const settled = !pending() && !timer;  // a newer change is on its way
-      if (path === "/api/save" && settled) $("save-note").textContent = "Saved.";
+      if (path === "/api/save" && !want.palette) $("save-note").textContent = "Saved.";
       if (settled) show(state);
     } catch (e) {
       online(false, e.message);
