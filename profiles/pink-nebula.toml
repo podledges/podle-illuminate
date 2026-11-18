@@ -1,13 +1,16 @@
 # Pink Nebula: the case-side companion to the Home Assistant "Pink Atmosphere" lamp script.
-# Dark saturated pink around hs(330, 95), breathing near the lamps' ~14 s cycle without locking
-# to it, with a slowly evolving nebula field and sparing warm-white sparkles. Never repeats.
+# Dark saturated pink around hs(330, 95), breathing on the lamps' ~14 s cycle, with a slowly
+# evolving nebula field and sparing warm-white sparkles.
+# Brightness and speeds have one owner: DEFAULTS in src/podle/themes/pink_nebula.py.
 name = "Pink Nebula"
 theme = "pink_nebula"
 signals = ["clock"]
 fps = 30
 
-[params]
-# Atmosphere, not illumination: keep the whole case in the dim range.
-fan_brightness = 0.32
-strimer_brightness = 0.24
-pump_brightness = 0.30
+# Live outputs never repeat, but the wireless devices can only play an uploaded loop, so ask for a
+# long one: beats x frames_per_beat = 280 frames at 0.1 s, a seamless 28 s loop. That is the real
+# repeat length on the hardware, it stays under the 300-frame size the devices' 12 KB compressed
+# cap is known to take, and at 28 s the breath lands on exactly the lamps' 14 s.
+[wireless]
+beats = 40
+frames_per_beat = 7

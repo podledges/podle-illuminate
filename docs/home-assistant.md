@@ -14,7 +14,7 @@ illuminate serve pink-nebula --host 0.0.0.0
 
 Add `--wireless --send` to drive the real lights, as in `docs/setup.md`.
 `--host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses.
-If Home Assistant will call the PC by a DNS name instead of an IP, also pass `--allow-host <that-name>`.
+Home Assistant must call the PC by IP address, not by DNS name: only IP literals are trusted on a LAN bind.
 Windows Firewall will ask once to allow Python on private networks; allow it for private networks only.
 
 ## In Home Assistant
@@ -33,6 +33,7 @@ Windows Firewall will ask once to allow Python on private networks; allow it for
 This creates `light.podleilluminate`, `select.podleilluminate_profile`, and `sensor.podleilluminate_state`.
 The select lists profile slugs (`pink-nebula`, `sakura-frost`, ...) and follows new `profiles/*.toml` files automatically.
 Turning the light off blacks out the case but keeps the engine, profile, and brightness as they were; turning it on restores them.
+The control site shows the same power state and can toggle it back on, so a Home Assistant off is never a dead end.
 The entities become unavailable when `illuminate serve` is not running, and recover on their own.
 
 ## API contract the package relies on
@@ -53,4 +54,4 @@ Every POST answers with the resulting controller state, or `{"error": ...}` with
 The API has no authentication; the PIN is planned separately (control-site issue #10).
 `--host 0.0.0.0` therefore means anyone on the home LAN can switch the PC's lighting.
 That is the intended scope: keep the port LAN-only, and never port-forward or tunnel it to the internet.
-Requests are only trusted when their `Host` (and `Origin`, if present) is loopback, an IP literal, or a name passed with `--allow-host`; this blocks DNS-rebinding and cross-site requests even on the LAN.
+Requests are only trusted when their `Host` (and `Origin`, if present) is loopback or an IP literal; this blocks DNS-rebinding and cross-site requests even on the LAN.

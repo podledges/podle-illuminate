@@ -16,8 +16,8 @@ the static site from `podle.web` and a small API.
 
 Local-only by default. `illuminate serve --host 0.0.0.0` exposes the site and API to the LAN
 (for Home Assistant, see docs/home-assistant.md) with no authentication; the PIN is still #10.
-Requests are trusted only when their Host (and Origin, if any) is loopback, an explicitly allowed
-name (`--allow-host`), or - on a LAN bind - an IP literal, which cannot be DNS-rebound.
+Requests are trusted only when their Host (and Origin, if any) is a loopback name or - on a LAN
+bind - an IP literal, which cannot be DNS-rebound.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ from podle.themes import load_theme
 
 MAX_BODY = 4096
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/site.css": ("site.css", "text/css; charset=utf-8")}
+LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+WILDCARD = frozenset({"", "0.0.0.0", "::"})
 
 
 def profile_summaries(active: str | None) -> list[dict]:
@@ -64,7 +66,7 @@ def _hostname(value: str) -> tuple[str, str]:
 
 
 def _lan_bind(host: str) -> bool:
-    return host not in ("127.0.0.1", "localhost", "::1")
+    return host not in LOOPBACK
 
 
 class SiteServer:
@@ -74,25 +76,24 @@ class SiteServer:
         preview: PreviewOutput,
         host: str = "127.0.0.1",
         port: int = 8765,
-        allow_hosts: tuple[str, ...] = (),
     ):
         self.controller, self.preview = controller, preview
         self.host, self.port = host, port
-        self.allow_hosts = tuple(allow_hosts)
         self._server: _SiteHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
     @property
     def url(self) -> str:
+        """A URL that actually connects: a wildcard bind is reachable here as loopback."""
         port = self._server.server_address[1] if self._server else self.port
-        return f"http://{self.host}:{port}/"
+        host = "127.0.0.1" if self.host in WILDCARD else self.host
+        return f"http://{f'[{host}]' if ':' in host else host}:{port}/"
 
     def open(self) -> None:
         self._server = _SiteHTTPServer((self.host, self.port), _SiteHandler)
         self._server.preview = self.preview
         self._server.controller = self.controller
         self._server.lan = _lan_bind(self.host)
-        self._server.trusted_names = {"127.0.0.1", "localhost", *(h.lower() for h in self.allow_hosts)}
         self._thread = threading.Thread(target=self._server.serve_forever, name="podle-site", daemon=True)
         self._thread.start()
 
@@ -109,14 +110,13 @@ class SiteServer:
 class _SiteHTTPServer(_Server):
     controller: Controller
     lan: bool
-    trusted_names: set[str]
 
     def allows(self, hostport: str) -> bool:
         """A Host/Origin value we serve: our port, and a name that can't be DNS-rebound."""
         name, port = _hostname(hostport)
         if port != str(self.server_address[1]):
             return False
-        if name.lower() in self.trusted_names:
+        if name.lower() in LOOPBACK:
             return True
         if not self.lan:
             return False

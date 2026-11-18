@@ -79,6 +79,10 @@ template:
             target:
               entity_id: sensor.podleilluminate_state
         set_level:
+          # Home Assistant routes turn_on-with-brightness here instead of turn_on, so power first.
+          - action: rest_command.podle_illuminate_power
+            data:
+              power: true
           - action: rest_command.podle_illuminate_brightness
             data:
               brightness: "{{ (brightness / 255) | round(3) }}"

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from podle.config import load_devices, load_profile
+from podle.loop import fit_to_loop
 from podle.outputs.wireless import WirelessOutput, WirelessPartialUploadError, WirelessUploadError
 from podle.reactions import compose, make_reaction
 from podle.themes import build_params, load_theme
@@ -43,6 +44,8 @@ def make_output(profile="sakura-hydroshift", **kw):
     render = compose(theme.render, [make_reaction(r, devices) for r in prof.reactions])
     t = kw.pop("transport", DryRunTransport())
     clock = Clock()
+    kw.setdefault("beats", int(prof.wireless.get("beats", 8)))  # as `illuminate run/serve` does
+    kw.setdefault("frames_per_beat", int(prof.wireless.get("frames_per_beat", 6)))
     out = WirelessOutput(
         devices, theme, render, params,
         targets=prof.wireless.get("targets"), lcd=prof.lcd or None,
@@ -301,6 +304,25 @@ def test_silence_uploads_a_free_running_loop():
     finally:
         out.close()
     assert out.stats.uploads == 1 and out.stats.last_bpm == 0.0
+
+
+def test_pink_nebula_free_loop_keeps_the_lamp_breath_and_separate_rates():
+    """What the case really plays: the uploaded loop, with every speed rounded to whole cycles.
+
+    Oracle: the Home Assistant "Pink Atmosphere" lamps breathe on a ~14 s cycle, and the theme
+    layers (drift, breath, second breath, glints) are meant to run at rates of their own.
+    """
+    out, _, _ = make_output("pink-nebula")
+    fitted = fit_to_loop(out.theme, out.params, out.buf.period)
+
+    assert 13.0 <= 1.0 / fitted["breath"] <= 15.0, f"breath is {1 / fitted['breath']:.2f} s"
+    rates = {round(fitted[k], 9) for k in out.theme.LOOP_SPEEDS}
+    assert len(rates) >= 4, f"layers collapsed onto {len(rates)} rate(s) in a {out.buf.period:g} s loop"
+
+    loop = out.buf.render(out.theme, fitted, signals={})
+    for name, arr in loop.items():
+        brightness = arr.reshape(out.buf.frames, -1).mean(axis=1)
+        assert np.ptp(brightness) > 2.0, f"{name}: the uploaded loop barely breathes"
 
 
 def test_retarget_waits_to_settle_before_uploading():

@@ -109,7 +109,7 @@ def cmd_serve(args) -> int:
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     preview = PreviewOutput(devices, serve=False)
     ctl.engine.outputs.append(preview)
-    site = SiteServer(ctl, preview, host=args.host, port=args.port, allow_hosts=tuple(args.allow_host))
+    site = SiteServer(ctl, preview, host=args.host, port=args.port)
     target_override = args.targets.split(",") if args.targets else None
 
     try:
@@ -224,9 +224,6 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "
                         "authentication (default 127.0.0.1, this PC only)")
-    v.add_argument("--allow-host", action="append", default=[], metavar="NAME",
-                   help="with a LAN bind, also trust requests addressed to this host name "
-                        "(IP literals are always trusted on the LAN); repeatable")
     v.add_argument("--port", type=int, default=8765, help="site port (default 8765)")
     v.add_argument("--duration", type=float, help="stop after this many seconds")
     v.add_argument("--open", action="store_true", help="open the site in the default browser")

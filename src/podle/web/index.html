@@ -80,6 +80,10 @@
       </div>
 
       <div class="grid gap-5">
+        <!-- Power mirrors POST /api/power, so a Home Assistant black-out shows here and can be undone. -->
+        <label class="flex items-center justify-between gap-3">
+          <span>Power</span><input type="checkbox" class="toggle toggle-secondary" id="power" checked>
+        </label>
         <label class="ctl">
           <span>Brightness <output></output></span>
           <input type="range" class="range range-primary range-sm" min="0" max="100" value="100" data-unit="%" data-master="brightness">
@@ -133,8 +137,8 @@
     return data;
   }
 
-  function online(ok, text) {
-    $("dot").className = "status " + (ok ? "status-success" : "status-error");
+  function online(ok, text, level) {
+    $("dot").className = "status " + (level || (ok ? "status-success" : "status-error"));
     $("conn").textContent = text;
   }
 
@@ -246,6 +250,7 @@
   function show(state) {
     showProfile(state);
     showPalette(state.colors);
+    if (want.power === null) $("power").checked = state.on;
     const m = state.masters;
     for (const input of document.querySelectorAll(".ctl input[data-master], .ctl input[data-group]")) {
       if (input === document.activeElement) continue;  // don't fight the slider being dragged
@@ -257,7 +262,8 @@
     $("hw").textContent = !w ? "hardware off" : w.sending ? `hardware · ${w.uploads} uploads` : "hardware dry run";
     $("hw").className = "join-item btn btn-xs pointer-events-none " + (w && w.sending ? "btn-primary" : "btn-outline");
     $("note").textContent = w && w.sending ? "On the PC, changes show after the next loop upload." : "";
-    online(true, `live · ${state.fps} fps`);
+    online(true, state.on ? `live · ${state.fps} fps` : `blacked out · ${state.fps} fps`,
+           state.on ? null : "status-warning");
   }
 
   async function loadProfiles() {
@@ -292,10 +298,10 @@
   }
 
   // Changes go out one request at a time, newest wins, so quick clicks and drags can't land out of order.
-  // Profile clicks and Save send immediately; sliders and swatches send at most every 80 ms while dragging.
+  // Profile clicks, the power switch and Save send immediately; sliders and swatches send at most every 80 ms while dragging.
   // Save is queued last, so a colour still waiting here is on the server before the file is written.
-  const want = { profile: null, masters: null, palette: null, save: null };
-  const pending = () => want.profile || want.masters || want.palette || want.save;
+  const want = { profile: null, power: null, masters: null, palette: null, save: null };
+  const pending = () => want.profile || want.power !== null || want.masters || want.palette || want.save;
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
@@ -306,16 +312,13 @@
   async function flush() {
     timer = null;
     if (inflight) return;  // the request in flight calls flush again when it's done
-    const [path, body] = want.profile ? ["/api/profile", { slug: want.profile }]
-      : want.masters ? ["/api/masters", want.masters]
-      : want.palette ? ["/api/palette", want.palette]
-      : want.save ? ["/api/save", { slug: want.save }]
-      : [];
+    let path = null, body = null;
+    if (want.profile) { [path, body] = ["/api/profile", { slug: want.profile }]; want.profile = null; }
+    else if (want.power !== null) { [path, body] = ["/api/power", { on: want.power }]; want.power = null; }
+    else if (want.masters) { [path, body] = ["/api/masters", want.masters]; want.masters = null; }
+    else if (want.palette) { [path, body] = ["/api/palette", want.palette]; want.palette = null; }
+    else if (want.save) { [path, body] = ["/api/save", { slug: want.save }]; want.save = null; }
     if (!path) return;
-    if (want.profile) want.profile = null;
-    else if (want.masters) want.masters = null;
-    else if (want.palette) want.palette = null;
-    else want.save = null;
     inflight = true;
     if (path === "/api/profile") $("profile-error").textContent = "";
     if (path === "/api/palette" || path === "/api/save") $("palette-error").textContent = "";
@@ -376,6 +379,11 @@
     $("save-note").textContent = "Saving…";
     want.save = activeProfile;
     changed(0, true);  // flushes any still-debounced colour first, then saves
+  });
+
+  $("power").addEventListener("change", () => {
+    want.power = $("power").checked;
+    changed(0, true);
   });
 
   poll();

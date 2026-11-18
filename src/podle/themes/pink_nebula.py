@@ -10,7 +10,14 @@ Three layers compose the look:
   condensing out of the cloud. Derived from `t`, so still deterministic and stateless.
 
 Strimers drift against each other (the ATX side runs backwards). Everything is dim by design:
-atmosphere, not illumination. Every speed sits in LOOP_SPEEDS, so wireless loops close seamlessly.
+atmosphere, not illumination.
+
+Live outputs render this straight off the clock and never repeat. The wireless devices can only
+play an uploaded loop, so `profiles/pink-nebula.toml` asks for a long one: 280 frames x 0.1 s, a
+seamless 28 s loop. `podle.loop.fit_to_loop` rounds every LOOP_SPEEDS param to whole cycles in it,
+and 28 s is the length that spreads these speeds over four rates - 1 cycle for all three drift
+waves, 2 for the breath (exactly the lamps' 14 s), 3 for the second breath and the first glint
+wave, 5 for the second - instead of flattening them onto one.
 """
 
 from __future__ import annotations
@@ -35,7 +42,7 @@ DEFAULTS = {
     "fan_brightness": 0.32,
     "strimer_brightness": 0.24,
     "pump_brightness": 0.30,
-    "breath": 0.07,  # main breath, cycles/s: ~14.3 s, echoing the lamp cycle
+    "breath": 0.07,  # main breath, cycles/s: ~14.3 s live, exactly 14 s in the 28 s wireless loop
     "breath_b": 0.07 * _SQRT2,  # second breath; irrational ratio, never aligns with the first
     "breath_floor": 0.35,  # how dark the dimmest point of a breath gets
     "drift_a": 0.023,  # nebula drift turns/s; the three are mutually irrational
@@ -48,7 +55,8 @@ DEFAULTS = {
     "spark_amount": 0.8,  # how far a glint pulls toward the star colour
 }
 
-# Params in cycles per second; rounded to whole cycles per loop when rendering uploadable loops.
+# Params in cycles per second; rounded to whole cycles per loop when rendering uploadable loops,
+# so a profile's [wireless] loop length decides what the hardware really plays.
 LOOP_SPEEDS = ("breath", "breath_b", "drift_a", "drift_b", "drift_c", "spark_a", "spark_b")
 
 _BRIGHTNESS = {"fans": "fan_brightness", "strimer": "strimer_brightness", "pump": "pump_brightness"}

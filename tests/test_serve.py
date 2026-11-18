@@ -7,6 +7,7 @@ import threading
 import time
 import tomllib
 import tracemalloc
+import urllib.request
 
 import numpy as np
 import pytest
@@ -778,7 +779,9 @@ def test_api_state_reports_power_and_profile_slugs(site):
     state = json.loads(body)
     assert status == 200
     assert state["on"] is True
-    assert state["profiles"] == list_profiles()
+    # The Home Assistant select binds its options here, so these must be profiles/*.toml slugs.
+    assert {"pink-nebula", "sakura-frost", "glacier-aurora"} <= set(state["profiles"])
+    assert state["profile"] in state["profiles"]
 
 
 @pytest.mark.parametrize("headers", [
@@ -798,48 +801,52 @@ def test_api_loopback_bind_rejects_lan_hosts(site):
     assert site.controller.masters.brightness == 1.0
 
 
-def test_api_lan_bind_trusts_ip_literals_and_allowed_names_only(site):
-    site._server.lan = True  # as `illuminate serve --host 0.0.0.0 --allow-host my-pc` would set up
-    site._server.trusted_names |= {"my-pc"}
-    port = site._server.server_address[1]
+@pytest.fixture
+def lan_site(devices):
+    """`illuminate serve --host 0.0.0.0` as the docs tell Home Assistant users to run it."""
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    preview.open()
+    srv = SiteServer(ctl, preview, host="0.0.0.0", port=0)
+    srv.open()
+    try:
+        yield srv
+    finally:
+        srv.close()
+        preview.close()
+        ctl.close()
+
+
+def test_api_lan_bind_trusts_ip_literals_only(lan_site):
+    port = lan_site._server.server_address[1]
 
     for host, origin in [
         (f"192.168.0.9:{port}", None),  # Home Assistant calling by IP
         (f"[fe80::1]:{port}", None),
-        (f"my-pc:{port}", None),  # an explicitly allowed name
+        (f"127.0.0.1:{port}", None),
         (f"192.168.0.9:{port}", f"http://192.168.0.9:{port}"),  # the site opened from a phone
     ]:
         headers = {"Host": host, **({"Origin": origin} if origin else {})}
-        status, _ = request(site, "GET", "/api/state", headers=headers)
+        status, _ = request(lan_site, "GET", "/api/state", headers=headers)
         assert status == 200, host
 
-    for host in [f"evil.example:{port}", "192.168.0.9:1", "192.168.0.9"]:
-        status, _ = request(site, "POST", "/api/masters", {"brightness": 0}, {"Host": host})
+    for host in [f"my-pc:{port}", f"evil.example:{port}", "192.168.0.9:1", "192.168.0.9"]:
+        status, _ = request(lan_site, "POST", "/api/masters", {"brightness": 0}, {"Host": host})
         assert status == 403, host
     status, _ = request(
-        site, "POST", "/api/masters", {"brightness": 0},
+        lan_site, "POST", "/api/masters", {"brightness": 0},
         {"Host": f"192.168.0.9:{port}", "Origin": "http://evil.example"},
     )
     assert status == 403
-    assert site.controller.masters.brightness == 1.0
+    assert lan_site.controller.masters.brightness == 1.0
 
 
-def test_serve_wires_lan_mode_and_allowed_names(devices):
-    from podle.serve import _lan_bind
-
-    assert not _lan_bind("127.0.0.1") and not _lan_bind("localhost")
-    assert _lan_bind("0.0.0.0") and _lan_bind("192.168.0.9")
-
-    ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
-    srv = SiteServer(ctl, preview, port=0, allow_hosts=("My-PC",))
-    srv.open()
-    try:
-        assert srv._server.lan is False
-        assert "my-pc" in srv._server.trusted_names  # names are matched case-insensitively
-    finally:
-        srv.close()
-        ctl.close()
+def test_printed_url_connects_for_both_binds(site, lan_site):
+    """The URL `illuminate serve` prints and opens has to be routable, so never the wildcard."""
+    assert site.url == f"http://127.0.0.1:{site._server.server_address[1]}/"
+    assert lan_site.url == f"http://127.0.0.1:{lan_site._server.server_address[1]}/"
+    with urllib.request.urlopen(lan_site.url, timeout=5) as r:
+        assert r.status == 200 and b"PodleIlluminate" in r.read()
 
 
 @pytest.fixture
