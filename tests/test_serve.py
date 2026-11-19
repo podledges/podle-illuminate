@@ -3,6 +3,9 @@
 import gc
 import http.client
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -1008,7 +1011,7 @@ def test_serve_refuses_both_mode_flags_at_once():
 
 
 @pytest.mark.parametrize("extra", [[], ["--preview-only"], ["--dry-run"]])
-def test_serve_never_elevates_the_control_api(extra, monkeypatch, elevated_scripts):
+def test_serve_never_elevates_the_control_api(extra, monkeypatch, elevated_handoffs):
     """The Home Assistant command of docs/home-assistant.md: only the handoff may be privileged.
 
     The API answers from this very process, so nothing re-launched the site behind a UAC prompt,
@@ -1041,10 +1044,20 @@ def test_serve_never_elevates_the_control_api(extra, monkeypatch, elevated_scrip
     assert main(argv) == 0
     [(status, body)] = answered
     assert status == 200 and json.loads(body)["profile"] == "pink-nebula"
-    assert elevated_scripts == ([] if extra else ["stop L-Connect", "restore L-Connect"])
+    assert elevated_handoffs == ([] if extra else [os.getpid()])
 
 
-def test_real_serve_restores_lconnect_after_run_failure(monkeypatch, capsys, elevated_scripts):
+def test_real_serve_asks_for_one_handoff_that_outlives_this_process(monkeypatch, elevated_handoffs):
+    """One consent, and the helper is told to watch this process, so the restore needs no second."""
+    from podle.cli import main
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 0
+    assert elevated_handoffs == [os.getpid()]
+
+
+def test_a_failed_run_still_asks_for_only_the_one_handoff(monkeypatch, capsys, elevated_handoffs):
     from podle.cli import main
 
     monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
@@ -1055,50 +1068,76 @@ def test_real_serve_restores_lconnect_after_run_failure(monkeypatch, capsys, ele
 
     monkeypatch.setattr("podle.control.Controller.run", fail)
     assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
-    assert elevated_scripts == ["stop L-Connect", "restore L-Connect"]
+    assert elevated_handoffs == [os.getpid()]
     assert "upload failed" in capsys.readouterr().err
 
 
-def test_failed_stop_neither_starts_lconnect_nor_runs_the_engine(monkeypatch, capsys):
-    """L-Connect was never stopped, so restoring it would launch a second copy over a live one."""
+def test_failed_stop_never_runs_the_engine(monkeypatch, capsys):
+    """L-Connect still holds the dongle, so the engine must not open it; the reason is reported."""
     from podle.cli import main
 
-    asked = []
-
-    def stop_fails(script, action):
-        asked.append(action)
-        if action == "stop L-Connect":
-            raise RuntimeError("couldn't stop L-Connect: service not found")
+    def stop_fails(ready, failure, pid):
+        failure.write_text("Cannot find any service with service name 'LConnectService'.")
 
     monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
     monkeypatch.setattr("podle.cli._on_windows", lambda: True)
-    monkeypatch.setattr("podle.cli._run_elevated_powershell", stop_fails)
+    monkeypatch.setattr("podle.cli._start_elevated_handoff", stop_fails)
     monkeypatch.setattr(
         "podle.control.Controller.run",
         lambda *a, **k: pytest.fail("the engine must not touch the dongle L-Connect still holds"),
     )
     assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
-    assert asked == ["stop L-Connect"]
-    assert "service not found" in capsys.readouterr().err
+    assert "LConnectService" in capsys.readouterr().err
 
 
-def test_failed_restore_still_reports_the_error_that_ended_the_run(monkeypatch, capsys):
-    from podle.cli import main
+def test_handoff_waits_for_the_helper_to_take_ownership(tmp_path):
+    """The handshake: ready means the helper owns L-Connect, error.txt means it never did."""
+    from podle.cli import _await_handoff
 
-    def restore_fails(script, action):
-        if action == "restore L-Connect":
-            raise RuntimeError("couldn't restore L-Connect: access denied")
+    ready, failure = tmp_path / "ready", tmp_path / "error.txt"
+    with pytest.raises(RuntimeError) as waited:
+        _await_handoff(ready, failure, timeout=0.2)
+    assert "no answer" in str(waited.value)
 
-    def fail(*args, **kwargs):
-        raise RuntimeError("dongle not found")
+    failure.write_text("  Access is denied.  ")
+    with pytest.raises(RuntimeError) as refused:
+        _await_handoff(ready, failure, timeout=0.2)
+    assert "Access is denied." in str(refused.value)
 
-    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
-    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
-    monkeypatch.setattr("podle.cli._run_elevated_powershell", restore_fails)
-    monkeypatch.setattr("podle.control.Controller.run", fail)
-    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
-    err = capsys.readouterr().err
-    assert "dongle not found" in err and "access denied" in err
+    ready.touch()  # ready wins: the stop succeeded, whatever an earlier attempt left behind
+    _await_handoff(ready, failure, timeout=0.2)
+
+
+def test_handoff_launch_failure_names_a_reason_not_the_command(
+    tmp_path, monkeypatch, real_elevated_handoff
+):
+    """docs/setup.md promises a printed reason; a CalledProcessError's str() is the whole argv."""
+    monkeypatch.setattr("podle.cli._POWERSHELL", (sys.executable, "-c", "import sys; sys.exit(3)"))
+    with pytest.raises(RuntimeError) as failed:
+        real_elevated_handoff(tmp_path / "ready", tmp_path / "error.txt", os.getpid())
+    message = str(failed.value)
+    assert message == "couldn't stop L-Connect: powershell exited 3"
+    assert "EncodedCommand" not in message
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has the PowerShell parser")
+def test_handoff_script_is_valid_powershell(tmp_path):
+    """The generated script is a PowerShell contract; PowerShell's own parser is the oracle."""
+    from podle.cli import _handoff_script
+
+    script = tmp_path / "handoff.ps1"
+    script.write_text(_handoff_script(tmp_path / "ready", tmp_path / "error.txt", os.getpid()))
+    check = (
+        "$errors = $null\n"
+        f"[System.Management.Automation.Language.Parser]::ParseFile('{script}', [ref]$null,"
+        " [ref]$errors) | Out-Null\n"
+        "if ($errors.Count) { $errors | Out-String; exit 1 }\n"
+    )
+    done = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", check],
+        capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_serve_drives_the_home_pointed_at_by_podle_home(tmp_path, monkeypatch, capsys):

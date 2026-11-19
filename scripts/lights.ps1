@@ -1,6 +1,7 @@
 # Open the control site with Cyberpunk or another named profile.
 # `illuminate serve` drives the real lights and does the L-Connect handoff; it elevates only the
-# two short handoff scripts, so this window stays unelevated and keeps every message it prints.
+# handoff helper, so this window stays unelevated and keeps every message it prints.
+# L-Connect comes back on its own when this window closes, with no second prompt.
 #
 #   .\scripts\lights.ps1                 # Cyberpunk on the real PC
 #   .\scripts\lights.ps1 sakura-music    # any profile

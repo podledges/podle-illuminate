@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import contextmanager
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -21,71 +21,81 @@ from podle.themes import build_params, list_themes, load_theme
 
 
 _LCONNECT_STOP = r"""
-$ErrorActionPreference = "Stop"
 Stop-Service LConnectServiceWatcher
 Stop-Service LConnectService
 Get-Process "L-Connect*" -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 1
 """
 _LCONNECT_RESTORE = r"""
-$ErrorActionPreference = "Stop"
 Start-Service LConnectService
 Start-Service LConnectServiceWatcher
 Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe"
 """
 _POWERSHELL = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
+_HANDOFF_TIMEOUT_S = 180.0
 
 
 def _on_windows() -> bool:
     return sys.platform == "win32"
 
 
-def _run_elevated_powershell(script: str, action: str) -> None:
-    """Run one short privileged script in its own elevated process; this one stays unelevated.
+def _handoff_script(ready: Path, failure: Path, pid: int) -> str:
+    """The whole privileged side of a run: stop L-Connect, report, then start it again at the end.
 
-    The elevated console dies with the script, so the script writes its failure to a file we read
-    back into this terminal, and its exit code decides whether the caller may carry on.
+    `Wait-Process` is what makes one consent enough. The helper outlives us, so whichever way this
+    process ends - Ctrl+C, a closed console, a kill - L-Connect and its curves come back.
     """
-    with tempfile.TemporaryDirectory() as tmp:
-        log = Path(tmp) / "handoff.txt"
-        inner = f"try {{{script}}} catch {{ $_ | Out-String | Set-Content -LiteralPath '{log}'; exit 1 }}"
-        encoded = base64.b64encode(inner.encode("utf-16-le")).decode("ascii")
-        outer = (
-            '$ErrorActionPreference = "Stop"\n'
-            "$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList "
-            f"'-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'\n"
-            "exit $p.ExitCode\n"
-        )
-        try:
-            subprocess.run([*_POWERSHELL, outer], check=True)
-        except (OSError, subprocess.CalledProcessError) as e:
-            detail = log.read_text(encoding="utf-8", errors="replace").strip() if log.exists() else ""
-            raise RuntimeError(f"couldn't {action}: {detail or e}") from e
+    return (
+        '$ErrorActionPreference = "Stop"\n'
+        f"try {{{_LCONNECT_STOP}}}"
+        f" catch {{ $_ | Out-String | Set-Content -LiteralPath '{failure}'; exit 1 }}\n"
+        f"New-Item -ItemType File -Path '{ready}' | Out-Null\n"
+        f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n"
+        f"{_LCONNECT_RESTORE}"
+    )
 
 
-@contextmanager
-def _lconnect_handoff(enabled: bool):
-    """Borrow the dongle for the run. Only this stop/restore pair is elevated, never the site."""
+def _start_elevated_handoff(ready: Path, failure: Path, pid: int) -> None:
+    """Ask for administrator access once and leave the helper running; we stay unelevated."""
+    script = _handoff_script(ready, failure, pid)
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    outer = (
+        '$ErrorActionPreference = "Stop"\n'
+        "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList "
+        f"'-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'\n"
+    )
+    try:
+        subprocess.run([*_POWERSHELL, outer], check=True)
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(f"couldn't stop L-Connect: powershell exited {e.returncode}") from e
+    except OSError as e:
+        raise RuntimeError(f"couldn't stop L-Connect: {e}") from e
+
+
+def _await_handoff(ready: Path, failure: Path, timeout: float = _HANDOFF_TIMEOUT_S) -> None:
+    """Block until the helper owns L-Connect, so nothing opens the dongle while it is still held."""
+    deadline = time.perf_counter() + timeout
+    while True:
+        if ready.exists():
+            return
+        if failure.exists():
+            reason = failure.read_text(encoding="utf-8", errors="replace").strip()
+            raise RuntimeError(f"couldn't stop L-Connect: {reason or 'the elevated script failed'}")
+        if time.perf_counter() >= deadline:
+            raise RuntimeError(f"couldn't stop L-Connect: no answer within {timeout:g} s")
+        time.sleep(0.1)
+
+
+def _lconnect_handoff(enabled: bool) -> None:
+    """Hand the dongle over for the life of this process, at the cost of one consent prompt."""
     if not enabled or not _on_windows():
-        yield
         return
     print("Closing L-Connect...")
-    _run_elevated_powershell(_LCONNECT_STOP, "stop L-Connect")
-    failed = None
-    try:
-        yield
-    except BaseException as e:
-        failed = e
-        raise
-    finally:
-        print("Restoring L-Connect...")
-        try:
-            _run_elevated_powershell(_LCONNECT_RESTORE, "restore L-Connect")
-        except RuntimeError as e:
-            if failed is None:
-                raise
-            raise RuntimeError(f"{failed}; also: {e}") from failed
-        print("L-Connect is back in charge.")
+    with tempfile.TemporaryDirectory() as tmp:
+        ready, failure = Path(tmp) / "ready", Path(tmp) / "error.txt"
+        _start_elevated_handoff(ready, failure, os.getpid())
+        _await_handoff(ready, failure)
+    print("L-Connect is paused; it comes back on its own when this process ends.")
 
 
 def cmd_list(args) -> int:
@@ -208,8 +218,8 @@ def cmd_serve(args) -> int:
             if args.open:
                 webbrowser.open(site.url)
 
-        with _lconnect_handoff(send):
-            ctl.run(duration=args.duration, on_ready=ready)
+        _lconnect_handoff(send)
+        ctl.run(duration=args.duration, on_ready=ready)
     except OSError as e:
         print(f"couldn't start: {e}", file=sys.stderr)
         return 1
@@ -312,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--duration", type=float, help="stop after this many seconds")
     m.add_argument("--once", action="store_true", help="print one snapshot and exit")
     m.set_defaults(fn=cmd_monitor)
-    args = p.parse_args(sys.argv[1:] if argv is None else argv)
+    args = p.parse_args(argv)
     try:
         return args.fn(args)
     except (FileNotFoundError, ValueError) as e:

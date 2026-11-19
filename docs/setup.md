@@ -63,8 +63,9 @@ The active profile's `[palette]` colours show as swatches; picking one applies i
 A profile with no `[palette]` of its own lights up from its theme's colours, so it has no swatches and Save is disabled.
 A palette line Save can't rewrite - anything that isn't a plain quoted `name = "#RRGGBB"` line - is refused with the colour named, and nothing is written; the limits are in `docs/control-site.md`.
 By default, `illuminate serve` validates the wireless profile, borrows the dongle from L-Connect, drives the real lights, and gives L-Connect back when you stop it.
-Only that handoff is privileged: stopping and restoring L-Connect each run as a short elevated PowerShell script, so Windows asks for consent twice, while the site, its API and the engine stay unelevated in the terminal you started them from.
-If either script fails, the reason is printed in that same terminal and `illuminate serve` exits non-zero.
+Only that handoff is privileged: one elevated helper stops L-Connect, waits for `illuminate serve` to end, and starts it again, so Windows asks for consent once at startup and never again, while the site, its API and the engine stay unelevated in the terminal you started them from.
+Because the helper waits on this process rather than on a keypress, L-Connect and its fan/pump curves come back unattended however the run ends - Ctrl+C, a closed console, or a kill.
+If the handoff can't stop L-Connect, the reason is printed in that same terminal, the lights are never driven, and `illuminate serve` exits non-zero.
 Use `--preview-only` for the site without wireless validation or output; it needs no administrator access at all.
 Use `--dry-run` to validate every wireless packet without sending anything or stopping L-Connect.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
