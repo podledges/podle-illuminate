@@ -2,7 +2,7 @@
 
 A local website for switching and tweaking lighting profiles across every L-Connect device in the case.
 Decided in a grilling session on 2026-10-29.
-Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), and palette editing (#6) are built; later issues remain planned.
+Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palette editing (#6), and the LAN bind with its `Origin`/`Host` checks (part of #10, see `docs/home-assistant.md`) are built; the PIN half of #10 and later issues remain planned.
 
 ## Goal
 - One place to switch profiles, adjust their colours, and see the case light up.

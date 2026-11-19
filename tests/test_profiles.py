@@ -200,8 +200,8 @@ def test_save_profile_palette_round_trips_through_the_file(tmp_path, monkeypatch
     assert list(tmp_path.glob(".*")) == []  # the atomic-write temp file is cleaned up
 
 
-def test_save_profile_palette_keeps_a_windows_files_crlf_line_endings(tmp_path, monkeypatch):
-    """Save rewrites only the [palette] colour values, so a CRLF-authored profile stays CRLF."""
+def test_save_profile_palette_writes_lf_even_when_the_file_was_crlf(tmp_path, monkeypatch):
+    """Committed profiles are LF. A Windows save must not leave CRLF and rewrite every line."""
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     path = tmp_path / "windows.toml"
     path.write_bytes(SAMPLE.replace("\n", "\r\n").encode("utf-8"))
@@ -209,8 +209,8 @@ def test_save_profile_palette_keeps_a_windows_files_crlf_line_endings(tmp_path, 
     save_profile_palette("windows", {"cyan": "#112233"})
 
     raw = path.read_bytes()
-    assert raw.count(b"\r\n") == SAMPLE.count("\n")
-    assert b"\n" not in raw.replace(b"\r\n", b"")  # no line was silently converted to bare LF
+    assert b"\r" not in raw
+    assert raw.count(b"\n") == SAMPLE.count("\n")
     assert tomllib.loads(raw.decode("utf-8"))["palette"]["cyan"] == "#112233"
 
 

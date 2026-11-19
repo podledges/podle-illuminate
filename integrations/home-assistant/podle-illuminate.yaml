@@ -1,0 +1,91 @@
+# PodleIlluminate as a Home Assistant package.
+# Install guide and the API contract this file relies on: docs/home-assistant.md in the repo.
+#
+# Before use: replace 192.168.1.20 with the Windows PC's LAN address (every occurrence),
+# and make sure the PC runs `illuminate serve --host 0.0.0.0`.
+#
+# Entities this creates:
+#   light.podleilluminate            on/off (black-out) + master brightness
+#   select.podleilluminate_profile   switch the running profile
+#   sensor.podleilluminate_state     raw state, with profile/masters/profiles attributes
+
+rest_command:
+  podle_illuminate_profile:
+    url: "http://192.168.1.20:8765/api/profile"
+    method: post
+    content_type: "application/json"
+    payload: '{"slug": "{{ slug }}"}'
+  podle_illuminate_power:
+    url: "http://192.168.1.20:8765/api/power"
+    method: post
+    content_type: "application/json"
+    payload: '{"on": {{ "true" if power else "false" }}}'
+  podle_illuminate_brightness:
+    url: "http://192.168.1.20:8765/api/masters"
+    method: post
+    content_type: "application/json"
+    payload: '{"brightness": {{ brightness }}}'
+
+rest:
+  - resource: "http://192.168.1.20:8765/api/state"
+    scan_interval: 10
+    sensor:
+      - name: "PodleIlluminate state"
+        unique_id: podle_illuminate_state
+        value_template: "{{ value_json.profile }}"
+        json_attributes:
+          - profile
+          - name
+          - "on"
+          - masters
+          - profiles
+          - fps
+
+template:
+  - select:
+      - name: "PodleIlluminate profile"
+        unique_id: podle_illuminate_profile
+        icon: mdi:palette
+        state: "{{ state_attr('sensor.podleilluminate_state', 'profile') }}"
+        options: "{{ state_attr('sensor.podleilluminate_state', 'profiles') or [] }}"
+        availability: "{{ has_value('sensor.podleilluminate_state') }}"
+        select_option:
+          - action: rest_command.podle_illuminate_profile
+            data:
+              slug: "{{ option }}"
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+  - light:
+      - name: "PodleIlluminate"
+        unique_id: podle_illuminate_light
+        icon: mdi:desktop-tower
+        state: "{{ state_attr('sensor.podleilluminate_state', 'on') }}"
+        level: >-
+          {{ (((state_attr('sensor.podleilluminate_state', 'masters') or {}).get('brightness', 1) or 0) * 255) | round }}
+        availability: "{{ has_value('sensor.podleilluminate_state') }}"
+        turn_on:
+          - action: rest_command.podle_illuminate_power
+            data:
+              power: true
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+        turn_off:
+          - action: rest_command.podle_illuminate_power
+            data:
+              power: false
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+        set_level:
+          # Home Assistant routes turn_on-with-brightness here instead of turn_on, so power first.
+          - action: rest_command.podle_illuminate_power
+            data:
+              power: true
+          - action: rest_command.podle_illuminate_brightness
+            data:
+              brightness: "{{ (brightness / 255) | round(3) }}"
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state

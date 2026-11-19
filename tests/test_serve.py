@@ -7,6 +7,7 @@ import threading
 import time
 import tomllib
 import tracemalloc
+import urllib.request
 
 import numpy as np
 import pytest
@@ -478,6 +479,35 @@ def test_wireless_lcd_failure_prevents_activation(devices, tmp_path, monkeypatch
         ctl.close()
 
 
+def test_power_off_blacks_out_leds_and_keeps_the_pump_lcd_on(devices):
+    """The contract docs/home-assistant.md states: power covers the LEDs, never a profile's pump LCD."""
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-hydroshift")
+    cfg = ctl.profile.wireless
+    w = dry_wireless(
+        devices,
+        ctl.theme,
+        ctl.loop_render,
+        ctl.wireless_params(),
+        targets=cfg.get("targets"),
+        lcd=ctl.profile.lcd,
+    )
+    ctl.attach_wireless(w)
+    w.open()
+    try:
+        ctl.set_power(False)
+        ctl.engine.tick(1.0)
+        assert all(not f.any() for f in ctl.engine.frames.values())
+        end = time.time() + 5
+        while not w.stats.lcd_updates and time.time() < end:
+            time.sleep(0.01)
+        assert w.stats.lcd_updates  # the 2-inch pump screen keeps showing while the LEDs are dark
+        assert not w.stats.errors
+    finally:
+        w.close()
+        ctl.close()
+
+
 def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
     made = []
     ctl, _ = make_controller(devices, made)
@@ -748,10 +778,39 @@ def test_api_refuses_profile_that_would_drop_wireless_devices(devices):
     ("/api/profile", {}),
     ("/api/masters", {"groups": {"keyboard": 1}}),
     ("/api/masters", {"groups": [1]}),
+    ("/api/power", {}),
+    ("/api/power", {"on": 1}),
+    ("/api/power", {"on": "off"}),
 ])
 def test_api_rejects_bad_input(site, path, body):
     status, _ = request(site, "POST", path, body)
     assert status == 400
+
+
+def test_api_power_blacks_out_and_restores(site):
+    ctl = site.controller
+    ctl.set_masters(brightness=0.8)
+    status, body = request(site, "POST", "/api/power", {"on": False})
+    assert status == 200 and json.loads(body)["on"] is False
+    ctl.engine.tick(1.0)
+    assert all(not f.any() for f in ctl.engine.frames.values())
+    assert ctl.masters.brightness == 0.8  # the stored brightness survives the blackout
+
+    status, body = request(site, "POST", "/api/power", {"on": True})
+    assert status == 200 and json.loads(body)["on"] is True
+    ctl.engine.tick(2.0)
+    assert any(f.any() for f in ctl.engine.frames.values())
+    assert ctl.masters.brightness == 0.8
+
+
+def test_api_state_reports_power_and_profile_slugs(site):
+    status, body = request(site, "GET", "/api/state")
+    state = json.loads(body)
+    assert status == 200
+    assert state["on"] is True
+    # The Home Assistant select binds its options here, so these must be profiles/*.toml slugs.
+    assert {"pink-nebula", "sakura-frost", "glacier-aurora"} <= set(state["profiles"])
+    assert state["profile"] in state["profiles"]
 
 
 @pytest.mark.parametrize("headers", [
@@ -762,6 +821,71 @@ def test_api_rejects_other_sites(site, headers):
     status, _ = request(site, "POST", "/api/masters", {"brightness": 0}, headers)
     assert status == 403
     assert site.controller.masters.brightness == 1.0
+
+
+def test_api_loopback_bind_rejects_lan_hosts(site):
+    port = site._server.server_address[1]
+    status, _ = request(site, "POST", "/api/masters", {"brightness": 0}, {"Host": f"192.168.0.9:{port}"})
+    assert status == 403
+    assert site.controller.masters.brightness == 1.0
+
+
+@pytest.fixture
+def lan_site(devices):
+    """`illuminate serve --host 0.0.0.0` as the docs tell Home Assistant users to run it."""
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    preview.open()
+    srv = SiteServer(ctl, preview, host="0.0.0.0", port=0)
+    srv.open()
+    try:
+        yield srv
+    finally:
+        srv.close()
+        preview.close()
+        ctl.close()
+
+
+def test_api_lan_bind_trusts_ip_literals_only(lan_site):
+    port = lan_site._server.server_address[1]
+
+    for host, origin in [
+        (f"192.168.0.9:{port}", None),  # Home Assistant calling by IP
+        (f"127.0.0.1:{port}", None),
+        (f"192.168.0.9:{port}", f"http://192.168.0.9:{port}"),  # the site opened from a phone
+    ]:
+        headers = {"Host": host, **({"Origin": origin} if origin else {})}
+        status, _ = request(lan_site, "GET", "/api/state", headers=headers)
+        assert status == 200, host
+
+    for host in [f"my-pc:{port}", f"evil.example:{port}", "192.168.0.9:1", "192.168.0.9"]:
+        status, _ = request(lan_site, "POST", "/api/masters", {"brightness": 0}, {"Host": host})
+        assert status == 403, host
+    # A page served from another box on the LAN is still another site, IP literal or not.
+    for origin in ["http://evil.example", f"http://203.0.113.5:{port}", f"http://192.168.0.9:{port + 1}"]:
+        status, _ = request(
+            lan_site, "POST", "/api/masters", {"brightness": 0},
+            {"Host": f"192.168.0.9:{port}", "Origin": origin},
+        )
+        assert status == 403, origin
+    assert lan_site.controller.masters.brightness == 1.0
+
+
+def test_lan_bind_refusal_tells_the_browser_to_use_the_ip(lan_site):
+    """Browsing to http://podleputer:8765 must explain the refusal, not just say "forbidden"."""
+    port = lan_site._server.server_address[1]
+    status, body = request(lan_site, "GET", "/", headers={"Host": f"podleputer:{port}"})
+    assert status == 403
+    assert b"IP address" in body and b"hostname" in body
+    assert b"podleputer" not in body  # never echo the rejected Host back into the page
+
+
+def test_printed_url_connects_for_both_binds(site, lan_site):
+    """The URL `illuminate serve` prints and opens has to be routable, so never the wildcard."""
+    assert site.url == f"http://127.0.0.1:{site._server.server_address[1]}/"
+    assert lan_site.url == f"http://127.0.0.1:{lan_site._server.server_address[1]}/"
+    with urllib.request.urlopen(lan_site.url, timeout=5) as r:
+        assert r.status == 200 and b"PodleIlluminate" in r.read()
 
 
 @pytest.fixture
@@ -807,6 +931,29 @@ def test_api_malformed_profile_does_not_break_catalog_or_active_state(site, prof
     assert site.controller.state()["profile"] == "sakura-frost"
     status, _ = request(site, "POST", "/api/profile", {"slug": "glacier-aurora"})
     assert status == 200  # a broken file never prevents selecting another profile
+
+
+def test_api_state_only_offers_profiles_that_can_be_selected(site, profile_files):
+    (profile_files / "broken.toml").write_text('theme = [invalid TOML')
+    status, body = request(site, "GET", "/api/profiles")
+    assert status == 200 and any(p["slug"] == "broken" and p["error"] for p in json.loads(body))
+
+    status, body = request(site, "GET", "/api/state")
+    offered = json.loads(body)["profiles"]
+    assert status == 200 and "sakura-frost" in offered
+    assert "broken" not in offered  # the HA select binds its options to this list
+    status, _ = request(site, "POST", "/api/profile", {"slug": "broken"})
+    assert status == 400  # which is exactly what offering it would have led to
+
+
+def test_api_state_still_offers_the_active_profile_when_its_file_breaks(site, profile_files):
+    """The HA select binds its state to `profile` and its options to `profiles`, so the two can't disagree."""
+    (profile_files / "sakura-frost.toml").write_text('theme = [invalid TOML')
+    status, body = request(site, "GET", "/api/state")
+    state = json.loads(body)
+    assert status == 200 and state["profile"] == "sakura-frost"
+    assert state["profile"] in state["profiles"]  # else HA rejects the state as an invalid option
+    assert "glacier-aurora" in state["profiles"]
 
 
 def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, profile_files):

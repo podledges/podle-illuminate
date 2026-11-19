@@ -1,0 +1,19 @@
+# Pink Nebula: the case-side companion to the Home Assistant "Pink Atmosphere" lamp script.
+# Dark saturated pink around hs(330, 95), breathing on the lamps' ~14 s cycle, with a slowly
+# evolving nebula field and sparing warm-white sparkles.
+# Brightness and speeds have one owner: DEFAULTS in src/podle/themes/pink_nebula.py.
+name = "Pink Nebula"
+theme = "pink_nebula"
+signals = ["clock"]
+fps = 30
+
+# Live outputs never repeat, but the wireless devices can only play an uploaded loop, so ask for a
+# long one: beats x frames_per_beat = 280 frames at 0.1 s, a seamless 28 s loop. That is the real
+# repeat length on the hardware, and at 28 s the breath lands on exactly the lamps' 14 s.
+# Size against the devices' 12288-byte cap: the 174-LED GPU strimer measures ~10.2 KB under a
+# zlib-9 proxy, which CI guards. zlib is not the device codec, so the exact check needs
+# L-Connect's yuz.dll and runs on Windows only:
+#   pytest tests/test_wireless_transport.py -k fits_device_cap
+[wireless]
+beats = 40
+frames_per_beat = 7

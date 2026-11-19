@@ -1,9 +1,11 @@
 """Transport guards and dry-run. Nothing here opens USB."""
 
+import zlib
+
 import numpy as np
 import pytest
 
-from podle.config import load_devices
+from podle.config import list_profiles, load_devices
 from podle.loop import LoopBuffer
 from podle.wireless import packets, yuz
 from podle.wireless.transport import DryRunTransport, UsbTransport, check_effect_packet, execute
@@ -62,19 +64,57 @@ def test_usb_transport_write_requires_open():
         UsbTransport().write(bytes([0x10, 1, 8, 1]) + bytes(60))
 
 
-@pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
-def test_loop_buffer_output_fits_device_cap():
+PROXY_BUDGET = int(packets.MAX_COMPRESSED_LEN * 0.9)  # 10% margin, since zlib is not the device codec
+
+
+def profile_loop(slug):
+    """A profile's free-running loop: its own [wireless] geometry, the theme alone at 0.1 s per frame.
+
+    That is what WirelessOutput uploads for a profile with no tempo and no reactions. A tempo loop
+    stretches the interval (beats * 60 / bpm / frames) and `[[reaction]]` blocks compose on top of
+    the theme; neither is covered here.
+    """
     from podle.config import load_profile
     from podle.loop import fit_to_loop
     from podle.themes import build_params, load_theme
-    from podle.wireless.effect import compress_loop
 
     devices = load_devices()
-    prof = load_profile("sakura-frost")
+    prof = load_profile(slug)
     theme = load_theme(prof.theme)
-    buf = LoopBuffer(devices, frames=300, interval=0.054)
+    frames = int(prof.wireless.get("beats", 8)) * int(prof.wireless.get("frames_per_beat", 6))
+    buf = LoopBuffer(devices, frames=frames, interval=0.1)
     params = fit_to_loop(theme, build_params(theme, devices, prof.palette, prof.params), buf.period)
-    data = buf.render(theme, params)
+    return frames, buf.render(theme, params)
+
+
+@pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
+@pytest.mark.parametrize("slug", list_profiles())
+def test_profile_loop_fits_device_cap(slug):
+    """Every checked-in profile's free-running loop must fit the devices' 12288-byte cap.
+
+    The authoritative check: L-Connect's own codec, so it needs yuz.dll (Windows).
+    Covers the loop `profile_loop` builds, so reaction-free and at the free-running interval.
+    """
+    from podle.wireless.effect import compress_loop
+
+    frames, data = profile_loop(slug)
     for name, arr in data.items():
         assert (arr & 0b11 == 0).all(), name  # quantised to 6 bits
-        compress_loop(arr)  # raises if over the 12288-byte cap
+        try:
+            compress_loop(arr)
+        except ValueError as e:
+            pytest.fail(f"{slug} on {name} ({frames} frames x {arr.shape[1]} LEDs): {e}")
+
+
+@pytest.mark.parametrize("slug", list_profiles())
+def test_profile_loop_stays_within_proxy_size_budget(slug):
+    """A size budget that runs without yuz.dll, so that loop cannot grow out of range unnoticed.
+
+    zlib is a different codec, so this does not prove the device cap - only
+    test_profile_loop_fits_device_cap does. It does catch a profile or theme whose loop suddenly
+    costs far more than today's worst case (pink-nebula's 174-LED GPU strimer, ~10.2 KB).
+    """
+    frames, data = profile_loop(slug)
+    for name, arr in data.items():
+        size = len(zlib.compress(np.ascontiguousarray(arr).tobytes(), 9))
+        assert size <= PROXY_BUDGET, f"{slug} on {name} ({frames} frames x {arr.shape[1]} LEDs): {size} B"

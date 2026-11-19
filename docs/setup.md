@@ -54,6 +54,7 @@ A wireless switch is shown as active only after every target upload succeeds.
 The protocol cannot switch devices atomically, so a mid-sequence failure is reported loudly with the devices on each side; the previous profile remains reported active but may be wrong for devices already written.
 Automatic wireless updates then stay suspended until an explicitly selected profile is applied successfully.
 Brightness, Speed and the per-group sliders apply on top of any profile.
+The **Power** switch blacks out the LEDs without touching the profile or the sliders; Home Assistant toggles the same state (`docs/home-assistant.md`).
 The active profile's `[palette]` colours show as swatches; picking one applies it live, and **Save colours** writes the live palette back to that profile's file, leaving every other line alone.
 A profile with no `[palette]` of its own lights up from its theme's colours, so it has no swatches and Save is disabled.
 A palette line Save can't rewrite - anything that isn't a plain quoted `name = "#RRGGBB"` line - is refused with the colour named, and nothing is written; the limits are in `docs/control-site.md`.
@@ -64,7 +65,12 @@ Preview-only switches are instant; with wireless enabled, the preview and active
 illuminate serve --open                                  # preview only
 illuminate serve sakura-music --wireless                 # dry run: validates packets, sends nothing
 illuminate serve sakura-music --wireless --send          # real lights (L-Connect stopped)
+illuminate serve pink-nebula --host 0.0.0.0              # also reachable from the LAN (Home Assistant)
 ```
+
+From another machine, open the site by the PC's IP address (`http://192.168.1.20:8765`), never by its hostname: a hostname URL is refused.
+
+LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 
 The shortcut does all of it: closes L-Connect, runs the site on the real PC, and restores L-Connect when you press Ctrl+C.
 It asks for admin once.
