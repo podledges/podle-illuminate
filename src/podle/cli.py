@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import ctypes
+import base64
 from contextlib import contextmanager
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import webbrowser
 
@@ -32,67 +33,59 @@ Start-Service LConnectService
 Start-Service LConnectServiceWatcher
 Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe"
 """
+_POWERSHELL = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
 
 
 def _on_windows() -> bool:
     return sys.platform == "win32"
 
 
-def _is_admin() -> bool:
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except (AttributeError, OSError):
-        return False
+def _run_elevated_powershell(script: str, action: str) -> None:
+    """Run one short privileged script in its own elevated process; this one stays unelevated.
 
-
-def _relaunch_elevated(argv: list[str]) -> int:
-    params = subprocess.list2cmdline(["-m", "podle.cli", *argv, "--elevated"])
-    result = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", sys.executable, params, str(Path.cwd()), 1
-    )
-    if result <= 32:
-        raise RuntimeError(f"couldn't request administrator access (Windows error {result})")
-    print("administrator access requested; continue in the elevated window")
-    return 0
-
-
-def _run_powershell(script: str, action: str) -> None:
-    try:
-        subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-            check=True,
+    The elevated console dies with the script, so the script writes its failure to a file we read
+    back into this terminal, and its exit code decides whether the caller may carry on.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "handoff.txt"
+        inner = f"try {{{script}}} catch {{ $_ | Out-String | Set-Content -LiteralPath '{log}'; exit 1 }}"
+        encoded = base64.b64encode(inner.encode("utf-16-le")).decode("ascii")
+        outer = (
+            '$ErrorActionPreference = "Stop"\n'
+            "$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList "
+            f"'-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'\n"
+            "exit $p.ExitCode\n"
         )
-    except (OSError, subprocess.CalledProcessError) as e:
-        raise RuntimeError(f"couldn't {action}: {e}") from e
+        try:
+            subprocess.run([*_POWERSHELL, outer], check=True)
+        except (OSError, subprocess.CalledProcessError) as e:
+            detail = log.read_text(encoding="utf-8", errors="replace").strip() if log.exists() else ""
+            raise RuntimeError(f"couldn't {action}: {detail or e}") from e
 
 
 @contextmanager
 def _lconnect_handoff(enabled: bool):
+    """Borrow the dongle for the run. Only this stop/restore pair is elevated, never the site."""
     if not enabled or not _on_windows():
         yield
         return
     print("Closing L-Connect...")
+    _run_elevated_powershell(_LCONNECT_STOP, "stop L-Connect")
+    failed = None
     try:
-        _run_powershell(_LCONNECT_STOP, "stop L-Connect")
         yield
+    except BaseException as e:
+        failed = e
+        raise
     finally:
         print("Restoring L-Connect...")
-        _run_powershell(_LCONNECT_RESTORE, "restore L-Connect")
+        try:
+            _run_elevated_powershell(_LCONNECT_RESTORE, "restore L-Connect")
+        except RuntimeError as e:
+            if failed is None:
+                raise
+            raise RuntimeError(f"{failed}; also: {e}") from failed
         print("L-Connect is back in charge.")
-
-
-def _serve_output_mode(args) -> tuple[bool, bool] | None:
-    if args.preview_only:
-        if args.dry_run or args.wireless or args.send:
-            print("--preview-only cannot be combined with wireless options", file=sys.stderr)
-            return None
-        return False, False
-    if args.dry_run and args.send:
-        print("--dry-run cannot be combined with --send", file=sys.stderr)
-        return None
-    if args.dry_run or (args.wireless and not args.send):
-        return True, False
-    return True, True
 
 
 def cmd_list(args) -> int:
@@ -182,10 +175,8 @@ def cmd_serve(args) -> int:
     from podle.control import Controller
     from podle.serve import SiteServer
 
-    output_mode = _serve_output_mode(args)
-    if output_mode is None:
-        return 2
-    use_wireless, send = output_mode
+    use_wireless = not args.preview_only
+    send = use_wireless and not args.dry_run
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     preview = PreviewOutput(devices, serve=False)
@@ -205,8 +196,6 @@ def cmd_serve(args) -> int:
                 frames_per_beat=int(w.get("frames_per_beat", 6)),
             )
             ctl.attach_wireless(wireless, targets=target_override)
-        if send and _on_windows() and not args.elevated and not _is_admin():
-            return _relaunch_elevated(args.argv)
 
         def ready():
             if ctl.wireless is not None:
@@ -304,14 +293,10 @@ def main(argv: list[str] | None = None) -> int:
         description="Run the control site and drive the real lights by default.",
     )
     v.add_argument("profile", nargs="?", default="sakura-frost", help="profile to start with (default sakura-frost)")
-    v.add_argument("--preview-only", action="store_true", help="run the site without wireless validation or output")
-    v.add_argument("--dry-run", action="store_true", help="validate wireless packets but send nothing")
-    v.add_argument(
-        "--wireless", action="store_true",
-        help="compatibility dry run; combine with --send for the previous real-hardware command",
-    )
-    v.add_argument("--send", action="store_true", help="send to real hardware (the default)")
-    v.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
+    mode = v.add_mutually_exclusive_group()
+    mode.add_argument("--preview-only", action="store_true",
+                      help="run the site without wireless validation or output")
+    mode.add_argument("--dry-run", action="store_true", help="validate wireless packets but send nothing")
     v.add_argument("--targets", help="wireless: comma-separated device kinds/roles/names, e.g. pump,strimer")
     v.add_argument("--no-lcd", action="store_true", help="wireless: leave the HydroShift LCD (and pump speed) alone")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
@@ -327,9 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--duration", type=float, help="stop after this many seconds")
     m.add_argument("--once", action="store_true", help="print one snapshot and exit")
     m.set_defaults(fn=cmd_monitor)
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    args = p.parse_args(raw_argv)
-    args.argv = raw_argv
+    args = p.parse_args(sys.argv[1:] if argv is None else argv)
     try:
         return args.fn(args)
     except (FileNotFoundError, ValueError) as e:

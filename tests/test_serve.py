@@ -979,15 +979,15 @@ def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, pr
         ([], [True]),
         (["--preview-only"], []),
         (["--dry-run"], [False]),
-        (["--wireless"], [False]),
-        (["--wireless", "--send"], [True]),
     ],
 )
 def test_serve_output_modes(extra, expected_send, monkeypatch, capsys):
+    """The three documented serve modes (docs/setup.md): real lights, preview only, dry run."""
     from podle.cli import main
 
     calls = []
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless(calls))
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
     assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 0
     assert calls == expected_send
     output = capsys.readouterr().out
@@ -999,44 +999,133 @@ def test_serve_output_modes(extra, expected_send, monkeypatch, capsys):
         assert "wireless ->" not in output
 
 
-def test_real_serve_relaunches_as_admin_before_running(monkeypatch):
+def test_serve_refuses_both_mode_flags_at_once():
     from podle.cli import main
 
-    relaunched = []
-    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
-    monkeypatch.setattr("podle.cli._on_windows", lambda: True, raising=False)
-    monkeypatch.setattr("podle.cli._is_admin", lambda: False, raising=False)
-    monkeypatch.setattr(
-        "podle.cli._relaunch_elevated", lambda argv: relaunched.append(argv) or 0, raising=False
-    )
-    monkeypatch.setattr(
-        "podle.control.Controller.run",
-        lambda *args, **kwargs: pytest.fail("unelevated serve must not open outputs"),
-    )
-    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 0
-    assert relaunched == [["serve", "--duration", "0.01", "--port", "0"]]
+    with pytest.raises(SystemExit) as exit_info:
+        main(["serve", "--preview-only", "--dry-run", "--duration", "0.01", "--port", "0"])
+    assert exit_info.value.code == 2
 
 
-def test_real_serve_restores_lconnect_after_run_failure(monkeypatch, capsys):
+@pytest.mark.parametrize("extra", [[], ["--preview-only"], ["--dry-run"]])
+def test_serve_never_elevates_the_control_api(extra, monkeypatch, elevated_scripts):
+    """The Home Assistant command of docs/home-assistant.md: only the handoff may be privileged.
+
+    The API answers from this very process, so nothing re-launched the site behind a UAC prompt,
+    and the only privileged work the whole run asks for is the L-Connect handoff.
+    """
+    import podle.serve
     from podle.cli import main
 
-    handoff = []
     monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
-    monkeypatch.setattr("podle.cli._on_windows", lambda: True, raising=False)
-    monkeypatch.setattr("podle.cli._is_admin", lambda: True, raising=False)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
+
+    sites = []
+    real_site, real_run = podle.serve.SiteServer, Controller.run
     monkeypatch.setattr(
-        "podle.cli._run_powershell",
-        lambda script, action: handoff.append(action),
-        raising=False,
+        podle.serve, "SiteServer",
+        lambda *a, **k: sites.append(real_site(*a, **k)) or sites[-1],
     )
+
+    answered = []
+
+    def run_and_ask(self, duration=None, on_ready=None):
+        def ready():
+            on_ready()
+            port = sites[0]._server.server_address[1]
+            answered.append(request(sites[0], "GET", "/api/state", headers={"Host": f"192.168.0.9:{port}"}))
+        return real_run(self, duration=duration, on_ready=ready)
+
+    monkeypatch.setattr(Controller, "run", run_and_ask)
+    argv = ["serve", "pink-nebula", "--host", "0.0.0.0", "--duration", "0.05", "--port", "0", *extra]
+    assert main(argv) == 0
+    [(status, body)] = answered
+    assert status == 200 and json.loads(body)["profile"] == "pink-nebula"
+    assert elevated_scripts == ([] if extra else ["stop L-Connect", "restore L-Connect"])
+
+
+def test_real_serve_restores_lconnect_after_run_failure(monkeypatch, capsys, elevated_scripts):
+    from podle.cli import main
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
 
     def fail(*args, **kwargs):
         raise RuntimeError("upload failed")
 
     monkeypatch.setattr("podle.control.Controller.run", fail)
     assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
-    assert handoff == ["stop L-Connect", "restore L-Connect"]
+    assert elevated_scripts == ["stop L-Connect", "restore L-Connect"]
     assert "upload failed" in capsys.readouterr().err
+
+
+def test_failed_stop_neither_starts_lconnect_nor_runs_the_engine(monkeypatch, capsys):
+    """L-Connect was never stopped, so restoring it would launch a second copy over a live one."""
+    from podle.cli import main
+
+    asked = []
+
+    def stop_fails(script, action):
+        asked.append(action)
+        if action == "stop L-Connect":
+            raise RuntimeError("couldn't stop L-Connect: service not found")
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
+    monkeypatch.setattr("podle.cli._run_elevated_powershell", stop_fails)
+    monkeypatch.setattr(
+        "podle.control.Controller.run",
+        lambda *a, **k: pytest.fail("the engine must not touch the dongle L-Connect still holds"),
+    )
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    assert asked == ["stop L-Connect"]
+    assert "service not found" in capsys.readouterr().err
+
+
+def test_failed_restore_still_reports_the_error_that_ended_the_run(monkeypatch, capsys):
+    from podle.cli import main
+
+    def restore_fails(script, action):
+        if action == "restore L-Connect":
+            raise RuntimeError("couldn't restore L-Connect: access denied")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("dongle not found")
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
+    monkeypatch.setattr("podle.cli._run_elevated_powershell", restore_fails)
+    monkeypatch.setattr("podle.control.Controller.run", fail)
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    err = capsys.readouterr().err
+    assert "dongle not found" in err and "access denied" in err
+
+
+def test_serve_drives_the_home_pointed_at_by_podle_home(tmp_path, monkeypatch, capsys):
+    """PODLE_HOME (src/podle/config.py) picks devices.toml and profiles/ for the run that drives."""
+    from podle.cli import main
+
+    (tmp_path / "devices.toml").write_text(
+        '[[device]]\nname = "Only Fan"\nmac = "aa:bb:cc:dd:ee:01"\n'
+        'kind = "fans"\nrole = "front"\nled_count = 8\nsegments = 1\n'
+    )
+    (tmp_path / "profiles").mkdir()
+    (tmp_path / "profiles" / "only-here.toml").write_text(
+        'name = "Only Here"\ntheme = "sakura_frost"\nsignals = ["clock"]\n'
+    )
+    monkeypatch.setenv("PODLE_HOME", str(tmp_path))
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
+
+    driven = []
+
+    def capture(devices, *args, **kwargs):
+        driven.append(sorted(d.name for d in devices))
+        return dry_wireless(devices, *args, **kwargs)
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", capture)
+    assert main(["serve", "only-here", "--duration", "0.01", "--port", "0"]) == 0
+    assert driven == [["Only Fan"]]
+    assert "Only Here" in capsys.readouterr().out
 
 
 def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypatch, capsys):
@@ -1050,7 +1139,7 @@ def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypat
     assert "Traceback" not in output.err
 
 
-@pytest.mark.parametrize("extra", [[], ["--wireless"]])
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
 def test_explicit_unusable_wireless_profile_is_not_substituted(
     tmp_path, monkeypatch, capsys, extra
 ):
@@ -1082,7 +1171,7 @@ def test_explicit_broken_profile_is_not_substituted(tmp_path, monkeypatch, capsy
     assert "Traceback" not in output.err
 
 
-@pytest.mark.parametrize("extra", [["missing"], ["--wireless"]])
+@pytest.mark.parametrize("extra", [["missing"], ["--dry-run"]])
 def test_empty_catalog_preserves_explicit_and_wireless_validation(tmp_path, monkeypatch, capsys, extra):
     from podle.cli import main
 

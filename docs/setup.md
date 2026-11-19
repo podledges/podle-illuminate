@@ -62,10 +62,11 @@ The **Power** switch blacks out the LEDs without touching the profile or the sli
 The active profile's `[palette]` colours show as swatches; picking one applies it live, and **Save colours** writes the live palette back to that profile's file, leaving every other line alone.
 A profile with no `[palette]` of its own lights up from its theme's colours, so it has no swatches and Save is disabled.
 A palette line Save can't rewrite - anything that isn't a plain quoted `name = "#RRGGBB"` line - is refused with the colour named, and nothing is written; the limits are in `docs/control-site.md`.
-By default, `illuminate serve` validates the wireless profile, asks for administrator access, stops L-Connect, drives the real lights, and restores L-Connect when you stop it.
-Use `--preview-only` for the site without wireless validation or output.
+By default, `illuminate serve` validates the wireless profile, borrows the dongle from L-Connect, drives the real lights, and gives L-Connect back when you stop it.
+Only that handoff is privileged: stopping and restoring L-Connect each run as a short elevated PowerShell script, so Windows asks for consent twice, while the site, its API and the engine stay unelevated in the terminal you started them from.
+If either script fails, the reason is printed in that same terminal and `illuminate serve` exits non-zero.
+Use `--preview-only` for the site without wireless validation or output; it needs no administrator access at all.
 Use `--dry-run` to validate every wireless packet without sending anything or stopping L-Connect.
-The previous `--wireless` dry run and `--wireless --send` real-hardware forms remain accepted.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
 
 ```bash
@@ -81,7 +82,7 @@ From another machine, open the site by the PC's IP address (`http://192.168.1.20
 LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 
 The shortcut selects Cyberpunk by default and opens the site while `illuminate serve` performs the same L-Connect handoff.
-It asks for admin once.
+It runs unelevated, so its output stays in the window you started it from.
 ```powershell
 .\scripts\lights.ps1                 # Cyberpunk
 .\scripts\lights.ps1 sakura-music    # any profile

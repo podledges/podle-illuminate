@@ -13,7 +13,8 @@ illuminate serve pink-nebula --host 0.0.0.0
 ```
 
 This drives the real lights by default and temporarily hands control over from L-Connect, as in `docs/setup.md`.
-Add `--preview-only` if Home Assistant should control only the site state without validating or driving wireless hardware.
+The site and its API never run as Administrator, whatever `--host` is: only the two short L-Connect handoff scripts are elevated, so an unauthenticated LAN client can never reach an elevated endpoint.
+Those two scripts are the one interactive step; `--preview-only` starts Home Assistant's entities with no handoff and no consent prompt, controlling site state without validating or driving wireless hardware.
 `--host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses and does not change the output mode.
 Home Assistant must call the PC by IP address, not by DNS name: only IP literals are trusted on a LAN bind.
 Windows Firewall will ask once to allow Python on private networks; allow it for private networks only.

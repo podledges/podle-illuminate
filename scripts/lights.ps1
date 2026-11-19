@@ -1,5 +1,6 @@
 # Open the control site with Cyberpunk or another named profile.
-# `illuminate serve` handles administrator access and the L-Connect handoff for real hardware.
+# `illuminate serve` drives the real lights and does the L-Connect handoff; it elevates only the
+# two short handoff scripts, so this window stays unelevated and keeps every message it prints.
 #
 #   .\scripts\lights.ps1                 # Cyberpunk on the real PC
 #   .\scripts\lights.ps1 sakura-music    # any profile
