@@ -100,14 +100,18 @@ def update_palette_text(text: str, colors: dict[str, str]) -> str:
 
 
 def save_profile_palette(slug: str, colors: dict[str, str]) -> None:
-    """Overwrite only the `[palette]` colours in `profiles/<slug>.toml`; every other line stays."""
+    """Overwrite only the `[palette]` colours in `profiles/<slug>.toml`; every other line stays.
+
+    Always write LF. These files are committed, and a Windows save must not rewrite every line
+    just because the process default is CRLF.
+    """
     path = profiles_dir() / f"{slug}.toml"
     if not path.is_file():
         raise FileNotFoundError(f"no profile file {slug!r} to save")
     if not colors:
         return
-    with path.open("r", encoding="utf-8", newline="") as f:  # keep the file's own line endings
-        updated = update_palette_text(f.read(), colors)
+    text = path.read_bytes().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    updated = update_palette_text(text, colors)
     tmp = path.with_name(f".{path.name}.tmp")
     try:
         tmp.write_bytes(updated.encode("utf-8"))
