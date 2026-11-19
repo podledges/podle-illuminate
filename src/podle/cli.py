@@ -3,12 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import base64
-import os
-from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import webbrowser
 
@@ -20,90 +16,23 @@ from podle.signals import SIGNALS, make_signal
 from podle.themes import build_params, list_themes, load_theme
 
 
-_LCONNECT_STOP = r"""
-Stop-Service LConnectServiceWatcher
-Stop-Service LConnectService
-Get-Process "L-Connect*" -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 1
-"""
-_LCONNECT_RESTORE = r"""
-Start-Service LConnectService
-Start-Service LConnectServiceWatcher
-Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe"
-"""
-_POWERSHELL = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
-_HANDOFF_TIMEOUT_S = 180.0
+_LCONNECT_EXE = "L-Connect 3.exe"
 
 
 def _on_windows() -> bool:
     return sys.platform == "win32"
 
 
-def _ps_literal(value) -> str:
-    """A PowerShell single-quoted string; doubling the apostrophe is its only escape."""
-    return "'" + str(value).replace("'", "''") + "'"
-
-
-def _handoff_script(ready: Path, failure: Path, pid: int) -> str:
-    """The whole privileged side of a run: stop L-Connect, report, then start it again at the end.
-
-    `Wait-Process` is what makes one consent enough, and the `finally` is what makes the restore
-    unconditional: past the stop, L-Connect comes back whatever becomes of us - Ctrl+C, a closed
-    console, a kill, or a handshake directory deleted out from under the helper.
-    """
-    return (
-        '$ErrorActionPreference = "Stop"\n'
-        f"try {{{_LCONNECT_STOP}}}"
-        f" catch {{ $_ | Out-String | Set-Content -LiteralPath {_ps_literal(failure)}; exit 1 }}\n"
-        "try {\n"
-        f"New-Item -ItemType File -Path {_ps_literal(ready)} -ErrorAction SilentlyContinue"
-        " | Out-Null\n"
-        f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n"
-        f"}} finally {{{_LCONNECT_RESTORE}}}\n"
-    )
-
-
-def _start_elevated_handoff(ready: Path, failure: Path, pid: int) -> None:
-    """Ask for administrator access once and leave the helper running; we stay unelevated."""
-    script = _handoff_script(ready, failure, pid)
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    outer = (
-        '$ErrorActionPreference = "Stop"\n'
-        "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList "
-        f"'-NoProfile','-NonInteractive','-EncodedCommand',{_ps_literal(encoded)}\n"
-    )
+def _lconnect_running() -> bool:
+    """Read-only: does L-Connect still hold the dongle? Changes nothing, and never raises."""
     try:
-        subprocess.run([*_POWERSHELL, outer], check=True)
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"couldn't stop L-Connect: powershell exited {e.returncode}") from e
-    except OSError as e:
-        raise RuntimeError(f"couldn't stop L-Connect: {e}") from e
-
-
-def _await_handoff(ready: Path, failure: Path, timeout: float = _HANDOFF_TIMEOUT_S) -> None:
-    """Block until the helper owns L-Connect, so nothing opens the dongle while it is still held."""
-    deadline = time.perf_counter() + timeout
-    while True:
-        if ready.exists():
-            return
-        if failure.exists():
-            reason = failure.read_text(encoding="utf-8", errors="replace").strip()
-            raise RuntimeError(f"couldn't stop L-Connect: {reason or 'the elevated script failed'}")
-        if time.perf_counter() >= deadline:
-            raise RuntimeError(f"couldn't stop L-Connect: no answer within {timeout:g} s")
-        time.sleep(0.1)
-
-
-def _lconnect_handoff(enabled: bool) -> None:
-    """Hand the dongle over for the life of this process, at the cost of one consent prompt."""
-    if not enabled or not _on_windows():
-        return
-    print("Closing L-Connect...")
-    with tempfile.TemporaryDirectory() as tmp:
-        ready, failure = Path(tmp) / "ready", Path(tmp) / "error.txt"
-        _start_elevated_handoff(ready, failure, os.getpid())
-        _await_handoff(ready, failure)
-    print("L-Connect is paused; it comes back on its own when this process ends.")
+        listed = subprocess.run(
+            ["tasklist.exe", "/FI", f"IMAGENAME eq {_LCONNECT_EXE}", "/NH"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return _LCONNECT_EXE.lower() in listed.stdout.lower()
 
 
 def cmd_list(args) -> int:
@@ -226,7 +155,9 @@ def cmd_serve(args) -> int:
             if args.open:
                 webbrowser.open(site.url)
 
-        _lconnect_handoff(send)
+        if send and _on_windows() and _lconnect_running():
+            print("warning: L-Connect is running and holds the same devices; "
+                  "stop it with scripts/lights.ps1 to drive them from here.", file=sys.stderr)
         ctl.run(duration=args.duration, on_ready=ready)
     except OSError as e:
         print(f"couldn't start: {e}", file=sys.stderr)

@@ -12,9 +12,9 @@ Run the control site bound to the LAN instead of only this PC:
 illuminate serve pink-nebula --host 0.0.0.0
 ```
 
-This drives the real lights by default and temporarily hands control over from L-Connect, as in `docs/setup.md`.
-The site and its API never run as Administrator, whatever `--host` is: only the L-Connect handoff helper is elevated, so an unauthenticated LAN client can never reach an elevated endpoint.
-That helper's single startup consent prompt is the one interactive step, and it covers the restore too; `--preview-only` starts Home Assistant's entities with no handoff and no consent prompt, controlling site state without validating or driving wireless hardware.
+This drives the real lights by default, as in `docs/setup.md`.
+It runs as the ordinary user whatever `--host` is - no administrator rights and no consent prompts - so it starts unattended and an unauthenticated LAN client can never reach an elevated endpoint.
+It does not touch L-Connect: hand the dongle over with `scripts/lights.ps1` first, or add `--preview-only` to bring Home Assistant's entities up without validating or driving wireless hardware.
 `--host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses and does not change the output mode.
 Home Assistant must call the PC by IP address, not by DNS name: only IP literals are trusted on a LAN bind.
 Windows Firewall will ask once to allow Python on private networks; allow it for private networks only.

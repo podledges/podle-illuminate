@@ -60,7 +60,7 @@ Protocol findings: `data/wireless-protocol/report.md`.
   `leddmx` (Bluetooth LE) is not in that registry; it is reachable only through the standalone `illuminate-leddmx` CLI.
 - CLI: `illuminate list | run <profile> --output <name> | serve [profile] | monitor [signals]`, plus `illuminate-leddmx scan | run <profile>`. Setup and commands: `docs/setup.md` and `docs/leddmx.md`.
 - `illuminate serve`: control site (`src/podle/serve.py`) over a live `Controller` (`src/podle/control.py`) that swaps profiles on the engine thread via `Engine.call_soon`.
-- Mode switching (decided): a bare `illuminate serve` stops L-Connect and drives the real lights; `--preview-only` and `--dry-run` leave L-Connect alone.
+- Mode switching (decided): a bare `illuminate serve` drives the real lights and never touches L-Connect; `scripts/lights.ps1` owns that handoff.
   Rules, based on the focused app, are not built yet.
 
 ## Rules
