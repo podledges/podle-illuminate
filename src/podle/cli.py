@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+from contextlib import contextmanager
+from pathlib import Path
+import subprocess
 import sys
 import time
 import webbrowser
@@ -13,6 +17,82 @@ from podle.outputs import OUTPUTS, PLANNED, PreviewOutput, WirelessOutput
 from podle.reactions import compose, list_reactions, make_reaction
 from podle.signals import SIGNALS, make_signal
 from podle.themes import build_params, list_themes, load_theme
+
+
+_LCONNECT_STOP = r"""
+$ErrorActionPreference = "Stop"
+Stop-Service LConnectServiceWatcher
+Stop-Service LConnectService
+Get-Process "L-Connect*" -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 1
+"""
+_LCONNECT_RESTORE = r"""
+$ErrorActionPreference = "Stop"
+Start-Service LConnectService
+Start-Service LConnectServiceWatcher
+Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe"
+"""
+
+
+def _on_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def _is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def _relaunch_elevated(argv: list[str]) -> int:
+    params = subprocess.list2cmdline(["-m", "podle.cli", *argv, "--elevated"])
+    result = ctypes.windll.shell32.ShellExecuteW(
+        None, "runas", sys.executable, params, str(Path.cwd()), 1
+    )
+    if result <= 32:
+        raise RuntimeError(f"couldn't request administrator access (Windows error {result})")
+    print("administrator access requested; continue in the elevated window")
+    return 0
+
+
+def _run_powershell(script: str, action: str) -> None:
+    try:
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise RuntimeError(f"couldn't {action}: {e}") from e
+
+
+@contextmanager
+def _lconnect_handoff(enabled: bool):
+    if not enabled or not _on_windows():
+        yield
+        return
+    print("Closing L-Connect...")
+    try:
+        _run_powershell(_LCONNECT_STOP, "stop L-Connect")
+        yield
+    finally:
+        print("Restoring L-Connect...")
+        _run_powershell(_LCONNECT_RESTORE, "restore L-Connect")
+        print("L-Connect is back in charge.")
+
+
+def _serve_output_mode(args) -> tuple[bool, bool] | None:
+    if args.preview_only:
+        if args.dry_run or args.wireless or args.send:
+            print("--preview-only cannot be combined with wireless options", file=sys.stderr)
+            return None
+        return False, False
+    if args.dry_run and args.send:
+        print("--dry-run cannot be combined with --send", file=sys.stderr)
+        return None
+    if args.dry_run or (args.wireless and not args.send):
+        return True, False
+    return True, True
 
 
 def cmd_list(args) -> int:
@@ -102,9 +182,10 @@ def cmd_serve(args) -> int:
     from podle.control import Controller
     from podle.serve import SiteServer
 
-    if args.send and not args.wireless:
-        print("--send only applies with --wireless", file=sys.stderr)
+    output_mode = _serve_output_mode(args)
+    if output_mode is None:
         return 2
+    use_wireless, send = output_mode
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     preview = PreviewOutput(devices, serve=False)
@@ -114,16 +195,18 @@ def cmd_serve(args) -> int:
 
     try:
         ctl.switch(args.profile)
-        if args.wireless:
+        if use_wireless:
             w = ctl.profile.wireless
             targets = target_override if target_override is not None else w.get("targets")
             wireless = WirelessOutput(
                 devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
-                targets=targets, send=args.send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
+                targets=targets, send=send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
                 refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
                 frames_per_beat=int(w.get("frames_per_beat", 6)),
             )
             ctl.attach_wireless(wireless, targets=target_override)
+        if send and _on_windows() and not args.elevated and not _is_admin():
+            return _relaunch_elevated(args.argv)
 
         def ready():
             if ctl.wireless is not None:
@@ -131,12 +214,13 @@ def cmd_serve(args) -> int:
             site.open()
             print(f"control site -> {site.url}   ({ctl.profile.name}, {args.fps:g} fps)   Ctrl+C to stop")
             if ctl.wireless is not None:
-                mode = "SENDING to hardware" if args.send else "dry run (add --send to light the PC)"
+                mode = "SENDING to hardware" if send else "dry run (packets validated, nothing sent)"
                 print(f"  wireless -> {', '.join(d.name for d in ctl.wireless.devices)}   {mode}")
             if args.open:
                 webbrowser.open(site.url)
 
-        ctl.run(duration=args.duration, on_ready=ready)
+        with _lconnect_handoff(send):
+            ctl.run(duration=args.duration, on_ready=ready)
     except OSError as e:
         print(f"couldn't start: {e}", file=sys.stderr)
         return 1
@@ -214,10 +298,20 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--duration", type=float, help="stop after this many seconds")
     r.add_argument("--open", action="store_true", help="open the preview in the default browser")
     r.set_defaults(fn=cmd_run)
-    v = sub.add_parser("serve", help="run the control site: switch profiles and set brightness/speed live")
+    v = sub.add_parser(
+        "serve",
+        help="run the control site and drive the real lights by default",
+        description="Run the control site and drive the real lights by default.",
+    )
     v.add_argument("profile", nargs="?", default="sakura-frost", help="profile to start with (default sakura-frost)")
-    v.add_argument("--wireless", action="store_true", help="also drive the PC through the wireless output")
-    v.add_argument("--send", action="store_true", help="wireless: really send to the PC (L-Connect must be stopped)")
+    v.add_argument("--preview-only", action="store_true", help="run the site without wireless validation or output")
+    v.add_argument("--dry-run", action="store_true", help="validate wireless packets but send nothing")
+    v.add_argument(
+        "--wireless", action="store_true",
+        help="compatibility dry run; combine with --send for the previous real-hardware command",
+    )
+    v.add_argument("--send", action="store_true", help="send to real hardware (the default)")
+    v.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--targets", help="wireless: comma-separated device kinds/roles/names, e.g. pump,strimer")
     v.add_argument("--no-lcd", action="store_true", help="wireless: leave the HydroShift LCD (and pump speed) alone")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
@@ -233,7 +327,9 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--duration", type=float, help="stop after this many seconds")
     m.add_argument("--once", action="store_true", help="print one snapshot and exit")
     m.set_defaults(fn=cmd_monitor)
-    args = p.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = p.parse_args(raw_argv)
+    args.argv = raw_argv
     try:
         return args.fn(args)
     except (FileNotFoundError, ValueError) as e:

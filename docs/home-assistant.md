@@ -12,8 +12,9 @@ Run the control site bound to the LAN instead of only this PC:
 illuminate serve pink-nebula --host 0.0.0.0
 ```
 
-Add `--wireless --send` to drive the real lights, as in `docs/setup.md`.
-`--host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses.
+This drives the real lights by default and temporarily hands control over from L-Connect, as in `docs/setup.md`.
+Add `--preview-only` if Home Assistant should control only the site state without validating or driving wireless hardware.
+`--host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses and does not change the output mode.
 Home Assistant must call the PC by IP address, not by DNS name: only IP literals are trusted on a LAN bind.
 Windows Firewall will ask once to allow Python on private networks; allow it for private networks only.
 

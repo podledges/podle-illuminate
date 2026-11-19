@@ -62,21 +62,25 @@ The **Power** switch blacks out the LEDs without touching the profile or the sli
 The active profile's `[palette]` colours show as swatches; picking one applies it live, and **Save colours** writes the live palette back to that profile's file, leaving every other line alone.
 A profile with no `[palette]` of its own lights up from its theme's colours, so it has no swatches and Save is disabled.
 A palette line Save can't rewrite - anything that isn't a plain quoted `name = "#RRGGBB"` line - is refused with the colour named, and nothing is written; the limits are in `docs/control-site.md`.
-Same wireless rules as above: preview only unless you add `--wireless`, and a dry run unless you add `--send`.
+By default, `illuminate serve` validates the wireless profile, asks for administrator access, stops L-Connect, drives the real lights, and restores L-Connect when you stop it.
+Use `--preview-only` for the site without wireless validation or output.
+Use `--dry-run` to validate every wireless packet without sending anything or stopping L-Connect.
+The previous `--wireless` dry run and `--wireless --send` real-hardware forms remain accepted.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
 
 ```bash
-illuminate serve --open                                  # preview only
-illuminate serve sakura-music --wireless                 # dry run: validates packets, sends nothing
-illuminate serve sakura-music --wireless --send          # real lights (L-Connect stopped)
-illuminate serve pink-nebula --host 0.0.0.0              # also reachable from the LAN (Home Assistant)
+illuminate serve --open                                  # real lights (default)
+illuminate serve sakura-music --dry-run                  # validates packets, sends nothing
+illuminate serve sakura-music --preview-only             # control site and preview only
+illuminate serve pink-nebula --host 0.0.0.0              # real lights, also reachable from the LAN
 ```
 
+`--host` only changes who can reach the site; it does not change the real-lights default.
 From another machine, open the site by the PC's IP address (`http://192.168.1.20:8765`), never by its hostname: a hostname URL is refused.
 
 LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 
-The shortcut does all of it: closes L-Connect, runs the site on the real PC, and restores L-Connect when you press Ctrl+C.
+The shortcut selects Cyberpunk by default and opens the site while `illuminate serve` performs the same L-Connect handoff.
 It asks for admin once.
 ```powershell
 .\scripts\lights.ps1                 # Cyberpunk

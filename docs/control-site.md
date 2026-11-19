@@ -42,8 +42,8 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   - `fps`.
   To be saved the same way as colours; not built yet, so these stay live-only while Save writes palette colours alone.
   On real hardware, the wireless output may limit how fast changes show; measure it and show the real limit in the UI.
-- **Output toggle**: preview by default.
-  Real hardware (`wireless` output) needs a confirm click and refuses to start while L-Connect is running.
+- **Output mode**: real wireless hardware by default, with explicit CLI options for preview-only and packet-validating dry-run operation.
+  Sending temporarily stops L-Connect and restores it when the server exits.
 - **Look**: Blade Runner / cyberpunk, high-contrast neon, animated, mouse-reactive (glow that follows the cursor, tilt, magnetic buttons).
 
 ### v2

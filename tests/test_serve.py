@@ -71,6 +71,13 @@ def dry_wireless(devices, *args, **kwargs):
     return out
 
 
+def recording_wireless(calls):
+    def make(devices, *args, **kwargs):
+        calls.append(kwargs["send"])
+        return dry_wireless(devices, *args, **kwargs)
+    return make
+
+
 def _capture_error(errors, fn, *args):
     try:
         fn(*args)
@@ -966,6 +973,72 @@ def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, pr
     assert status == 200 and json.loads(body)["profile"] == "sakura-frost"
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected_send"),
+    [
+        ([], [True]),
+        (["--preview-only"], []),
+        (["--dry-run"], [False]),
+        (["--wireless"], [False]),
+        (["--wireless", "--send"], [True]),
+    ],
+)
+def test_serve_output_modes(extra, expected_send, monkeypatch, capsys):
+    from podle.cli import main
+
+    calls = []
+    monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless(calls))
+    assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 0
+    assert calls == expected_send
+    output = capsys.readouterr().out
+    if expected_send == [True]:
+        assert "SENDING to hardware" in output
+    elif expected_send == [False]:
+        assert "dry run" in output
+    else:
+        assert "wireless ->" not in output
+
+
+def test_real_serve_relaunches_as_admin_before_running(monkeypatch):
+    from podle.cli import main
+
+    relaunched = []
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True, raising=False)
+    monkeypatch.setattr("podle.cli._is_admin", lambda: False, raising=False)
+    monkeypatch.setattr(
+        "podle.cli._relaunch_elevated", lambda argv: relaunched.append(argv) or 0, raising=False
+    )
+    monkeypatch.setattr(
+        "podle.control.Controller.run",
+        lambda *args, **kwargs: pytest.fail("unelevated serve must not open outputs"),
+    )
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 0
+    assert relaunched == [["serve", "--duration", "0.01", "--port", "0"]]
+
+
+def test_real_serve_restores_lconnect_after_run_failure(monkeypatch, capsys):
+    from podle.cli import main
+
+    handoff = []
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True, raising=False)
+    monkeypatch.setattr("podle.cli._is_admin", lambda: True, raising=False)
+    monkeypatch.setattr(
+        "podle.cli._run_powershell",
+        lambda script, action: handoff.append(action),
+        raising=False,
+    )
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("upload failed")
+
+    monkeypatch.setattr("podle.control.Controller.run", fail)
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    assert handoff == ["stop L-Connect", "restore L-Connect"]
+    assert "upload failed" in capsys.readouterr().err
+
+
 def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypatch, capsys):
     from podle.cli import main
 
@@ -977,7 +1050,10 @@ def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypat
     assert "Traceback" not in output.err
 
 
-def test_explicit_unusable_wireless_profile_is_not_substituted(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("extra", [[], ["--wireless"]])
+def test_explicit_unusable_wireless_profile_is_not_substituted(
+    tmp_path, monkeypatch, capsys, extra
+):
     from podle.cli import main
 
     (tmp_path / "sakura-frost.toml").write_text(
@@ -986,7 +1062,9 @@ def test_explicit_unusable_wireless_profile_is_not_substituted(tmp_path, monkeyp
     (tmp_path / "working.toml").write_text('theme = "sakura_frost"\n')
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
-    assert main(["serve", "sakura-frost", "--wireless", "--duration", "0.01", "--port", "0"]) == 1
+    assert main([
+        "serve", "sakura-frost", "--duration", "0.01", "--port", "0", *extra
+    ]) == 1
     output = capsys.readouterr()
     assert "match no device" in output.err
     assert "Traceback" not in output.err

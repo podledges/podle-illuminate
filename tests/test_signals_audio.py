@@ -1,5 +1,7 @@
 """Audio analysis on synthetic sound, plus app-level and focus signals with faked inputs."""
 
+import sys
+
 import numpy as np
 import pytest
 
@@ -142,6 +144,7 @@ def test_focus_maps_exe_to_group():
     assert sig.current == "notepad.exe"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="foreground window probe is Windows-only")
 def test_real_foreground_probe_returns_a_name():
     from podle.signals.focus import foreground_exe
 
