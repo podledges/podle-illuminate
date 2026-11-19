@@ -5,6 +5,7 @@ import http.client
 import json
 import threading
 import time
+import tomllib
 import tracemalloc
 
 import numpy as np
@@ -22,6 +23,7 @@ from podle.outputs.wireless import (
 from podle.serve import SiteServer
 from podle.signals import make_signal
 from podle.signals.fake_audio import FakeAudio
+from podle.themes import load_theme
 from podle.wireless.transport import DryRunTransport
 
 from test_wireless_output import fake_registry
@@ -651,7 +653,10 @@ def test_api_lists_profiles_with_palettes(site):
     assert status == 200 and {p["slug"] for p in profiles} == set(list_profiles())
     active = [p for p in profiles if p["active"]]
     assert [p["slug"] for p in active] == ["sakura-frost"]
-    assert all(c.startswith("#") for p in profiles for c in p["palette"])
+    assert all(c.startswith("#") for p in profiles for c in p["palette"].values())
+    # The tile band is the rendered palette: theme defaults merged with the profile's own [palette].
+    calm = next(p for p in profiles if p["slug"] == "voice-calm")
+    assert calm["palette"] == load_theme("glacier_aurora").PALETTE
 
 
 def test_api_switch_and_masters(site):
@@ -794,7 +799,7 @@ def test_api_malformed_profile_does_not_break_catalog_or_active_state(site, prof
     status, body = request(site, "GET", "/api/profiles")
     profiles = {p["slug"]: p for p in json.loads(body)}
     assert status == 200
-    assert profiles[slug]["error"] and profiles[slug]["palette"] == []
+    assert profiles[slug]["error"] and profiles[slug]["palette"] == {}
     assert profiles["sakura-frost"]["active"]  # loaded state survives a bad edit on disk
     assert "error" not in profiles["glacier-aurora"]
     status, body = request(site, "POST", "/api/profile", {"slug": slug})
@@ -919,3 +924,151 @@ def test_http_switch_renders_in_install_tick_without_restart(devices, monkeypatc
         ctl.close()
     assert not thread.is_alive()
     assert lifecycle == ["open", "close"]
+
+
+# --- palette editor --------------------------------------------------------------
+
+def _pump(devices):
+    return next(d for d in devices if d.kind == "pump")
+
+
+def test_set_palette_applies_live_and_writes_nothing(devices, profile_files):
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    pump = _pump(devices)
+    ctl.engine.tick(0.0)
+    was = ctl.engine.frames[pump.name].copy()
+    before = (profile_files / "sakura-frost.toml").read_bytes()
+
+    ctl.set_palette("sakura-frost", {"cyan": "#FF0000"})
+
+    ctl.engine.tick(0.1)
+    now = ctl.engine.frames[pump.name]
+    assert now[:, 0].min() > now[:, 1].max() and now[:, 0].min() > now[:, 2].max()
+    assert not (now == was).all()
+    assert ctl.state()["colors"] == {"white": "#FFF1E6", "pink": "#FF9ED8", "cyan": "#FF0000"}
+    assert (profile_files / "sakura-frost.toml").read_bytes() == before
+    preview.close()
+    ctl.close()
+
+
+def test_save_palette_is_a_no_op_for_a_profile_with_no_palette_section(devices, tmp_path, monkeypatch):
+    """voice-calm has no [palette] at all; Save must not fail just because there's nothing to save."""
+    source = profiles_dir()
+    (tmp_path / "voice-calm.toml").write_bytes((source / "voice-calm.toml").read_bytes())
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    before = (tmp_path / "voice-calm.toml").read_bytes()
+    ctl, preview = make_controller(devices)
+    ctl.switch("voice-calm")
+
+    ctl.save_palette("voice-calm")
+
+    assert (tmp_path / "voice-calm.toml").read_bytes() == before
+    preview.close()
+    ctl.close()
+
+
+def test_set_palette_rejects_an_unknown_colour(devices):
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    with pytest.raises(ValueError, match="gold"):
+        ctl.set_palette("sakura-frost", {"gold": "#FFD700"})
+    preview.close()
+    ctl.close()
+
+
+def test_set_palette_ignores_a_request_for_a_profile_no_longer_active(devices):
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    ctl.switch("glacier-aurora")
+    ctl.set_palette("sakura-frost", {"cyan": "#FF0000"})  # a newer switch already won; no error, no effect
+    assert ctl.profile.slug == "glacier-aurora"
+    preview.close()
+    ctl.close()
+
+
+def test_save_palette_refuses_when_not_the_active_profile(devices, profile_files):
+    before = (profile_files / "glacier-aurora.toml").read_bytes()
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    with pytest.raises(ValueError, match="active profile"):
+        ctl.save_palette("glacier-aurora")
+    assert (profile_files / "glacier-aurora.toml").read_bytes() == before
+    preview.close()
+    ctl.close()
+
+
+def test_save_palette_writes_only_the_palette_colours(devices, profile_files):
+    frost = profile_files / "sakura-frost.toml"
+    frost.write_text(frost.read_text(encoding="utf-8") + '\n[vendor]\nsecret = "keep"\n', encoding="utf-8")
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    ctl.set_palette("sakura-frost", {"cyan": "#112233"})
+
+    ctl.save_palette("sakura-frost")
+
+    text = frost.read_text(encoding="utf-8")
+    data = tomllib.loads(text)
+    assert data["palette"]["cyan"] == "#112233"
+    assert data["palette"]["white"] == "#FFF1E6"
+    assert data["vendor"]["secret"] == "keep"
+    assert "# warm white" in text  # a comment on a colour we did not change survives
+    preview.close()
+    ctl.close()
+
+
+def test_api_palette_preview_and_save(site, profile_files):
+    frost = profile_files / "sakura-frost.toml"
+    frost_before = frost.read_bytes()
+    glacier_before = (profile_files / "glacier-aurora.toml").read_bytes()
+
+    status, body = request(site, "POST", "/api/palette", {"slug": "sakura-frost", "colors": {"cyan": "#112233"}})
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["colors"] == {"white": "#FFF1E6", "pink": "#FF9ED8", "cyan": "#112233"}
+    assert frost.read_bytes() == frost_before  # nothing saved yet
+
+    status, body = request(site, "POST", "/api/save", {"slug": "sakura-frost"})
+    payload = json.loads(body)
+    assert status == 200 and payload["profile"] == "sakura-frost"
+    data = tomllib.loads(frost.read_text(encoding="utf-8"))
+    assert data["palette"]["cyan"] == "#112233"
+    assert (profile_files / "glacier-aurora.toml").read_bytes() == glacier_before
+
+
+def test_api_palette_rejects_unknown_colour(site):
+    status, body = request(site, "POST", "/api/palette", {"slug": "sakura-frost", "colors": {"gold": "#FFD700"}})
+    assert status == 400 and "gold" in json.loads(body)["error"]
+
+
+def test_api_save_refuses_a_profile_that_is_not_active(site, profile_files):
+    status, body = request(site, "POST", "/api/save", {"slug": "glacier-aurora"})
+    assert status == 400 and "active profile" in json.loads(body)["error"]
+
+
+def test_api_save_refuses_an_unsupported_palette_form(site, profile_files):
+    frost = profile_files / "sakura-frost.toml"
+    frost.write_text(
+        'name = "Sakura Frost"\ntheme = "sakura_frost"\nsignals = ["clock"]\n\n'
+        '[palette]\nwhite = ["#FFF1E6"]\npink = "#FF9ED8"\ncyan = "#5CE1E6"\n',
+        encoding="utf-8",
+    )
+    before = frost.read_bytes()
+    status, body = request(site, "POST", "/api/save", {"slug": "sakura-frost"})
+    assert status == 400
+    assert frost.read_bytes() == before
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/palette", {"slug": "sakura-frost", "colors": {}}),
+    ("/api/palette", {"slug": "sakura-frost"}),
+    ("/api/palette", {"colors": {"cyan": "#FF0000"}}),
+    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": 5}}),
+    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": None}}),
+    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": ["#FF0000"]}}),
+    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": "not a colour"}}),
+    ("/api/save", {}),
+])
+def test_api_palette_and_save_reject_bad_input(site, path, body):
+    status, _ = request(site, "POST", path, body)
+    assert status == 400

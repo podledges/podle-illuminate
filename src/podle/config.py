@@ -11,7 +11,8 @@ from pathlib import Path
 import numpy as np
 
 KINDS = ("pump", "fans", "strimer")
-_HEX = re.compile(r"^#?([0-9a-fA-F]{6})$")
+_HEX = re.compile(r"^#([0-9a-fA-F]{6})\Z")  # the one colour form the palette rewriter can write back
+_COLOR_LINE = re.compile(r'^(\s*)([A-Za-z0-9_-]+)(\s*=\s*)(["\'])#([0-9A-Fa-f]{6})\4(.*)$')  # TOML bare key
 
 
 def home() -> Path:
@@ -22,11 +23,98 @@ def home() -> Path:
 
 def hex_to_rgb(value: str) -> np.ndarray:
     """'#FF9ED8' -> float32 [255, 158, 216]."""
-    m = _HEX.match(value.strip())
+    m = _HEX.match(value) if isinstance(value, str) else None
     if not m:
         raise ValueError(f"not a #RRGGBB colour: {value!r}")
     h = m.group(1)
     return np.array([int(h[i : i + 2], 16) for i in (0, 2, 4)], np.float32)
+
+
+def rgb_to_hex(rgb) -> str:
+    """float32 [255, 158, 216] -> '#FF9ED8'."""
+    return "#" + "".join(f"{int(c):02X}" for c in rgb)
+
+
+class PaletteRewriteError(ValueError):
+    """A profile's [palette] section isn't the simple quoted-hex form this rewriter understands."""
+
+
+def _is_table(line: str) -> bool:
+    return line.lstrip().startswith("[")
+
+
+def _palette_header(line: str) -> bool:
+    body = line.strip()
+    if not body.startswith("[palette]"):
+        return False
+    rest = body[len("[palette]") :].strip()
+    return rest == "" or rest.startswith("#")
+
+
+def _newline(line: str) -> str:
+    if line.endswith("\r\n"):
+        return "\r\n"
+    return "\n" if line.endswith("\n") else ""
+
+
+def update_palette_text(text: str, colors: dict[str, str]) -> str:
+    """Rewrite the given `[palette]` colours in place, keeping every other line, comment, and key.
+
+    Each colour must already be a `key = "#RRGGBB"` (or single-quoted) line in a `[palette]` table;
+    raises `PaletteRewriteError` instead of guessing when a value is in any other TOML form.
+    """
+    if not colors:
+        return text
+    try:
+        tomllib.loads(text)  # refuse to touch a file we can't parse; the rewrite itself is line-based
+    except tomllib.TOMLDecodeError as e:
+        raise PaletteRewriteError(f"profile is not valid TOML: {e}") from e
+    lines = text.splitlines(keepends=True)
+    header = next((i for i, line in enumerate(lines) if _palette_header(line)), None)
+    if header is None:
+        raise PaletteRewriteError("no [palette] table found; refusing to rewrite")
+    end = next((i for i in range(header + 1, len(lines)) if _is_table(lines[i])), len(lines))
+    rows: dict[str, tuple[int, re.Match]] = {}
+    for i in range(header + 1, end):
+        m = _COLOR_LINE.match(lines[i].rstrip("\r\n"))
+        if m:
+            rows[m.group(2)] = (i, m)
+    missing = sorted(key for key in colors if key not in rows)
+    if missing:
+        raise PaletteRewriteError(
+            f"palette colour(s) {', '.join(missing)} aren't simple \"#RRGGBB\" lines; refusing to rewrite"
+            ' - each needs a bare key and a quoted "#RRGGBB" value in the profile file, then save again'
+        )
+    for key, value in colors.items():
+        i, m = rows[key]
+        hexpart = _HEX.match(value)
+        if not hexpart:
+            raise PaletteRewriteError(
+                f'palette colour {key} is {value!r}, not a "#RRGGBB" value; refusing to rewrite'
+            )
+        lines[i] = (
+            f"{m.group(1)}{key}{m.group(3)}{m.group(4)}#{hexpart.group(1).upper()}{m.group(4)}{m.group(6)}"
+            f"{_newline(lines[i])}"
+        )
+    return "".join(lines)
+
+
+def save_profile_palette(slug: str, colors: dict[str, str]) -> None:
+    """Overwrite only the `[palette]` colours in `profiles/<slug>.toml`; every other line stays."""
+    path = profiles_dir() / f"{slug}.toml"
+    if not path.is_file():
+        raise FileNotFoundError(f"no profile file {slug!r} to save")
+    if not colors:
+        return
+    with path.open("r", encoding="utf-8", newline="") as f:  # keep the file's own line endings
+        updated = update_palette_text(f.read(), colors)
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp.write_bytes(updated.encode("utf-8"))
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 @dataclass(eq=False)
@@ -128,11 +216,17 @@ def load_profile(name_or_path: str | Path) -> Profile:
     fps = float(data.get("fps", 30))
     if fps <= 0:
         raise ValueError(f"{path}: fps must be positive")
+    palette = {}
+    for key, value in data.get("palette", {}).items():
+        try:
+            palette[key] = hex_to_rgb(value)
+        except ValueError as e:
+            raise ValueError(f'{path}: palette colour {key!r} must be a quoted "#RRGGBB" value: {e}') from e
     return Profile(
         slug=path.stem,
         name=data.get("name", path.stem),
         theme=data["theme"],
-        palette={k: hex_to_rgb(v) for k, v in data.get("palette", {}).items()},
+        palette=palette,
         params=dict(data.get("params", {})),
         signals=list(data.get("signals", ["clock"])),
         fps=fps,

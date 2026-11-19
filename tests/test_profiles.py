@@ -1,7 +1,18 @@
+import tomllib
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from podle.config import hex_to_rgb, list_profiles, load_profile
+from podle.config import (
+    PaletteRewriteError,
+    hex_to_rgb,
+    list_profiles,
+    load_profile,
+    rgb_to_hex,
+    save_profile_palette,
+    update_palette_text,
+)
 from podle.signals import SIGNALS
 from podle.themes import build_params, list_themes, load_theme
 
@@ -64,3 +75,258 @@ def test_bad_inputs(tmp_path):
         load_profile(bad)
     with pytest.raises(ValueError):
         load_theme("os")
+
+
+# --- palette rewriter ------------------------------------------------------------
+
+SAMPLE = (
+    '# Sakura Frost: the reference look.\n'
+    'name = "Sakura Frost"\n'
+    'theme = "sakura_frost"\n'
+    'signals = ["clock"]\n'
+    'fps = 30\n'
+    '\n'
+    '[palette]\n'
+    'white = "#FFF1E6"   # warm white\n'
+    "pink = '#FF9ED8'    # blush pink\n"
+    'cyan = "#5CE1E6"    # ice cyan\n'
+    'ice-blue = "#4FC3F7"\n'
+    '\n'
+    '[params]\n'
+    'fan_brightness = 0.6\n'
+)
+
+
+def test_rgb_to_hex_round_trips_with_hex_to_rgb():
+    for value in ("#FFF1E6", "#000000", "#5CE1E6"):
+        assert rgb_to_hex(hex_to_rgb(value)) == value
+
+
+def test_update_palette_text_rewrites_only_named_colours_and_keeps_everything_else():
+    out = update_palette_text(SAMPLE, {"cyan": "#112233"})
+    data = tomllib.loads(out)
+    assert data["palette"] == {
+        "white": "#FFF1E6", "pink": "#FF9ED8", "cyan": "#112233", "ice-blue": "#4FC3F7",
+    }
+    assert data["params"]["fan_brightness"] == 0.6
+    assert "# warm white" in out and "# blush pink" in out  # comments on untouched lines survive
+    assert "pink = '#FF9ED8'" in out  # the quote style of an untouched line is untouched too
+
+
+def test_update_palette_text_refuses_a_value_in_any_other_toml_form():
+    for bad_palette in (
+        '[palette]\nwhite = { r = 255, g = 241, b = 230 }\n',  # inline table
+        '[palette]\nwhite = ["#FFF1E6"]\n',  # array
+        'palette.white = "#FFF1E6"\n',  # dotted key, no [palette] table
+        '[palette]\nwhite = """#FFF1E6"""\n',  # multi-line basic string
+    ):
+        text = f'name = "x"\ntheme = "sakura_frost"\n{bad_palette}'
+        with pytest.raises(PaletteRewriteError):
+            update_palette_text(text, {"white": "#000000"})
+
+
+# The writer honours the same one #RRGGBB contract `_HEX` holds the reader to, so no spelling the
+# loader would reject can be persisted, and no malformed value can land on a working profile.
+@pytest.mark.parametrize("value", ["FFF1E6", "not a colour", " #FFF1E6 ", "#FFF1E", ""])
+def test_save_refuses_a_value_that_is_not_the_documented_form(value, tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "sakura-frost.toml"
+    path.write_text(SAMPLE, encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(PaletteRewriteError, match="cyan"):
+        save_profile_palette("sakura-frost", {"cyan": value})
+
+    assert path.read_bytes() == before  # the working profile is never overwritten with a bad value
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["palette"]["cyan"] == "#5CE1E6"
+    assert list(tmp_path.glob(".*")) == []
+
+
+def test_update_palette_text_refuses_a_colour_not_in_the_file():
+    with pytest.raises(PaletteRewriteError, match="gold") as refusal:
+        update_palette_text(SAMPLE, {"cyan": "#000000", "gold": "#FFD700"})
+    assert "bare key" in str(refusal.value)  # the refusal names the edit that makes Save work
+
+
+# TOML's bare-key grammar is `[A-Za-z0-9_-]+`, and load_profile accepts every one of these,
+# so Save has to be able to rewrite them all rather than refusing a profile it happily renders.
+@pytest.mark.parametrize("key", ["ice_blue", "ice-blue", "2cool", "-x", "ICE", "a-b_c-9"])
+def test_update_palette_text_rewrites_every_toml_bare_key(key):
+    text = f'theme = "sakura_frost"\n\n[palette]\n{key} = "#4FC3F7"   # a comment\n'
+    assert tomllib.loads(text)["palette"] == {key: "#4FC3F7"}  # the loader's view, independently
+
+    out = update_palette_text(text, {key: "#112233"})
+
+    assert tomllib.loads(out)["palette"] == {key: "#112233"}
+    assert "# a comment" in out
+
+
+def test_update_palette_text_refuses_a_quoted_key_without_advising_invalid_toml():
+    """A quoted key is loadable but outside the rewriter's contract; the refusal must stay honest."""
+    text = 'theme = "sakura_frost"\n\n[palette]\n"ice blue" = "#4FC3F7"\n'
+    assert tomllib.loads(text)["palette"] == {"ice blue": "#4FC3F7"}
+
+    with pytest.raises(PaletteRewriteError, match="ice blue") as refusal:
+        update_palette_text(text, {"ice blue": "#112233"})
+
+    assert 'ice blue = "#RRGGBB"' not in str(refusal.value)  # that line would not even parse as TOML
+    assert "bare key" in str(refusal.value)
+
+
+def test_update_palette_text_with_no_colours_is_a_no_op_even_without_a_palette_table():
+    text = 'name = "x"\ntheme = "voice_calm"\nsignals = ["clock"]\n'
+    assert update_palette_text(text, {}) == text
+
+
+def test_update_palette_text_refuses_invalid_toml():
+    with pytest.raises(PaletteRewriteError):
+        update_palette_text("not [ valid toml", {"white": "#000000"})
+
+
+def test_save_profile_palette_round_trips_through_the_file(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    (tmp_path / "sakura-frost.toml").write_text(SAMPLE, encoding="utf-8")
+
+    save_profile_palette("sakura-frost", {"cyan": "#112233", "ice-blue": "#0A0B0C"})
+
+    text = (tmp_path / "sakura-frost.toml").read_text(encoding="utf-8")
+    data = tomllib.loads(text)
+    assert data["palette"]["cyan"] == "#112233"
+    assert data["palette"]["ice-blue"] == "#0A0B0C"
+    assert data["palette"]["white"] == "#FFF1E6"
+    assert data["params"]["fan_brightness"] == 0.6
+    assert "# warm white" in text
+    assert b"\r" not in (tmp_path / "sakura-frost.toml").read_bytes()  # an LF file stays LF
+    assert list(tmp_path.glob(".*")) == []  # the atomic-write temp file is cleaned up
+
+
+def test_save_profile_palette_keeps_a_windows_files_crlf_line_endings(tmp_path, monkeypatch):
+    """Save rewrites only the [palette] colour values, so a CRLF-authored profile stays CRLF."""
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "windows.toml"
+    path.write_bytes(SAMPLE.replace("\n", "\r\n").encode("utf-8"))
+
+    save_profile_palette("windows", {"cyan": "#112233"})
+
+    raw = path.read_bytes()
+    assert raw.count(b"\r\n") == SAMPLE.count("\n")
+    assert b"\n" not in raw.replace(b"\r\n", b"")  # no line was silently converted to bare LF
+    assert tomllib.loads(raw.decode("utf-8"))["palette"]["cyan"] == "#112233"
+
+
+def test_save_profile_palette_does_not_add_a_newline_the_file_never_had(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "tail.toml"
+    path.write_bytes(b'theme = "sakura_frost"\n[palette]\ncyan = "#5CE1E6"')  # no trailing newline
+
+    save_profile_palette("tail", {"cyan": "#112233"})
+
+    assert path.read_bytes() == b'theme = "sakura_frost"\n[palette]\ncyan = "#112233"'
+
+
+def test_save_profile_palette_leaves_the_file_untouched_when_it_refuses(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "odd.toml"
+    path.write_text('name = "x"\ntheme = "sakura_frost"\n[palette]\nwhite = ["#FFF1E6"]\n', encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(PaletteRewriteError):
+        save_profile_palette("odd", {"white": "#000000"})
+
+    assert path.read_bytes() == before
+    assert list(tmp_path.glob(".*")) == []
+
+
+def test_save_profile_palette_leaves_no_temp_file_behind_when_the_write_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "sakura-frost.toml"
+    path.write_text(SAMPLE, encoding="utf-8")
+    before = path.read_bytes()
+    write_bytes = Path.write_bytes
+
+    def full_disk(self, data):
+        if self.name.startswith("."):  # the atomic-write temp file: half lands, then the disk fills up
+            write_bytes(self, data[: len(data) // 2])
+            raise OSError(28, "No space left on device")
+        return write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full_disk)
+    with pytest.raises(OSError):
+        save_profile_palette("sakura-frost", {"cyan": "#112233"})
+
+    assert path.read_bytes() == before
+    assert list(tmp_path.glob(".*")) == []
+
+
+# docs/control-site.md:21-24 states one colour contract - a quoted "#RRGGBB" value - and the loader
+# has to hold the same line, or the site offers an editable swatch whose Save can only ever fail.
+@pytest.mark.parametrize("value", ['"FFF1E6"', '" #FFF1E6 "'])
+def test_a_palette_value_the_rewriter_cannot_save_does_not_load_either(value, tmp_path):
+    text = f'theme = "sakura_frost"\n\n[palette]\nwhite = {value}\n'
+    path = tmp_path / "odd.toml"
+    path.write_text(text, encoding="utf-8")
+    assert tomllib.loads(text)["palette"]  # valid TOML: the colour contract is what rejects it
+
+    with pytest.raises(PaletteRewriteError):
+        update_palette_text(text, {"white": "#000000"})
+    with pytest.raises(ValueError, match="white"):
+        load_profile(path)
+
+
+# docs/control-site.md:25-29: a spelling TOML resolves to "#RRGGBB" but writes differently loads and
+# renders, and only Save refuses - the loader sees parsed values, never the source line.
+@pytest.mark.parametrize("value", ['"""#FFF1E6"""', "'''#FFF1E6'''", '"\\u0023FFF1E6"'])
+def test_a_colour_spelling_the_rewriter_cannot_write_still_loads_and_renders(value, tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "odd.toml"
+    path.write_text(
+        f'theme = "sakura_frost"\n\n[palette]\nwhite = {value}\npink = "#FF9ED8"\n', encoding="utf-8"
+    )
+    before = path.read_bytes()
+
+    assert load_profile(path).palette["white"].tolist() == [0xFF, 0xF1, 0xE6]  # editable swatch, Save on
+
+    with pytest.raises(PaletteRewriteError, match="white") as refusal:
+        save_profile_palette("odd", {"white": "#112233", "pink": "#FF9ED8"})
+
+    assert "pink" not in str(refusal.value)  # the refusal names the one line to rewrite, not all of them
+    assert "bare key" in str(refusal.value)
+    assert path.read_bytes() == before
+
+
+def test_the_documented_colour_form_both_loads_and_saves(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "ok.toml"
+    path.write_text('theme = "sakura_frost"\n\n[palette]\nwhite = "#FFF1E6"\n', encoding="utf-8")
+    assert load_profile(path).palette["white"].tolist() == [0xFF, 0xF1, 0xE6]
+
+    save_profile_palette("ok", {"white": "#0A0B0C"})
+
+    assert load_profile(path).palette["white"].tolist() == [0x0A, 0x0B, 0x0C]
+
+
+@pytest.mark.parametrize("value", ["FFF1E6", " #FFF1E6 ", "#FFF1E6\n", "#fff1e", "", None, 5])
+def test_hex_to_rgb_takes_only_the_documented_form(value):
+    with pytest.raises(ValueError):
+        hex_to_rgb(value)
+
+
+def test_save_profile_palette_with_no_colours_does_not_touch_the_file(tmp_path, monkeypatch):
+    """A profile with no [palette] (voice-calm) has nothing to write, so the file is left alone."""
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    path = tmp_path / "voice-calm.toml"
+    path.write_text('name = "x"\ntheme = "voice_calm"\nsignals = ["clock"]\n', encoding="utf-8")
+    before = path.stat()
+
+    save_profile_palette("voice-calm", {})
+
+    after = path.stat()
+    assert after.st_ino == before.st_ino  # os.replace swaps the inode; nothing should have replaced it
+    assert after.st_mtime_ns == before.st_mtime_ns
+    assert list(tmp_path.glob(".*")) == []
+
+
+def test_save_profile_palette_requires_an_existing_file(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
+    with pytest.raises(FileNotFoundError):
+        save_profile_palette("no-such-profile", {"white": "#000000"})

@@ -2,7 +2,7 @@
 
 A local website for switching and tweaking lighting profiles across every L-Connect device in the case.
 Decided in a grilling session on 2026-10-29.
-Status: the web scaffold, `illuminate serve`, and profile switching (#3–#5) are built; palette editing (#6) and later issues remain planned.
+Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), and palette editing (#6) are built; later issues remain planned.
 
 ## Goal
 - One place to switch profiles, adjust their colours, and see the case light up.
@@ -13,8 +13,24 @@ Status: the web scaffold, `illuminate serve`, and profile switching (#3–#5) ar
 
 ### v1
 - **Profile switcher**: lists `profiles/*.toml` and swaps the running profile instantly, with no restart.
-- **Colour tweaks**: edit a profile's palette with live feedback.
-  Nothing is saved until **Save** (overwrites the profile) or **Save as…** (writes a new `profiles/<name>.toml`).
+- **Colour tweaks**: the active profile's `[palette]` entries show as clickable swatches; a colour
+  picker edits one live.
+  Nothing is saved until **Save**, which overwrites only the `[palette]` section of that profile's file.
+  No Save as, new-profile creation, snapshots, versioning, or undo; no editing of params, signals,
+  fps, or anything beyond palette colours.
+  The TOML rewriter only understands a simple `key = "#RRGGBB"` line per colour, where `key` is a
+  TOML bare key (letters, digits, `_`, `-`) and the value is quoted with either `"` or `'`, whichever
+  the line already uses; a quoted key, or a value in any other form (an array,
+  inline table, dotted key, …), makes Save refuse with a clear error instead of widening what the
+  rewriter understands.
+  Deliberate consequence: a spelling that TOML resolves to the same string but writes differently -
+  `"""#RRGGBB"""`, `'''#RRGGBB'''`, or an escaped `"#RRGGBB"` - loads and renders fine, and only
+  Save refuses, naming the colour to rewrite as a plain `key = "#RRGGBB"` line.
+  The loader sees parsed values, not source lines, so matching the two exactly would mean re-reading
+  the raw file at load time; the refusal is actionable, so that machinery is not worth it.
+  A profile with no `[palette]` of its own (it renders from its theme's defaults, like `voice-calm`)
+  has nothing to edit: the swatches are hidden and Save is disabled, rather than the site offering to
+  write a `[palette]` section that isn't there.
 - **Case preview**: a small drawing of the case with each fan group, the pump, and both Strimers in their real positions, lit by live frames.
   Replaces the full LED grid in `src/podle/outputs/preview.html` as the site's centrepiece.
 - **Behaviour controls**: one switch that turns audio reactivity on and off, plus live sliders for how the lights move.
@@ -24,7 +40,7 @@ Status: the web scaffold, `illuminate serve`, and profile switching (#3–#5) ar
   - Reaction intensity.
   - Theme speeds such as `fan_speed` and `pulse_speed`.
   - `fps`.
-  Saved the same way as colours.
+  To be saved the same way as colours; not built yet, so these stay live-only while Save writes palette colours alone.
   On real hardware, the wireless output may limit how fast changes show; measure it and show the real limit in the UI.
 - **Output toggle**: preview by default.
   Real hardware (`wireless` output) needs a confirm click and refuses to start while L-Connect is running.
@@ -52,8 +68,8 @@ Status: the web scaffold, `illuminate serve`, and profile switching (#3–#5) ar
 - Small JSON API, roughly:
   - `GET /api/profiles`: the profiles.
   - `POST /api/profile`: switch profile.
-  - `POST /api/palette`: live colour tweak.
-  - `POST /api/save`: save or save-as.
+  - `POST /api/palette`: live colour tweak (preview only, writes nothing).
+  - `POST /api/save`: write the active profile's live palette to its file.
   - `POST /api/output`: preview or wireless.
   - the existing frame stream: live colours for the case preview.
 - The device layout for the case preview lives in a data file (for example `case.toml`), not hard-coded in the page.
