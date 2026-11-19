@@ -68,8 +68,12 @@ PROXY_BUDGET = int(packets.MAX_COMPRESSED_LEN * 0.9)  # 10% margin, since zlib i
 
 
 def profile_loop(slug):
-    """A profile's real uploaded loop: its own [wireless] geometry, rendered free-running at 0.1 s
-    per frame - what WirelessOutput uploads with no tempo, and the longest span a loop can cover."""
+    """A profile's free-running loop: its own [wireless] geometry, the theme alone at 0.1 s per frame.
+
+    That is what WirelessOutput uploads for a profile with no tempo and no reactions. A tempo loop
+    stretches the interval (beats * 60 / bpm / frames) and `[[reaction]]` blocks compose on top of
+    the theme; neither is covered here.
+    """
     from podle.config import load_profile
     from podle.loop import fit_to_loop
     from podle.themes import build_params, load_theme
@@ -86,9 +90,10 @@ def profile_loop(slug):
 @pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
 @pytest.mark.parametrize("slug", list_profiles())
 def test_profile_loop_fits_device_cap(slug):
-    """Every checked-in profile's real uploaded loop must fit the devices' 12288-byte cap.
+    """Every checked-in profile's free-running loop must fit the devices' 12288-byte cap.
 
     The authoritative check: L-Connect's own codec, so it needs yuz.dll (Windows).
+    Covers the loop `profile_loop` builds, so reaction-free and at the free-running interval.
     """
     from podle.wireless.effect import compress_loop
 
@@ -103,7 +108,7 @@ def test_profile_loop_fits_device_cap(slug):
 
 @pytest.mark.parametrize("slug", list_profiles())
 def test_profile_loop_stays_within_proxy_size_budget(slug):
-    """A size budget that runs without yuz.dll, so a loop cannot grow out of range unnoticed.
+    """A size budget that runs without yuz.dll, so that loop cannot grow out of range unnoticed.
 
     zlib is a different codec, so this does not prove the device cap - only
     test_profile_loop_fits_device_cap does. It does catch a profile or theme whose loop suddenly

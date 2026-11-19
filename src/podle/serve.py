@@ -36,6 +36,7 @@ from podle.themes import load_theme
 MAX_BODY = 4096
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/site.css": ("site.css", "text/css; charset=utf-8")}
 LOOPBACK = frozenset({"127.0.0.1", "localhost"})
+# Python binds an empty host to every interface, exactly as "0.0.0.0" does, so both need a loopback URL.
 WILDCARD = frozenset({"", "0.0.0.0"})
 
 
