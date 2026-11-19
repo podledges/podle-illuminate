@@ -39,19 +39,27 @@ def _on_windows() -> bool:
     return sys.platform == "win32"
 
 
+def _ps_literal(value) -> str:
+    """A PowerShell single-quoted string; doubling the apostrophe is its only escape."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def _handoff_script(ready: Path, failure: Path, pid: int) -> str:
     """The whole privileged side of a run: stop L-Connect, report, then start it again at the end.
 
-    `Wait-Process` is what makes one consent enough. The helper outlives us, so whichever way this
-    process ends - Ctrl+C, a closed console, a kill - L-Connect and its curves come back.
+    `Wait-Process` is what makes one consent enough, and the `finally` is what makes the restore
+    unconditional: past the stop, L-Connect comes back whatever becomes of us - Ctrl+C, a closed
+    console, a kill, or a handshake directory deleted out from under the helper.
     """
     return (
         '$ErrorActionPreference = "Stop"\n'
         f"try {{{_LCONNECT_STOP}}}"
-        f" catch {{ $_ | Out-String | Set-Content -LiteralPath '{failure}'; exit 1 }}\n"
-        f"New-Item -ItemType File -Path '{ready}' | Out-Null\n"
+        f" catch {{ $_ | Out-String | Set-Content -LiteralPath {_ps_literal(failure)}; exit 1 }}\n"
+        "try {\n"
+        f"New-Item -ItemType File -Path {_ps_literal(ready)} -ErrorAction SilentlyContinue"
+        " | Out-Null\n"
         f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n"
-        f"{_LCONNECT_RESTORE}"
+        f"}} finally {{{_LCONNECT_RESTORE}}}\n"
     )
 
 
@@ -62,7 +70,7 @@ def _start_elevated_handoff(ready: Path, failure: Path, pid: int) -> None:
     outer = (
         '$ErrorActionPreference = "Stop"\n'
         "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList "
-        f"'-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'\n"
+        f"'-NoProfile','-NonInteractive','-EncodedCommand',{_ps_literal(encoded)}\n"
     )
     try:
         subprocess.run([*_POWERSHELL, outer], check=True)

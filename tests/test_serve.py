@@ -4,6 +4,7 @@ import gc
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -1120,13 +1121,35 @@ def test_handoff_launch_failure_names_a_reason_not_the_command(
     assert "EncodedCommand" not in message
 
 
+PS_LITERAL = re.compile(r"'(?:[^']|'')*'")
+
+
+def ps_literal_after(script, option):
+    """Read back one single-quoted PowerShell argument: '' inside a literal means one apostrophe."""
+    literal = PS_LITERAL.match(script, script.index(option) + len(option) + 1).group()
+    return literal[1:-1].replace("''", "'")
+
+
+@pytest.mark.parametrize("folder", ["handoff", "o'brien"])
+def test_handoff_script_quotes_every_path_it_is_given(tmp_path, folder):
+    """%TEMP% carries the account name, and `O'Brien` would otherwise end the literal early."""
+    from podle.cli import _handoff_script
+
+    ready, failure = tmp_path / folder / "ready", tmp_path / folder / "error.txt"
+    script = _handoff_script(ready, failure, os.getpid())
+    assert ps_literal_after(script, "-LiteralPath") == str(failure)
+    assert ps_literal_after(script, "-ItemType File -Path") == str(ready)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows has the PowerShell parser")
-def test_handoff_script_is_valid_powershell(tmp_path):
+@pytest.mark.parametrize("folder", ["handoff", "o'brien"])
+def test_handoff_script_is_valid_powershell(tmp_path, folder):
     """The generated script is a PowerShell contract; PowerShell's own parser is the oracle."""
     from podle.cli import _handoff_script
 
     script = tmp_path / "handoff.ps1"
-    script.write_text(_handoff_script(tmp_path / "ready", tmp_path / "error.txt", os.getpid()))
+    home = tmp_path / folder
+    script.write_text(_handoff_script(home / "ready", home / "error.txt", os.getpid()))
     check = (
         "$errors = $null\n"
         f"[System.Management.Automation.Language.Parser]::ParseFile('{script}', [ref]$null,"
@@ -1138,6 +1161,38 @@ def test_handoff_script_is_valid_powershell(tmp_path):
         capture_output=True, text=True,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the handoff script only runs on Windows")
+def test_handoff_restores_even_when_the_parent_drops_the_handshake(tmp_path, monkeypatch):
+    """docs/setup.md: past the stop, L-Connect comes back however the run ends.
+
+    Ctrl+C while the stop is still running unwinds the parent's `TemporaryDirectory`, so the
+    helper meets a handshake directory that no longer exists. Only the two service payloads are
+    substituted here - the control flow around them is the shipped one, and it must still restore.
+    """
+    from podle.cli import _handoff_script
+
+    restored = tmp_path / "restored"
+    monkeypatch.setattr("podle.cli._LCONNECT_STOP", "\nStart-Sleep -Milliseconds 100\n")
+    monkeypatch.setattr(
+        "podle.cli._LCONNECT_RESTORE",
+        f"\nSet-Content -LiteralPath '{restored}' -Value lights-back\n",
+    )
+    gone = tmp_path / "deleted-by-the-parent"
+    parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
+    try:
+        script = tmp_path / "handoff.ps1"
+        script.write_text(_handoff_script(gone / "ready", gone / "error.txt", parent.pid))
+        done = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(script)],
+            capture_output=True, text=True, timeout=120,
+        )
+    finally:
+        parent.wait()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert restored.read_text().strip() == "lights-back"
 
 
 def test_serve_drives_the_home_pointed_at_by_podle_home(tmp_path, monkeypatch, capsys):
