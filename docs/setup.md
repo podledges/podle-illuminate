@@ -68,6 +68,8 @@ illuminate serve sakura-music --wireless --send          # real lights (L-Connec
 illuminate serve pink-nebula --host 0.0.0.0              # also reachable from the LAN (Home Assistant)
 ```
 
+From another machine, open the site by the PC's IP address (`http://192.168.1.20:8765`), never by its hostname: a hostname URL is refused.
+
 LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 
 The shortcut does all of it: closes L-Connect, runs the site on the real PC, and restores L-Connect when you press Ctrl+C.

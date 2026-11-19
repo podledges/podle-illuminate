@@ -38,6 +38,11 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/site.css": ("site.c
 LOOPBACK = frozenset({"127.0.0.1", "localhost"})
 # Python binds an empty host to every interface, exactly as "0.0.0.0" does, so both need a loopback URL.
 WILDCARD = frozenset({"", "0.0.0.0"})
+FORBIDDEN = (
+    b"forbidden: this site answers only to a loopback name or to this PC's IP address,"
+    b" and only to pages from that same address.\n"
+    b"From another machine, open it by the PC's IP address - a hostname URL is always refused.\n"
+)
 
 
 def profile_summaries(active: str | None) -> list[dict]:
@@ -201,7 +206,7 @@ class _SiteHandler(_Handler):
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
         if not self.server.allows(host) or (origin is not None and origin.removeprefix("http://") != host):
-            self._reply(403, "text/plain", b"forbidden")
+            self._reply(403, "text/plain", FORBIDDEN)
             return False
         return True
 

@@ -871,6 +871,15 @@ def test_api_lan_bind_trusts_ip_literals_only(lan_site):
     assert lan_site.controller.masters.brightness == 1.0
 
 
+def test_lan_bind_refusal_tells_the_browser_to_use_the_ip(lan_site):
+    """Browsing to http://podleputer:8765 must explain the refusal, not just say "forbidden"."""
+    port = lan_site._server.server_address[1]
+    status, body = request(lan_site, "GET", "/", headers={"Host": f"podleputer:{port}"})
+    assert status == 403
+    assert b"IP address" in body and b"hostname" in body
+    assert b"podleputer" not in body  # never echo the rejected Host back into the page
+
+
 def test_printed_url_connects_for_both_binds(site, lan_site):
     """The URL `illuminate serve` prints and opens has to be routable, so never the wildcard."""
     assert site.url == f"http://127.0.0.1:{site._server.server_address[1]}/"
