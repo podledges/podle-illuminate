@@ -3,7 +3,10 @@
 import gc
 import http.client
 import json
+import os
+import re
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -29,11 +32,6 @@ from podle.themes import load_theme
 from podle.wireless.transport import DryRunTransport
 
 from test_wireless_output import fake_registry
-
-# L-Connect 3's executable (CLAUDE.md records its install path) and tasklist's documented
-# empty-result banner, both named here rather than imported so the oracle stays independent.
-LCONNECT_EXE = "L-Connect 3.exe"
-NO_SUCH_TASK = "INFO: No tasks are running which match the specified criteria.\n"
 
 
 class StubSignal(FakeAudio):
@@ -1014,26 +1012,17 @@ def test_serve_refuses_both_mode_flags_at_once():
 
 
 @pytest.mark.parametrize("extra", [[], ["--preview-only"], ["--dry-run"]])
-def test_serve_runs_unelevated_and_never_touches_lconnect(extra, monkeypatch):
-    """The Home Assistant command of docs/home-assistant.md, on the Windows path.
+def test_serve_keeps_the_control_api_unelevated(extra, monkeypatch, elevated_handoffs):
+    """The Home Assistant command of docs/home-assistant.md: only the handoff may be privileged.
 
     The API answers from this very process, so nothing relaunched the site behind a UAC prompt,
-    and the only command the run may spawn is the read-only `tasklist` query: stopping, starting
-    or killing L-Connect belongs to scripts/lights.ps1, never to serve.
+    and the only privileged work the whole run asks for is the one L-Connect handoff.
     """
     import podle.serve
     from podle.cli import main
 
     monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
     monkeypatch.setattr("podle.cli._on_windows", lambda: True)
-
-    spawned = []
-
-    def record(cmd, **kwargs):
-        spawned.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, 0, NO_SUCH_TASK, "")
-
-    monkeypatch.setattr("podle.cli.subprocess.run", record)
 
     sites = []
     real_site, real_run = podle.serve.SiteServer, Controller.run
@@ -1056,68 +1045,179 @@ def test_serve_runs_unelevated_and_never_touches_lconnect(extra, monkeypatch):
     assert main(argv) == 0
     [(status, body)] = answered
     assert status == 200 and json.loads(body)["profile"] == "pink-nebula"
-    assert spawned == ([] if extra else [["tasklist.exe", "/FI", f"IMAGENAME eq {LCONNECT_EXE}", "/NH"]])
+    assert [pid for pid, _ in elevated_handoffs] == ([] if extra else [os.getpid()])
 
 
-@pytest.mark.parametrize(
-    ("extra", "running", "warned"),
-    [
-        ([], True, True),
-        ([], False, False),
-        (["--dry-run"], True, False),
-        (["--preview-only"], True, False),
-    ],
-)
-def test_serve_warns_but_still_starts_when_lconnect_holds_the_devices(
-    extra, running, warned, monkeypatch, capsys
+@pytest.mark.parametrize("already_stopped", [False, True])
+def test_handoff_restores_lconnect_only_when_this_run_stopped_it(
+    already_stopped, monkeypatch, elevated_handoffs
 ):
-    """CLAUDE.md forbids driving the devices while L-Connect has them, and serve cannot stop it.
+    """A run that found L-Connect already down must not start it under whoever stopped it.
 
-    So it says so once and carries on - the probe never gates startup, and a dry run or a
-    preview-only run contends with nothing and stays quiet.
+    That is the live-run collision: `scripts/lights.ps1` holds the dongle, a second command
+    starts, and its helper would otherwise restart L-Connect on top of the first run.
     """
     from podle.cli import main
 
     monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
     monkeypatch.setattr("podle.cli._on_windows", lambda: True)
-    monkeypatch.setattr("podle.cli._lconnect_running", lambda: running)
-    assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 0
-    err = capsys.readouterr().err
-    assert err.count("warning:") == (1 if warned else 0)
-    assert ("scripts/lights.ps1" in err) is warned
+    monkeypatch.setattr(
+        "podle.wireless.transport.running_lconnect_processes",
+        lambda: [] if already_stopped else ["L-Connect 3", "L-Connect-Service"],
+    )
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 0
+    assert elevated_handoffs == [(os.getpid(), not already_stopped)]
 
 
-@pytest.mark.parametrize(
-    ("listed", "running"),
-    [
-        (NO_SUCH_TASK, False),
-        (f"{LCONNECT_EXE}                8642 Console                    1    104,120 K\n", True),
-    ],
-)
-def test_lconnect_probe_reads_tasklist_without_changing_anything(listed, running, monkeypatch):
-    """`tasklist /NH` prints one row per match, or its "No tasks" banner - and nothing else."""
-    from podle.cli import _lconnect_running
+def test_second_serve_is_refused_before_it_can_touch_the_dongle(monkeypatch, capsys):
+    """CLAUDE.md: never run our wireless output and L-Connect at once, so never two serves."""
+    from podle.cli import _claim_serve_lock, main
 
-    spawned = []
-
-    def record(cmd, **kwargs):
-        spawned.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, 0 if running else 1, listed, "")
-
-    monkeypatch.setattr("podle.cli.subprocess.run", record)
-    assert _lconnect_running() is running
-    assert spawned == [["tasklist.exe", "/FI", f"IMAGENAME eq {LCONNECT_EXE}", "/NH"]]
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
+    monkeypatch.setattr(
+        "podle.cli._lconnect_handoff",
+        lambda enabled: pytest.fail("a refused serve must not reach the handoff"),
+    )
+    held = _claim_serve_lock()
+    try:
+        assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    finally:
+        os.close(held)
+    assert "already running" in capsys.readouterr().err
+    os.close(_claim_serve_lock())  # the holder let go, so the next serve may have it
 
 
-def test_lconnect_probe_is_quiet_where_tasklist_does_not_exist(monkeypatch):
-    """Serve must start anywhere; a missing probe is not a reason to refuse to drive the lights."""
-    from podle.cli import _lconnect_running
+def test_handoff_failure_leaves_the_site_closed(monkeypatch, capsys):
+    """Fail-closed: the helper could not take the dongle, so nothing is served and nothing drives."""
+    import podle.serve
+    from podle.cli import main
 
-    def missing(cmd, **kwargs):
-        raise FileNotFoundError(cmd[0])
+    def stop_fails(ready, failure, pid, restore):
+        failure.write_text("Cannot find any service with service name 'LConnectService'.")
 
-    monkeypatch.setattr("podle.cli.subprocess.run", missing)
-    assert _lconnect_running() is False
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
+    monkeypatch.setattr("podle.cli._start_elevated_handoff", stop_fails)
+    monkeypatch.setattr(
+        podle.serve.SiteServer, "open",
+        lambda self: pytest.fail("the site must not open when the handoff failed"),
+    )
+    monkeypatch.setattr(
+        "podle.control.Controller.run",
+        lambda *a, **k: pytest.fail("the engine must not open the dongle L-Connect still holds"),
+    )
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    assert "LConnectService" in capsys.readouterr().err
+
+
+def test_handoff_handshake_reports_ownership_or_the_reason_it_failed(tmp_path):
+    """The handshake: ready means the helper owns L-Connect, error.txt means it never did."""
+    from podle.cli import _await_handoff
+
+    ready, failure = tmp_path / "ready", tmp_path / "error.txt"
+    with pytest.raises(RuntimeError) as waited:
+        _await_handoff(ready, failure, timeout=0.2)
+    assert "no answer" in str(waited.value)
+
+    failure.write_text("  Access is denied.  ")
+    with pytest.raises(RuntimeError) as refused:
+        _await_handoff(ready, failure, timeout=0.2)
+    assert "Access is denied." in str(refused.value)
+
+    ready.touch()  # ready wins: the stop succeeded, whatever an earlier attempt left behind
+    _await_handoff(ready, failure, timeout=0.2)
+
+
+def test_handoff_launch_failure_names_a_reason_not_the_command(
+    tmp_path, monkeypatch, real_elevated_handoff
+):
+    """docs/setup.md promises a printed reason; a CalledProcessError's str() is the whole argv."""
+    monkeypatch.setattr("podle.cli._POWERSHELL", (sys.executable, "-c", "import sys; sys.exit(3)"))
+    with pytest.raises(RuntimeError) as failed:
+        real_elevated_handoff(tmp_path / "ready", tmp_path / "error.txt", os.getpid(), True)
+    message = str(failed.value)
+    assert message == "couldn't stop L-Connect: powershell exited 3"
+    assert "EncodedCommand" not in message
+
+
+PS_LITERAL = re.compile(r"'(?:[^']|'')*'")
+
+
+def ps_literal_after(script, option):
+    """Read back one single-quoted PowerShell argument: '' inside a literal means one apostrophe."""
+    literal = PS_LITERAL.match(script, script.index(option) + len(option) + 1).group()
+    return literal[1:-1].replace("''", "'")
+
+
+@pytest.mark.parametrize("folder", ["handoff", "o'brien"])
+def test_handoff_script_quotes_every_path_it_is_given(tmp_path, folder):
+    """%TEMP% carries the account name, and `O'Brien` would otherwise end the literal early."""
+    from podle.cli import _handoff_script
+
+    ready, failure = tmp_path / folder / "ready", tmp_path / folder / "error.txt"
+    script = _handoff_script(ready, failure, os.getpid(), True)
+    assert ps_literal_after(script, "-LiteralPath") == str(failure)
+    assert ps_literal_after(script, "-ItemType File -Path") == str(ready)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has the PowerShell parser")
+@pytest.mark.parametrize("folder", ["handoff", "o'brien"])
+@pytest.mark.parametrize("restore", [True, False])
+def test_handoff_script_is_valid_powershell(tmp_path, folder, restore):
+    """The generated script is a PowerShell contract; PowerShell's own parser is the oracle."""
+    from podle.cli import _handoff_script
+
+    script = tmp_path / "handoff.ps1"
+    home = tmp_path / folder
+    script.write_text(_handoff_script(home / "ready", home / "error.txt", os.getpid(), restore))
+    check = (
+        "$errors = $null\n"
+        f"[System.Management.Automation.Language.Parser]::ParseFile('{script}', [ref]$null,"
+        " [ref]$errors) | Out-Null\n"
+        "if ($errors.Count) { $errors | Out-String; exit 1 }\n"
+    )
+    done = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", check],
+        capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the handoff script only runs on Windows")
+@pytest.mark.parametrize("handshake", ["kept", "deleted-by-the-parent"])
+def test_handoff_always_restores_once_the_stop_succeeded(tmp_path, monkeypatch, handshake):
+    """docs/setup.md: past the stop, L-Connect comes back however the run ends.
+
+    Ctrl+C while the stop is still running unwinds the parent's `TemporaryDirectory`, so the
+    helper can meet a handshake directory that no longer exists. Only the two service payloads
+    are substituted - the control flow around them is the shipped one, and it must still restore
+    every step even when the first of them fails.
+    """
+    from podle.cli import _handoff_script
+
+    restored = tmp_path / "restored"
+    monkeypatch.setattr("podle.cli._LCONNECT_STOP", "\nStart-Sleep -Milliseconds 100\n")
+    monkeypatch.setattr(
+        "podle.cli._LCONNECT_RESTORE",
+        "\nStart-Service NoSuchPodleService -ErrorAction Continue\n"
+        f"Set-Content -LiteralPath '{restored}' -Value lights-back\n",
+    )
+    home = tmp_path / handshake
+    if handshake == "kept":
+        home.mkdir()
+    parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
+    try:
+        script = tmp_path / "handoff.ps1"
+        script.write_text(_handoff_script(home / "ready", home / "error.txt", parent.pid, True))
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(script)],
+            capture_output=True, text=True, timeout=120,
+        )
+    finally:
+        parent.wait()
+    assert restored.read_text().strip() == "lights-back"
 
 
 def test_serve_drives_the_home_pointed_at_by_podle_home(tmp_path, monkeypatch, capsys):

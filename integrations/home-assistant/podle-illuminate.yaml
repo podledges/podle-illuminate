@@ -2,7 +2,10 @@
 # Install guide and the API contract this file relies on: docs/home-assistant.md in the repo.
 #
 # Before use: replace 192.168.1.20 with the Windows PC's LAN address (every occurrence),
-# and make sure the PC runs `illuminate serve --host 0.0.0.0`.
+# and make sure the PC runs `illuminate serve --host 0.0.0.0`. That command drives the real
+# lights, so it exits rather than serving while L-Connect still owns the dongle, or the dongle
+# is missing or busy - these entities stay unavailable until it is serving. Add --preview-only
+# to bring them up without wireless hardware.
 #
 # Entities this creates:
 #   light.podleilluminate            on/off (black-out) + master brightness

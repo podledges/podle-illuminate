@@ -62,10 +62,12 @@ The **Power** switch blacks out the LEDs without touching the profile or the sli
 The active profile's `[palette]` colours show as swatches; picking one applies it live, and **Save colours** writes the live palette back to that profile's file, leaving every other line alone.
 A profile with no `[palette]` of its own lights up from its theme's colours, so it has no swatches and Save is disabled.
 A palette line Save can't rewrite - anything that isn't a plain quoted `name = "#RRGGBB"` line - is refused with the colour named, and nothing is written; the limits are in `docs/control-site.md`.
-By default, `illuminate serve` validates the wireless profile and drives the real lights.
-It runs as the ordinary user from start to finish: no administrator rights, no consent prompts, and it never stops, starts or kills L-Connect.
-Handing the dongle over from L-Connect is `scripts/lights.ps1`'s job, below; start the real lights any other way and L-Connect is still holding the devices, so `illuminate serve` says so and the uploads fail.
-Use `--preview-only` for the site without wireless validation or output.
+By default, `illuminate serve` validates the wireless profile, takes the dongle over from L-Connect, and drives the real lights.
+The site, its API and the engine stay unelevated in the terminal you started them from; only the L-Connect handoff is privileged, and it is one helper that Windows asks you to consent to once at startup.
+That helper waits on this process rather than on a keypress, so L-Connect and its fan/pump curves come back unattended however the run ends - Ctrl+C, a closed console, or a kill - and only if it was this run that stopped them.
+Only one `illuminate serve` may run at a time; a second is refused before it can touch the dongle.
+Wireless startup is fail-closed: if the handoff fails, the dongle is missing or busy, or the first upload fails, `illuminate serve` reports the reason and exits without ever opening the control site.
+Use `--preview-only` for the site without wireless validation or output; it needs no administrator access at all.
 Use `--dry-run` to validate every wireless packet without sending anything.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
 
@@ -81,8 +83,7 @@ From another machine, open the site by the PC's IP address (`http://192.168.1.20
 
 LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 
-The shortcut does all of it: closes L-Connect, runs the site on the real PC, and restores L-Connect when you press Ctrl+C.
-It asks for admin once.
+The shortcut selects Cyberpunk by default and opens the site; `illuminate serve` does the L-Connect handoff, so the shortcut's own window stays unelevated and keeps every message it prints.
 ```powershell
 .\scripts\lights.ps1                 # Cyberpunk
 .\scripts\lights.ps1 sakura-music    # any profile

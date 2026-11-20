@@ -43,7 +43,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   To be saved the same way as colours; not built yet, so these stay live-only while Save writes palette colours alone.
   On real hardware, the wireless output may limit how fast changes show; measure it and show the real limit in the UI.
 - **Output mode**: real wireless hardware by default, with explicit CLI options for preview-only and packet-validating dry-run operation.
-  Sending needs L-Connect stopped; `scripts/lights.ps1` does that handoff, not the server.
+  Sending needs L-Connect stopped; one elevated helper does that handoff and puts L-Connect back when the server exits.
 - **Look**: Blade Runner / cyberpunk, high-contrast neon, animated, mouse-reactive (glow that follows the cursor, tilt, magnetic buttons).
 
 ### v2
