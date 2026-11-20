@@ -19,21 +19,27 @@ def real_elevated_handoff():
 
 
 @pytest.fixture(autouse=True)
+def isolated_serve_lock(monkeypatch, tmp_path):
+    """Serve locks machine-wide in production; here it must not meet a live serve or another test."""
+    monkeypatch.setattr(podle.cli, "_SERVE_LOCK", tmp_path / "podle-serve.lock")
+
+
+@pytest.fixture(autouse=True)
 def elevated_handoffs(monkeypatch):
     """The one privileged boundary, stubbed for every test: no UAC prompt, no L-Connect stopped.
 
     `illuminate serve` drives real hardware by default, so on Windows its handoff would otherwise
     run for real. The stub stands in for the helper by reporting that it owns L-Connect, which
-    leaves the real handshake in `_await_handoff` under test. Yields one (pid, restore) pair per
-    handoff: the process the helper was told to outlive, and whether it must put L-Connect back.
+    leaves the real handshake in `_await_handoff` under test. Yields the PIDs it was asked to
+    outlive, one per handoff.
 
     The `tasklist` process probe is stubbed with it, to L-Connect's ordinary running state, so a
     test can simulate the Windows path anywhere.
     """
-    asked = []
+    watched = []
 
-    def start(ready, failure, pid, restore):
-        asked.append((pid, restore))
+    def start(ready, failure, pid):
+        watched.append(pid)
         ready.touch()
 
     monkeypatch.setattr(podle.cli, "_start_elevated_handoff", start)
@@ -41,4 +47,4 @@ def elevated_handoffs(monkeypatch):
         podle.wireless.transport, "running_lconnect_processes",
         lambda: ["L-Connect 3", "L-Connect-Service", "L-Connect-Service-Watcher"],
     )
-    return asked
+    return watched

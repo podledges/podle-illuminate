@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
@@ -33,34 +34,38 @@ Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe" -ErrorActio
 """
 _POWERSHELL = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
 _HANDOFF_TIMEOUT_S = 180.0
-_SERVE_LOCK = "podle-serve.lock"
+_SERVE_LOCK = Path(tempfile.gettempdir()) / "podle-serve.lock"
 
 
 def _on_windows() -> bool:
     return sys.platform == "win32"
 
 
-def _claim_serve_lock() -> int:
+@contextmanager
+def _only_one_serve():
     """One `illuminate serve` at a time, so a second can never take the lights from a live run.
 
     The claim is an open file handle, so Windows and POSIX both drop it when the holder dies,
-    however it dies - a crashed run never locks the next one out. Closing it releases the lock.
-    Which call takes it follows the real platform, never `_on_windows`, which tests flip.
+    however it dies - a crashed run never locks the next one out, and no way out of the block
+    can leak it. Which call takes it follows the real platform, never `_on_windows`, which
+    tests flip; they point `_SERVE_LOCK` somewhere private instead.
     """
-    handle = os.open(Path(tempfile.gettempdir()) / _SERVE_LOCK, os.O_RDWR | os.O_CREAT)
+    handle = os.open(_SERVE_LOCK, os.O_RDWR | os.O_CREAT)
     try:
-        if sys.platform == "win32":
-            import msvcrt
+        try:
+            if sys.platform == "win32":
+                import msvcrt
 
-            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
+                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
 
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as e:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            raise RuntimeError("another illuminate serve is already running; stop it first") from e
+        yield
+    finally:
         os.close(handle)
-        raise RuntimeError("another illuminate serve is already running; stop it first") from e
-    return handle
 
 
 def _ps_literal(value) -> str:
@@ -68,29 +73,33 @@ def _ps_literal(value) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def _handoff_script(ready: Path, failure: Path, pid: int, restore: bool) -> str:
+def _handoff_script(ready: Path, failure: Path, pid: int) -> str:
     """The whole privileged side of a run: stop L-Connect, report, then put it back at the end.
 
-    `Wait-Process` is what makes one consent enough, and the `finally` is what makes the restore
-    unconditional: past the stop, L-Connect comes back whatever becomes of us - Ctrl+C, a closed
-    console, a kill, or a handshake directory deleted out from under the helper. It comes back
-    only if it was ours to stop; `restore` is false when something else had already stopped it.
+    `Wait-Process` is what makes one consent enough, and the restore runs on both ways out of
+    the stop: past it, L-Connect comes back whatever becomes of us - Ctrl+C, a closed console,
+    a kill, or a handshake directory deleted out from under the helper - and a stop that fails
+    halfway puts back whatever it had already taken down. Reporting the reason is best-effort
+    precisely so that it can never cost the restore.
     """
     return (
         '$ErrorActionPreference = "Stop"\n'
-        f"try {{{_LCONNECT_STOP}}}"
-        f" catch {{ $_ | Out-String | Set-Content -LiteralPath {_ps_literal(failure)}; exit 1 }}\n"
+        f"try {{{_LCONNECT_STOP}}} catch {{\n"
+        f"$_ | Out-String | Set-Content -LiteralPath {_ps_literal(failure)}"
+        " -ErrorAction SilentlyContinue\n"
+        f"{_LCONNECT_RESTORE}exit 1\n"
+        "}\n"
         "try {\n"
         f"New-Item -ItemType File -Path {_ps_literal(ready)} -ErrorAction SilentlyContinue"
         " | Out-Null\n"
         f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n"
-        f"}} finally {{{_LCONNECT_RESTORE if restore else '\n'}}}\n"
+        f"}} finally {{{_LCONNECT_RESTORE}}}\n"
     )
 
 
-def _start_elevated_handoff(ready: Path, failure: Path, pid: int, restore: bool) -> None:
+def _start_elevated_handoff(ready: Path, failure: Path, pid: int) -> None:
     """Ask for administrator access once and leave the helper running; we stay unelevated."""
-    script = _handoff_script(ready, failure, pid, restore)
+    script = _handoff_script(ready, failure, pid)
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     outer = (
         '$ErrorActionPreference = "Stop"\n'
@@ -120,19 +129,22 @@ def _await_handoff(ready: Path, failure: Path, timeout: float = _HANDOFF_TIMEOUT
 
 
 def _lconnect_handoff(enabled: bool) -> None:
-    """Hand the dongle over for the life of this process, at the cost of one consent prompt."""
+    """Hand the dongle over for the life of this process, at the cost of one consent prompt.
+
+    Nothing of L-Connect running means nothing to hand over, so there is no helper and no
+    prompt - and nothing this run would owe a restore. The same probe already decides whether
+    `UsbTransport.open` will accept the dongle at all.
+    """
     from podle.wireless.transport import running_lconnect_processes
 
-    if not enabled or not _on_windows():
+    if not enabled or not _on_windows() or not running_lconnect_processes():
         return
-    restore = bool(running_lconnect_processes())
-    print("Closing L-Connect..." if restore else "L-Connect is already stopped; taking the dongle.")
+    print("Closing L-Connect...")
     with tempfile.TemporaryDirectory() as tmp:
         ready, failure = Path(tmp) / "ready", Path(tmp) / "error.txt"
-        _start_elevated_handoff(ready, failure, os.getpid(), restore)
+        _start_elevated_handoff(ready, failure, os.getpid())
         _await_handoff(ready, failure)
-    if restore:
-        print("L-Connect is paused; it comes back on its own when this process ends.")
+    print("L-Connect is paused; it comes back on its own when this process ends.")
 
 
 def cmd_list(args) -> int:
@@ -219,16 +231,20 @@ def cmd_run(args) -> int:
 
 def cmd_serve(args) -> int:
     """The control site: one engine, switch profiles and set brightness/speed live from the browser."""
+    try:
+        with _only_one_serve():
+            return _serve(args)
+    except RuntimeError as e:  # another serve already holds the lights
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+def _serve(args) -> int:
     from podle.control import Controller
     from podle.serve import SiteServer
 
     use_wireless = not args.preview_only
     send = use_wireless and not args.dry_run
-    try:
-        lock = _claim_serve_lock()
-    except RuntimeError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     preview = PreviewOutput(devices, serve=False)
@@ -262,6 +278,9 @@ def cmd_serve(args) -> int:
 
         _lconnect_handoff(send)
         ctl.run(duration=args.duration, on_ready=ready)
+    except KeyboardInterrupt:  # waiting on consent or on the handoff is still Ctrl+C-able
+        print("stopped before the lights came up")
+        return 0
     except OSError as e:
         print(f"couldn't start: {e}", file=sys.stderr)
         return 1
@@ -271,7 +290,6 @@ def cmd_serve(args) -> int:
     finally:
         site.close()
         ctl.close()
-        os.close(lock)
     print(f"stopped after {ctl.engine.ticks} frames")
     return 0
 
