@@ -157,12 +157,16 @@ def _lconnect_handoff(enabled: bool) -> None:
 
     Nothing of L-Connect running means nothing to hand over, so there is no helper and no
     prompt - and nothing this run would owe a restore. The same probe already decides whether
-    `UsbTransport.open` will accept the dongle at all.
+    `UsbTransport.open` will accept the dongle at all. Nothing to drive ends the run even
+    earlier: dongles are countable while L-Connect still owns them, so a run that could never
+    have reached one says so before it spends a consent prompt and pauses the fan and pump
+    curves on its way to failing anyway.
     """
-    from podle.wireless.transport import running_lconnect_processes
+    from podle.wireless.transport import UsbTransport, running_lconnect_processes
 
     if not enabled or sys.platform != "win32" or not running_lconnect_processes():
         return
+    UsbTransport.require_senders()
     print("Closing L-Connect...")
     with tempfile.TemporaryDirectory() as tmp:
         ready, failure = Path(tmp) / "ready", Path(tmp) / "error.txt"

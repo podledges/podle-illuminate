@@ -985,7 +985,9 @@ def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, pr
         (["--dry-run"], [False]),
     ],
 )
-def test_serve_output_modes(extra, expected_send, monkeypatch, capsys, lconnect_running):
+def test_serve_output_modes(
+    extra, expected_send, monkeypatch, capsys, lconnect_running, sender_dongle
+):
     """The three documented serve modes (docs/setup.md): real lights, preview only, dry run."""
     from podle.cli import main
 
@@ -1013,7 +1015,7 @@ def test_serve_refuses_both_mode_flags_at_once():
 
 @pytest.mark.parametrize("extra", [[], ["--preview-only"], ["--dry-run"]])
 def test_serve_keeps_the_control_api_unelevated(
-    extra, monkeypatch, elevated_handoffs, lconnect_running
+    extra, monkeypatch, elevated_handoffs, lconnect_running, sender_dongle
 ):
     """The Home Assistant command of docs/home-assistant.md: only the handoff may be privileged.
 
@@ -1061,6 +1063,32 @@ def test_no_handoff_and_no_consent_when_lconnect_is_not_running(monkeypatch, ele
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr("podle.wireless.transport.running_lconnect_processes", list)
     assert main(["serve", "--duration", "0.01", "--port", "0"]) == 0
+    assert elevated_handoffs == []
+
+
+def test_a_run_with_no_dongle_leaves_lconnect_where_it_found_it(
+    monkeypatch, capsys, elevated_handoffs, lconnect_running
+):
+    """docs/setup.md frames the consent prompt as the price of driving the lights, so a run that
+    has nothing to drive must not charge it.
+
+    The dongle is unplugged, which `UsbTransport.open` would only discover once L-Connect was
+    already down: by then the user has answered a UAC prompt, their fan and pump curves are
+    paused, and L-Connect gets relaunched - all for a run that could never have worked.
+    Senders are countable while L-Connect still owns them, so this is knowable beforehand.
+    """
+    from podle.cli import main
+    from podle.wireless.transport import UsbTransport
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(UsbTransport, "list_senders", classmethod(lambda cls, *a, **k: []))
+    monkeypatch.setattr(
+        "podle.control.Controller.run",
+        lambda *a, **k: pytest.fail("a run with no dongle must never reach the engine"),
+    )
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
+    assert "no RF sender dongle found" in capsys.readouterr().err
     assert elevated_handoffs == []
 
 
@@ -1115,7 +1143,9 @@ def test_serve_releases_the_lock_when_setup_raises(monkeypatch, capsys):
         pass
 
 
-def test_ctrl_c_while_waiting_on_the_handoff_stops_cleanly(monkeypatch, capsys, lconnect_running):
+def test_ctrl_c_while_waiting_on_the_handoff_stops_cleanly(
+    monkeypatch, capsys, lconnect_running, sender_dongle
+):
     """Consent and the handshake are blocking, so Ctrl+C there is a stop, never a traceback."""
     from podle.cli import main
 
@@ -1133,7 +1163,9 @@ def test_ctrl_c_while_waiting_on_the_handoff_stops_cleanly(monkeypatch, capsys, 
     assert "Traceback" not in capsys.readouterr().err
 
 
-def test_handoff_failure_leaves_the_site_closed(monkeypatch, capsys, lconnect_running):
+def test_handoff_failure_leaves_the_site_closed(
+    monkeypatch, capsys, lconnect_running, sender_dongle
+):
     """Fail-closed: the helper could not take the dongle, so nothing is served and nothing drives."""
     import podle.serve
     from podle.cli import main
@@ -1452,7 +1484,7 @@ def test_handoff_starts_nothing_it_did_not_stop(tmp_path):
 
 
 def test_serve_drives_the_home_pointed_at_by_podle_home(
-    tmp_path, monkeypatch, capsys, lconnect_running
+    tmp_path, monkeypatch, capsys, lconnect_running, sender_dongle
 ):
     """PODLE_HOME (src/podle/config.py) picks devices.toml and profiles/ for the run that drives."""
     from podle.cli import main

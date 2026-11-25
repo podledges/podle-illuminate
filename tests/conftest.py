@@ -55,3 +55,12 @@ def lconnect_running(monkeypatch):
         podle.wireless.transport, "running_lconnect_processes", lambda: list(names)
     )
     return names
+
+
+@pytest.fixture
+def sender_dongle(monkeypatch):
+    """One RF sender attached, for the tests that let the handoff run. Enumerates no real USB."""
+    monkeypatch.setattr(
+        podle.wireless.transport.UsbTransport, "list_senders",
+        classmethod(lambda cls, *a, **k: [object()]),
+    )

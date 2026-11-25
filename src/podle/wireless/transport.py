@@ -114,15 +114,25 @@ class UsbTransport:
             found += list(usb.core.find(find_all=True, idVendor=vid, idProduct=pid, backend=backend) or [])
         return found
 
+    @classmethod
+    def require_senders(cls, libusb_dll: Path = LIBUSB_DLL) -> list:
+        """Every sender dongle attached, or a refusal saying there is nothing here to drive.
+
+        Counting them claims nothing, so the answer is the same while L-Connect still owns them:
+        a run with no dongle can refuse before anything has been taken away from the user.
+        """
+        senders = cls.list_senders(libusb_dll)
+        if not senders:
+            raise RuntimeError("no RF sender dongle found")
+        return senders
+
     def open(self) -> None:
         import usb.util
 
         running = running_lconnect_processes()
         if running:
             raise RuntimeError(f"L-Connect is running ({', '.join(running)}); close it fully before sending")
-        senders = self.list_senders(self.libusb_dll)
-        if not senders:
-            raise RuntimeError("no RF sender dongle found")
+        senders = self.require_senders(self.libusb_dll)
         if len(senders) > 1 and self.index is None:
             raise RuntimeError(f"{len(senders)} sender dongles found; pass an explicit index")
         dev = senders[self.index or 0]
