@@ -65,7 +65,8 @@ A palette line Save can't rewrite - anything that isn't a plain quoted `name = "
 By default, `illuminate serve` validates the wireless profile, takes the dongle over from L-Connect, and drives the real lights.
 The site, its API and the engine stay unelevated in the terminal you started them from; only the L-Connect handoff is privileged, and it is one helper that Windows asks you to consent to once at startup.
 That helper waits on this process rather than on a keypress, so L-Connect and its fan/pump curves come back unattended however the run ends - Ctrl+C, a closed console, or a kill - and only if it was this run that stopped them.
-Only one `illuminate serve` may run at a time; a second is refused before it can touch the dongle.
+Only one `illuminate serve` may drive the real lights at a time; a second is refused before it can touch the dongle.
+`--preview-only` and `--dry-run` reach no hardware, so they are never refused and can run beside the real one on another `--port`.
 Wireless startup is fail-closed: if the handoff fails, the dongle is missing or busy, or the first upload fails, `illuminate serve` reports the reason and exits without ever opening the control site.
 Use `--preview-only` for the site without wireless validation or output; it needs no administrator access at all.
 Use `--dry-run` to validate every wireless packet without sending anything.

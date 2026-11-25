@@ -14,7 +14,8 @@ illuminate serve pink-nebula --host 0.0.0.0
 
 This drives the real lights by default and takes the dongle over from L-Connect, as in `docs/setup.md`.
 The site and its API stay unelevated whatever `--host` is: only the L-Connect handoff helper is privileged, so an unauthenticated LAN client never reaches an elevated endpoint.
-That helper's single startup consent prompt is the one interactive step, and it is also what the entities wait on: wireless startup is fail-closed, so while L-Connect still owns the dongle, or the dongle is missing or busy, `illuminate serve` exits instead of serving and the entities stay unavailable.
+That helper's single startup consent prompt is the one interactive step, and it is also what the entities wait on: L-Connect owning the dongle is the ordinary case and the handoff is what resolves it, so you never have to close L-Connect yourself.
+Past the handoff, wireless startup is fail-closed: if the handoff fails, the dongle is missing or busy, or the first upload fails, `illuminate serve` exits instead of serving and the entities stay unavailable.
 Add `--preview-only` to bring the entities up unattended without validating or driving wireless hardware.
 `--host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses and does not change the output mode.
 Home Assistant must call the PC by IP address, not by DNS name: only IP literals are trusted on a LAN bind.

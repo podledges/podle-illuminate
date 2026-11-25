@@ -32,9 +32,6 @@ def elevated_handoffs(monkeypatch):
     run for real. The stub stands in for the helper by reporting that it owns L-Connect, which
     leaves the real handshake in `_await_handoff` under test. Yields the PIDs it was asked to
     outlive, one per handoff.
-
-    The `tasklist` process probe is stubbed with it, to L-Connect's ordinary running state, so a
-    test can simulate the Windows path anywhere.
     """
     watched = []
 
@@ -43,8 +40,18 @@ def elevated_handoffs(monkeypatch):
         ready.touch()
 
     monkeypatch.setattr(podle.cli, "_start_elevated_handoff", start)
-    monkeypatch.setattr(
-        podle.wireless.transport, "running_lconnect_processes",
-        lambda: ["L-Connect 3", "L-Connect-Service", "L-Connect-Service-Watcher"],
-    )
     return watched
+
+
+@pytest.fixture
+def lconnect_running(monkeypatch):
+    """L-Connect in its ordinary running state, for the tests that simulate the Windows handoff.
+
+    Opt-in rather than blanket, so the `tasklist` probe keeps reporting the truth everywhere else
+    and `UsbTransport.open`'s no-L-Connect case stays observable.
+    """
+    names = ["L-Connect 3", "L-Connect-Service", "L-Connect-Service-Watcher"]
+    monkeypatch.setattr(
+        podle.wireless.transport, "running_lconnect_processes", lambda: list(names)
+    )
+    return names

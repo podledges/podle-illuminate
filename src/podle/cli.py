@@ -22,15 +22,18 @@ from podle.themes import build_params, list_themes, load_theme
 
 
 _LCONNECT_STOP = r"""
-Stop-Service LConnectServiceWatcher
-Stop-Service LConnectService
+$podleWatcher = (Get-Service LConnectServiceWatcher -ErrorAction SilentlyContinue).Status -eq "Running"
+$podleService = (Get-Service LConnectService -ErrorAction SilentlyContinue).Status -eq "Running"
+$podleGui = [bool](Get-Process "L-Connect 3" -ErrorAction SilentlyContinue)
+if ($podleWatcher) { Stop-Service LConnectServiceWatcher }
+if ($podleService) { Stop-Service LConnectService }
 Get-Process "L-Connect*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 """
 _LCONNECT_RESTORE = r"""
-Start-Service LConnectService -ErrorAction Continue
-Start-Service LConnectServiceWatcher -ErrorAction Continue
-Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe" -ErrorAction Continue
+if ($podleService) { Start-Service LConnectService -ErrorAction Continue }
+if ($podleWatcher) { Start-Service LConnectServiceWatcher -ErrorAction Continue }
+if ($podleGui) { Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe" -ErrorAction Continue }
 """
 _POWERSHELL = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
 _HANDOFF_TIMEOUT_S = 180.0
@@ -41,15 +44,25 @@ def _on_windows() -> bool:
     return sys.platform == "win32"
 
 
-@contextmanager
-def _only_one_serve():
-    """One `illuminate serve` at a time, so a second can never take the lights from a live run.
+def _wireless_mode(args) -> tuple[bool, bool]:
+    """The two wireless switches of `illuminate serve`: validate the packets, and really send them."""
+    return not args.preview_only, not (args.preview_only or args.dry_run)
 
+
+@contextmanager
+def _only_one_serve(enabled: bool):
+    """One real-lights `illuminate serve` at a time, so a second can never take them from a live run.
+
+    Only a run that really sends hands L-Connect over and owes it a restore, so only that one is
+    exclusive: `--preview-only` and `--dry-run` sites reach no dongle and may sit alongside it.
     The claim is an open file handle, so Windows and POSIX both drop it when the holder dies,
     however it dies - a crashed run never locks the next one out, and no way out of the block
     can leak it. Which call takes it follows the real platform, never `_on_windows`, which
     tests flip; they point `_SERVE_LOCK` somewhere private instead.
     """
+    if not enabled:
+        yield
+        return
     handle = os.open(_SERVE_LOCK, os.O_RDWR | os.O_CREAT)
     try:
         try:
@@ -76,11 +89,13 @@ def _ps_literal(value) -> str:
 def _handoff_script(ready: Path, failure: Path, pid: int) -> str:
     """The whole privileged side of a run: stop L-Connect, report, then put it back at the end.
 
-    `Wait-Process` is what makes one consent enough, and the restore runs on both ways out of
-    the stop: past it, L-Connect comes back whatever becomes of us - Ctrl+C, a closed console,
-    a kill, or a handshake directory deleted out from under the helper - and a stop that fails
-    halfway puts back whatever it had already taken down. Reporting the reason is best-effort
-    precisely so that it can never cost the restore.
+    The stop records which of the two services and the window were running before it touched
+    anything, and the restore starts only those, so a component this run never took down is
+    never started for the user. `Wait-Process` is what makes one consent enough, and the restore
+    runs on both ways out of the stop: past it, L-Connect comes back whatever becomes of us -
+    Ctrl+C, a closed console, a kill, or a handshake directory deleted out from under the helper
+    - and a stop that fails halfway puts back whatever it had already taken down. Reporting the
+    reason is best-effort precisely so that it can never cost the restore.
     """
     return (
         '$ErrorActionPreference = "Stop"\n'
@@ -231,8 +246,9 @@ def cmd_run(args) -> int:
 
 def cmd_serve(args) -> int:
     """The control site: one engine, switch profiles and set brightness/speed live from the browser."""
+    _, send = _wireless_mode(args)
     try:
-        with _only_one_serve():
+        with _only_one_serve(send):
             return _serve(args)
     except RuntimeError as e:  # another serve already holds the lights
         print(f"error: {e}", file=sys.stderr)
@@ -243,8 +259,7 @@ def _serve(args) -> int:
     from podle.control import Controller
     from podle.serve import SiteServer
 
-    use_wireless = not args.preview_only
-    send = use_wireless and not args.dry_run
+    use_wireless, send = _wireless_mode(args)
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     preview = PreviewOutput(devices, serve=False)

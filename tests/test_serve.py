@@ -985,7 +985,7 @@ def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, pr
         (["--dry-run"], [False]),
     ],
 )
-def test_serve_output_modes(extra, expected_send, monkeypatch, capsys):
+def test_serve_output_modes(extra, expected_send, monkeypatch, capsys, lconnect_running):
     """The three documented serve modes (docs/setup.md): real lights, preview only, dry run."""
     from podle.cli import main
 
@@ -1012,7 +1012,9 @@ def test_serve_refuses_both_mode_flags_at_once():
 
 
 @pytest.mark.parametrize("extra", [[], ["--preview-only"], ["--dry-run"]])
-def test_serve_keeps_the_control_api_unelevated(extra, monkeypatch, elevated_handoffs):
+def test_serve_keeps_the_control_api_unelevated(
+    extra, monkeypatch, elevated_handoffs, lconnect_running
+):
     """The Home Assistant command of docs/home-assistant.md: only the handoff may be privileged.
 
     The API answers from this very process, so nothing relaunched the site behind a UAC prompt,
@@ -1073,11 +1075,29 @@ def test_second_serve_is_refused_before_it_can_touch_the_dongle(monkeypatch, cap
         "podle.cli._lconnect_handoff",
         lambda enabled: pytest.fail("a refused serve must not reach the handoff"),
     )
-    with _only_one_serve():
+    with _only_one_serve(True):
         assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
     assert "already running" in capsys.readouterr().err
-    with _only_one_serve():  # the holder let go, so the next serve may have it
+    with _only_one_serve(True):  # the holder let go, so the next serve may have it
         assert podle.cli._SERVE_LOCK.exists()
+
+
+@pytest.mark.parametrize("extra", [["--preview-only"], ["--dry-run"]])
+def test_hardware_free_serves_run_beside_a_live_one(extra, monkeypatch):
+    """docs/setup.md: the guard is about the dongle, which neither of these modes ever reaches.
+
+    Trying profiles in the browser while the real lights run is an invited workflow, so only the
+    run that really sends - the one that hands L-Connect over and owes it a restore - is exclusive.
+    """
+    from podle.cli import _only_one_serve, main
+
+    handoffs = []
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr("podle.cli._on_windows", lambda: True)
+    monkeypatch.setattr("podle.cli._lconnect_handoff", lambda enabled: handoffs.append(enabled))
+    with _only_one_serve(True):  # a live real-lights serve already holds the lights
+        assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 0
+    assert handoffs == [False]
 
 
 def test_serve_releases_the_lock_when_setup_raises(monkeypatch, capsys):
@@ -1091,11 +1111,11 @@ def test_serve_releases_the_lock_when_setup_raises(monkeypatch, capsys):
     )
     assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
     assert "no [[device]] entries" in capsys.readouterr().err
-    with _only_one_serve():
+    with _only_one_serve(True):
         pass
 
 
-def test_ctrl_c_while_waiting_on_the_handoff_stops_cleanly(monkeypatch, capsys):
+def test_ctrl_c_while_waiting_on_the_handoff_stops_cleanly(monkeypatch, capsys, lconnect_running):
     """Consent and the handshake are blocking, so Ctrl+C there is a stop, never a traceback."""
     from podle.cli import main
 
@@ -1113,7 +1133,7 @@ def test_ctrl_c_while_waiting_on_the_handoff_stops_cleanly(monkeypatch, capsys):
     assert "Traceback" not in capsys.readouterr().err
 
 
-def test_handoff_failure_leaves_the_site_closed(monkeypatch, capsys):
+def test_handoff_failure_leaves_the_site_closed(monkeypatch, capsys, lconnect_running):
     """Fail-closed: the helper could not take the dongle, so nothing is served and nothing drives."""
     import podle.serve
     from podle.cli import main
@@ -1279,7 +1299,41 @@ def test_half_done_stop_puts_back_what_it_already_took_down(tmp_path, monkeypatc
     assert (home / "error.txt").exists() is reportable
 
 
-def test_serve_drives_the_home_pointed_at_by_podle_home(tmp_path, monkeypatch, capsys):
+@pytest.mark.skipif(sys.platform != "win32", reason="the handoff script only runs on Windows")
+def test_handoff_starts_nothing_it_did_not_stop(tmp_path):
+    """docs/setup.md: L-Connect comes back only if it was this run that stopped it.
+
+    Both shipped blocks run for real here, which is safe precisely because no L-Connect component
+    is running: the helper must find nothing to take down, and so must leave nothing started
+    behind it - no service and no window - rather than opening an L-Connect the user never had.
+    """
+    from podle.cli import _handoff_script
+    from podle.wireless.transport import running_lconnect_processes
+
+    if running_lconnect_processes():
+        pytest.skip("L-Connect is running; this case is about a PC where it is not")
+    home = tmp_path / "handshake"
+    home.mkdir()
+    parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"])
+    try:
+        script = tmp_path / "handoff.ps1"
+        script.write_text(_handoff_script(home / "ready", home / "error.txt", parent.pid))
+        done = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(script)],
+            capture_output=True, text=True, timeout=120,
+        )
+    finally:
+        parent.wait()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (home / "ready").exists() and not (home / "error.txt").exists()
+    assert done.stderr == ""  # an unconditional restore errors here, naming the missing services
+    assert running_lconnect_processes() == []
+
+
+def test_serve_drives_the_home_pointed_at_by_podle_home(
+    tmp_path, monkeypatch, capsys, lconnect_running
+):
     """PODLE_HOME (src/podle/config.py) picks devices.toml and profiles/ for the run that drives."""
     from podle.cli import main
 

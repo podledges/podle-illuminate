@@ -59,6 +59,16 @@ def test_usb_transport_refuses_while_lconnect_runs(monkeypatch):
         UsbTransport().open()
 
 
+def test_usb_transport_opens_once_lconnect_is_gone(monkeypatch):
+    """The L-Connect probe is a gate, not a wall: with none running, `open` goes on to the dongle."""
+    import podle.wireless.transport as tr
+
+    monkeypatch.setattr(tr, "running_lconnect_processes", list)
+    monkeypatch.setattr(UsbTransport, "list_senders", classmethod(lambda cls, *a: []))
+    with pytest.raises(RuntimeError, match="no RF sender dongle found"):
+        UsbTransport().open()
+
+
 def test_usb_transport_write_requires_open():
     with pytest.raises(RuntimeError):
         UsbTransport().write(bytes([0x10, 1, 8, 1]) + bytes(60))
