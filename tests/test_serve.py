@@ -1353,6 +1353,10 @@ function Get-Process {
 }
 function Stop-Process {
     [CmdletBinding()] param([int]$Id, [switch]$Force)
+    if ($PodleVanished -contains $Id) {
+        Add-Content -LiteralPath $PodleLog -Value "stop-process-missed:$Id"
+        throw "Cannot find a process with the process identifier $Id."
+    }
     Add-Content -LiteralPath $PodleLog -Value "stop-process:$Id"
 }
 function Start-Process {
@@ -1364,12 +1368,13 @@ function Wait-Process { [CmdletBinding()] param([int]$Id) }
 """
 
 
-def fake_lconnect_world(log, services, processes, stuck=()):
+def fake_lconnect_world(log, services, processes, stuck=(), vanished=()):
     """A session where L-Connect's services and processes are recording stand-ins.
 
     PowerShell resolves functions ahead of cmdlets, so prefixing this to the shipped script runs
     its real control flow against a machine state we choose - no service and no process is
     touched, and `log` ends up with the takedowns and restores it asked for, in order.
+    `stuck` services refuse to stop; `vanished` process ids are gone by the time the kill lands.
     """
     from podle.cli import _ps_literal
 
@@ -1381,6 +1386,8 @@ def fake_lconnect_world(log, services, processes, stuck=()):
         + ", ".join(f'[pscustomobject]@{{ Id = {pid}; ProcessName = "{n}" }}' for pid, n in processes)
         + ")\n$PodleStuck = @("
         + ", ".join(f'"{name}"' for name in stuck)
+        + ")\n$PodleVanished = @("
+        + ", ".join(str(pid) for pid in vanished)
         + ")\n"
         + FAKE_LCONNECT_CMDLETS
     )
@@ -1417,6 +1424,43 @@ def test_partial_stop_leaves_a_window_it_never_closed_alone(tmp_path):
     assert log.read_text().split() == [
         "stop-service:LConnectServiceWatcher",
         "start-service:LConnectServiceWatcher",
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the handoff script only runs on Windows")
+def test_a_kill_that_missed_is_not_a_takedown_to_put_back(tmp_path):
+    """docs/setup.md: only what this run stopped comes back, and a missed kill stopped nothing.
+
+    The user closes L-Connect's window themselves in the moment between the helper listing the
+    processes and killing them, so that kill reports no such process - while the service process
+    beside it really is taken down. Treating the enumeration as the takedown would end the run by
+    opening a window the user had already closed.
+    """
+    from podle.cli import _handoff_script
+
+    log, home = tmp_path / "actions.txt", tmp_path / "handshake"
+    home.mkdir()
+    script = tmp_path / "handoff.ps1"
+    script.write_text(
+        fake_lconnect_world(
+            log,
+            services={},
+            processes=[(101, "L-Connect 3"), (102, "L-Connect-Service")],
+            vanished=[101],
+        )
+        + _handoff_script(home / "ready", home / "error.txt", os.getpid())
+    )
+    done = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+         "-File", str(script)],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (home / "ready").exists()
+    assert log.read_text().split() == [
+        "stop-process-missed:101",
+        "stop-process:102",
+        "start-service:LConnectService",
     ]
 
 

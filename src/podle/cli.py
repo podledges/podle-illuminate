@@ -34,10 +34,12 @@ if ((Get-Service LConnectService -ErrorAction SilentlyContinue).Status -eq "Runn
     $podleService = $true
 }
 foreach ($podleProc in @(Get-Process "L-Connect*" -ErrorAction SilentlyContinue)) {
-    Stop-Process -Id $podleProc.Id -Force -ErrorAction SilentlyContinue
-    if ($podleProc.ProcessName -eq "L-Connect 3") { $podleGui = $true }
-    if ($podleProc.ProcessName -eq "L-Connect-Service") { $podleService = $true }
-    if ($podleProc.ProcessName -eq "L-Connect-Service-Watcher") { $podleWatcher = $true }
+    try {
+        Stop-Process -Id $podleProc.Id -Force -ErrorAction Stop
+        if ($podleProc.ProcessName -eq "L-Connect 3") { $podleGui = $true }
+        if ($podleProc.ProcessName -eq "L-Connect-Service") { $podleService = $true }
+        if ($podleProc.ProcessName -eq "L-Connect-Service-Watcher") { $podleWatcher = $true }
+    } catch { }
 }
 Start-Sleep -Seconds 1
 """
