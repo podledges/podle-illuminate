@@ -22,12 +22,23 @@ from podle.themes import build_params, list_themes, load_theme
 
 
 _LCONNECT_STOP = r"""
-$podleWatcher = (Get-Service LConnectServiceWatcher -ErrorAction SilentlyContinue).Status -eq "Running"
-$podleService = (Get-Service LConnectService -ErrorAction SilentlyContinue).Status -eq "Running"
-$podleGui = [bool](Get-Process "L-Connect 3" -ErrorAction SilentlyContinue)
-if ($podleWatcher) { Stop-Service LConnectServiceWatcher }
-if ($podleService) { Stop-Service LConnectService }
-Get-Process "L-Connect*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$podleWatcher = $false
+$podleService = $false
+$podleGui = $false
+if ((Get-Service LConnectServiceWatcher -ErrorAction SilentlyContinue).Status -eq "Running") {
+    Stop-Service LConnectServiceWatcher
+    $podleWatcher = $true
+}
+if ((Get-Service LConnectService -ErrorAction SilentlyContinue).Status -eq "Running") {
+    Stop-Service LConnectService
+    $podleService = $true
+}
+foreach ($podleProc in @(Get-Process "L-Connect*" -ErrorAction SilentlyContinue)) {
+    Stop-Process -Id $podleProc.Id -Force -ErrorAction SilentlyContinue
+    if ($podleProc.ProcessName -eq "L-Connect 3") { $podleGui = $true }
+    if ($podleProc.ProcessName -eq "L-Connect-Service") { $podleService = $true }
+    if ($podleProc.ProcessName -eq "L-Connect-Service-Watcher") { $podleWatcher = $true }
+}
 Start-Sleep -Seconds 1
 """
 _LCONNECT_RESTORE = r"""
@@ -38,10 +49,6 @@ if ($podleGui) { Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3
 _POWERSHELL = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
 _HANDOFF_TIMEOUT_S = 180.0
 _SERVE_LOCK = Path(tempfile.gettempdir()) / "podle-serve.lock"
-
-
-def _on_windows() -> bool:
-    return sys.platform == "win32"
 
 
 def _wireless_mode(args) -> tuple[bool, bool]:
@@ -57,8 +64,9 @@ def _only_one_serve(enabled: bool):
     exclusive: `--preview-only` and `--dry-run` sites reach no dongle and may sit alongside it.
     The claim is an open file handle, so Windows and POSIX both drop it when the holder dies,
     however it dies - a crashed run never locks the next one out, and no way out of the block
-    can leak it. Which call takes it follows the real platform, never `_on_windows`, which
-    tests flip; they point `_SERVE_LOCK` somewhere private instead.
+    can leak it. Which call takes it follows the locking module this interpreter actually has,
+    so a test that says it is on Windows still locks for real; those point `_SERVE_LOCK`
+    somewhere private instead.
     """
     if not enabled:
         yield
@@ -66,13 +74,13 @@ def _only_one_serve(enabled: bool):
     handle = os.open(_SERVE_LOCK, os.O_RDWR | os.O_CREAT)
     try:
         try:
-            if sys.platform == "win32":
+            try:
+                import fcntl
+            except ImportError:  # Windows, where msvcrt locks the same first byte
                 import msvcrt
 
                 msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
             else:
-                import fcntl
-
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as e:
             raise RuntimeError("another illuminate serve is already running; stop it first") from e
@@ -89,13 +97,14 @@ def _ps_literal(value) -> str:
 def _handoff_script(ready: Path, failure: Path, pid: int) -> str:
     """The whole privileged side of a run: stop L-Connect, report, then put it back at the end.
 
-    The stop records which of the two services and the window were running before it touched
-    anything, and the restore starts only those, so a component this run never took down is
-    never started for the user. `Wait-Process` is what makes one consent enough, and the restore
-    runs on both ways out of the stop: past it, L-Connect comes back whatever becomes of us -
-    Ctrl+C, a closed console, a kill, or a handshake directory deleted out from under the helper
-    - and a stop that fails halfway puts back whatever it had already taken down. Reporting the
-    reason is best-effort precisely so that it can never cost the restore.
+    The stop records each service and the window as it takes that one down, and the restore
+    starts only what is recorded, so a stop that throws partway puts back exactly the steps that
+    had already succeeded and leaves anything it never reached alone - no duplicate window over
+    a live one, and a service process force-killed out of a transitional state still comes back.
+    `Wait-Process` is what makes one consent enough, and the restore runs on both ways out of the
+    stop: past it, L-Connect comes back whatever becomes of us - Ctrl+C, a closed console, a
+    kill, or a handshake directory deleted out from under the helper. Reporting the reason is
+    best-effort precisely so that it can never cost the restore.
     """
     return (
         '$ErrorActionPreference = "Stop"\n'
@@ -152,7 +161,7 @@ def _lconnect_handoff(enabled: bool) -> None:
     """
     from podle.wireless.transport import running_lconnect_processes
 
-    if not enabled or not _on_windows() or not running_lconnect_processes():
+    if not enabled or sys.platform != "win32" or not running_lconnect_processes():
         return
     print("Closing L-Connect...")
     with tempfile.TemporaryDirectory() as tmp:
