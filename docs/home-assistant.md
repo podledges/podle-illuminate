@@ -14,11 +14,11 @@ Run the shortcut bound to the LAN instead of only this PC:
 
 That one command takes the lights over from L-Connect and serves them, so there is never a second `illuminate serve` competing for the dongle.
 `-NoBrowser` keeps it from opening a browser window on the PC, which an unattended Home Assistant machine does not want.
-It asks for admin once, and only its L-Connect helper gets it: that helper stops L-Connect and later starts back exactly what it stopped, and never runs the server.
+It asks for admin once, and only its L-Connect helper gets it: that helper stops L-Connect, watches the server process, and starts back exactly what it stopped as soon as the run ends - it never runs the server itself.
 `illuminate serve` - the control site and its HTTP API - runs unelevated in the window you started, whatever `-Host` you pass, so an unauthenticated LAN client never reaches an elevated endpoint.
 If that window is already elevated the script refuses to start rather than serve HTTP as administrator.
 Wireless startup is fail-closed: if the handoff cannot be confirmed, the dongle is missing or busy, or the first upload fails, nothing is served and the entities stay unavailable.
-Add `-DryRun` to bring the entities up without driving wireless hardware; it needs no admin and leaves L-Connect alone.
+Add `-DryRun -NoBrowser` to bring the entities up without driving wireless hardware; it needs no admin and leaves L-Connect alone.
 `-Host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses and does not change the output mode.
 Home Assistant must call the PC by IP address, not by DNS name: only IP literals are trusted on a LAN bind.
 Windows Firewall will ask once to allow Python on private networks; allow it for private networks only.

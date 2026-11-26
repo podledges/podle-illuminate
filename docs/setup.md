@@ -83,7 +83,8 @@ From another machine, open the site by the PC's IP address (`http://192.168.1.20
 
 LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 
-The shortcut is what takes the lights over from L-Connect, in one command: it asks for admin once, stops L-Connect, runs `illuminate serve` for you, and starts back exactly what it stopped when you finish, so the fan and pump curves resume.
+The shortcut is what takes the lights over from L-Connect, in one command: it asks for admin once, stops L-Connect, runs `illuminate serve` for you, and starts back exactly what it stopped the moment the run ends, so the fan and pump curves resume before the prompt returns.
+Ctrl+C is enough; killing the server or the window outright still brings L-Connect back.
 Only its L-Connect helper is elevated, and that helper never runs the server: the site and its API stay unprivileged in the window you started, whatever `-Host` you pass.
 Start it from an elevated window and it refuses rather than serving the site as administrator.
 It selects Cyberpunk by default and opens the site; `-NoBrowser` leaves the browser alone, and `-DryRun` skips the handoff entirely.
@@ -91,7 +92,7 @@ It selects Cyberpunk by default and opens the site; `-NoBrowser` leaves the brow
 .\scripts\lights.ps1                                             # Cyberpunk
 .\scripts\lights.ps1 sakura-music                                # any profile
 .\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # real lights, reachable from the LAN
-.\scripts\lights.ps1 -DryRun                                     # wireless dry run, L-Connect left alone
+.\scripts\lights.ps1 -DryRun -NoBrowser                          # wireless dry run, L-Connect left alone
 ```
 
 Spec and roadmap: `docs/control-site.md`.
