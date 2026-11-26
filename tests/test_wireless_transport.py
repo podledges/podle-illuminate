@@ -96,6 +96,23 @@ def test_check_dongle_answers_while_lconnect_still_owns_the_dongle(monkeypatch, 
     assert "RF sender dongle found" in capsys.readouterr().out
 
 
+def test_check_dongle_accepts_a_second_dongle_because_the_run_would(monkeypatch, capsys):
+    """The gate must answer the question the run actually asks, and the run asks `for_master`.
+
+    Every CLI path that sends builds its transport through `UsbTransport.for_master`, which
+    opens each sender by explicit index and keeps the one reporting the profile's master MAC -
+    so two attached dongles is a working setup. Refusing it here would stop `lights.ps1` before
+    a run that would have driven the lights perfectly well.
+    """
+    from podle.cli import main
+
+    monkeypatch.setattr(
+        UsbTransport, "list_senders", classmethod(lambda cls, *a, **k: [object(), object()])
+    )
+    assert main(["check-dongle"]) == 0
+    assert "RF sender dongle found (2)" in capsys.readouterr().out
+
+
 def test_usb_transport_write_requires_open():
     with pytest.raises(RuntimeError):
         UsbTransport().write(bytes([0x10, 1, 8, 1]) + bytes(60))

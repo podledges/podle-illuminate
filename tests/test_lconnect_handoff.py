@@ -59,7 +59,8 @@ function Start-Process {
 """
 
 
-def launch(home, parent_pid, services=(), processes=(), stop_fails=(), start_fails=()):
+def launch(home, parent_pid, services=(), processes=(), stop_fails=(), start_fails=(),
+           foreign=()):
     """Run the shipped helper against a chosen machine state. Returns the Popen and the paths."""
     home.mkdir(parents=True, exist_ok=True)
     log = home / "actions.txt"
@@ -71,7 +72,14 @@ def launch(home, parent_pid, services=(), processes=(), stop_fails=(), start_fai
         + "$PodleServices = @{ "
         + "; ".join(f'"{n}" = "{s}"' for n, s in dict(services).items())
         + " }\n$PodleProcesses = @("
-        + ", ".join(f'[pscustomobject]@{{ Id = {i}; ProcessName = "{n}" }}' for i, n in processes)
+        + ", ".join(
+            [f'[pscustomobject]@{{ Id = {i}; ProcessName = "{n}" }}' for i, n in processes]
+            + [
+                f'[pscustomobject]@{{ Id = {i}; ProcessName = "{n}";'
+                f' StartTime = (Get-Date).AddSeconds({age}) }}'
+                for i, n, age in foreign
+            ]
+        )
         + ")\n$PodleStopFails = @("
         + ", ".join(f'"{n}"' for n in stop_fails)
         + ")\n$PodleStartFails = @("
@@ -177,3 +185,26 @@ def test_done_does_not_authorise_a_restore_while_the_server_lives(tmp_path):
     finally:
         if serve.poll() is None:
             serve.kill()
+
+
+def test_an_unrelated_illuminate_does_not_hold_the_restore_hostage(tmp_path):
+    """docs/setup.md invites `--preview-only` beside a real-lights session, and promises that
+    killing the window still brings L-Connect back.
+
+    The parent dies before it can publish a server id, and an `illuminate` that was already
+    running belongs to that other session - it holds no dongle of ours. Treating it as ours
+    would leave both services stopped and the fan and pump curves paused until a reboot.
+    """
+    dead = sleeper(0)
+    dead.wait()
+    proc, log, paths = launch(
+        tmp_path / "run", parent_pid=dead.pid,
+        services={"LConnectServiceWatcher": "Running"},
+        foreign=[(4242, "illuminate", -600)],
+    )
+    assert proc.wait(timeout=120) == 0
+    assert paths["restored"].exists()
+    assert actions(log) == [
+        "stop-service:LConnectServiceWatcher",
+        "start-service:LConnectServiceWatcher",
+    ]
