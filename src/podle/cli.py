@@ -3,13 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import base64
-from contextlib import contextmanager
-import os
-from pathlib import Path
-import subprocess
 import sys
-import tempfile
 import time
 import webbrowser
 
@@ -19,162 +13,6 @@ from podle.outputs import OUTPUTS, PLANNED, PreviewOutput, WirelessOutput
 from podle.reactions import compose, list_reactions, make_reaction
 from podle.signals import SIGNALS, make_signal
 from podle.themes import build_params, list_themes, load_theme
-
-
-_LCONNECT_STOP = r"""
-$podleWatcher = $false
-$podleService = $false
-$podleGui = $false
-if ((Get-Service LConnectServiceWatcher -ErrorAction SilentlyContinue).Status -eq "Running") {
-    Stop-Service LConnectServiceWatcher
-    $podleWatcher = $true
-}
-if ((Get-Service LConnectService -ErrorAction SilentlyContinue).Status -eq "Running") {
-    Stop-Service LConnectService
-    $podleService = $true
-}
-foreach ($podleProc in @(Get-Process "L-Connect*" -ErrorAction SilentlyContinue)) {
-    try {
-        Stop-Process -Id $podleProc.Id -Force -ErrorAction Stop
-        if ($podleProc.ProcessName -eq "L-Connect 3") { $podleGui = $true }
-        if ($podleProc.ProcessName -eq "L-Connect-Service") { $podleService = $true }
-        if ($podleProc.ProcessName -eq "L-Connect-Service-Watcher") { $podleWatcher = $true }
-    } catch { }
-}
-Start-Sleep -Seconds 1
-"""
-_LCONNECT_RESTORE = r"""
-if ($podleService) { Start-Service LConnectService -ErrorAction Continue }
-if ($podleWatcher) { Start-Service LConnectServiceWatcher -ErrorAction Continue }
-if ($podleGui) { Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe" -ErrorAction Continue }
-"""
-_POWERSHELL = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
-_HANDOFF_TIMEOUT_S = 180.0
-_SERVE_LOCK = Path(tempfile.gettempdir()) / "podle-serve.lock"
-
-
-def _wireless_mode(args) -> tuple[bool, bool]:
-    """The two wireless switches of `illuminate serve`: validate the packets, and really send them."""
-    return not args.preview_only, not (args.preview_only or args.dry_run)
-
-
-@contextmanager
-def _only_one_serve(enabled: bool):
-    """One real-lights `illuminate serve` at a time, so a second can never take them from a live run.
-
-    Only a run that really sends hands L-Connect over and owes it a restore, so only that one is
-    exclusive: `--preview-only` and `--dry-run` sites reach no dongle and may sit alongside it.
-    The claim is an open file handle, so Windows and POSIX both drop it when the holder dies,
-    however it dies - a crashed run never locks the next one out, and no way out of the block
-    can leak it. Which call takes it follows the locking module this interpreter actually has,
-    so a test that says it is on Windows still locks for real; those point `_SERVE_LOCK`
-    somewhere private instead.
-    """
-    if not enabled:
-        yield
-        return
-    handle = os.open(_SERVE_LOCK, os.O_RDWR | os.O_CREAT)
-    try:
-        try:
-            try:
-                import fcntl
-            except ImportError:  # Windows, where msvcrt locks the same first byte
-                import msvcrt
-
-                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
-            else:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as e:
-            raise RuntimeError("another illuminate serve is already running; stop it first") from e
-        yield
-    finally:
-        os.close(handle)
-
-
-def _ps_literal(value) -> str:
-    """A PowerShell single-quoted string; doubling the apostrophe is its only escape."""
-    return "'" + str(value).replace("'", "''") + "'"
-
-
-def _handoff_script(ready: Path, failure: Path, pid: int) -> str:
-    """The whole privileged side of a run: stop L-Connect, report, then put it back at the end.
-
-    The stop records each service and the window as it takes that one down, and the restore
-    starts only what is recorded, so a stop that throws partway puts back exactly the steps that
-    had already succeeded and leaves anything it never reached alone - no duplicate window over
-    a live one, and a service process force-killed out of a transitional state still comes back.
-    `Wait-Process` is what makes one consent enough, and the restore runs on both ways out of the
-    stop: past it, L-Connect comes back whatever becomes of us - Ctrl+C, a closed console, a
-    kill, or a handshake directory deleted out from under the helper. Reporting the reason is
-    best-effort precisely so that it can never cost the restore.
-    """
-    return (
-        '$ErrorActionPreference = "Stop"\n'
-        f"try {{{_LCONNECT_STOP}}} catch {{\n"
-        f"$_ | Out-String | Set-Content -LiteralPath {_ps_literal(failure)}"
-        " -ErrorAction SilentlyContinue\n"
-        f"{_LCONNECT_RESTORE}exit 1\n"
-        "}\n"
-        "try {\n"
-        f"New-Item -ItemType File -Path {_ps_literal(ready)} -ErrorAction SilentlyContinue"
-        " | Out-Null\n"
-        f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n"
-        f"}} finally {{{_LCONNECT_RESTORE}}}\n"
-    )
-
-
-def _start_elevated_handoff(ready: Path, failure: Path, pid: int) -> None:
-    """Ask for administrator access once and leave the helper running; we stay unelevated."""
-    script = _handoff_script(ready, failure, pid)
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    outer = (
-        '$ErrorActionPreference = "Stop"\n'
-        "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList "
-        f"'-NoProfile','-NonInteractive','-EncodedCommand',{_ps_literal(encoded)}\n"
-    )
-    try:
-        subprocess.run([*_POWERSHELL, outer], check=True)
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"couldn't stop L-Connect: powershell exited {e.returncode}") from e
-    except OSError as e:
-        raise RuntimeError(f"couldn't stop L-Connect: {e}") from e
-
-
-def _await_handoff(ready: Path, failure: Path, timeout: float = _HANDOFF_TIMEOUT_S) -> None:
-    """Block until the helper owns L-Connect, so nothing opens the dongle while it is still held."""
-    deadline = time.perf_counter() + timeout
-    while True:
-        if ready.exists():
-            return
-        if failure.exists():
-            reason = failure.read_text(encoding="utf-8", errors="replace").strip()
-            raise RuntimeError(f"couldn't stop L-Connect: {reason or 'the elevated script failed'}")
-        if time.perf_counter() >= deadline:
-            raise RuntimeError(f"couldn't stop L-Connect: no answer within {timeout:g} s")
-        time.sleep(0.1)
-
-
-def _lconnect_handoff(enabled: bool) -> None:
-    """Hand the dongle over for the life of this process, at the cost of one consent prompt.
-
-    Nothing of L-Connect running means nothing to hand over, so there is no helper and no
-    prompt - and nothing this run would owe a restore. The same probe already decides whether
-    `UsbTransport.open` will accept the dongle at all. Nothing to drive ends the run even
-    earlier: dongles are countable while L-Connect still owns them, so a run that could never
-    have reached one says so before it spends a consent prompt and pauses the fan and pump
-    curves on its way to failing anyway.
-    """
-    from podle.wireless.transport import UsbTransport, running_lconnect_processes
-
-    if not enabled or sys.platform != "win32" or not running_lconnect_processes():
-        return
-    UsbTransport.require_senders()
-    print("Closing L-Connect...")
-    with tempfile.TemporaryDirectory() as tmp:
-        ready, failure = Path(tmp) / "ready", Path(tmp) / "error.txt"
-        _start_elevated_handoff(ready, failure, os.getpid())
-        _await_handoff(ready, failure)
-    print("L-Connect is paused; it comes back on its own when this process ends.")
 
 
 def cmd_list(args) -> int:
@@ -260,21 +98,16 @@ def cmd_run(args) -> int:
 
 
 def cmd_serve(args) -> int:
-    """The control site: one engine, switch profiles and set brightness/speed live from the browser."""
-    _, send = _wireless_mode(args)
-    try:
-        with _only_one_serve(send):
-            return _serve(args)
-    except RuntimeError as e:  # another serve already holds the lights
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+    """The control site: one engine, switch profiles and set brightness/speed live from the browser.
 
-
-def _serve(args) -> int:
+    Drives the real lights unless `--preview-only` or `--dry-run` says otherwise, and expects
+    L-Connect to have been handed over already - `scripts/lights.ps1` is what does that.
+    """
     from podle.control import Controller
     from podle.serve import SiteServer
 
-    use_wireless, send = _wireless_mode(args)
+    use_wireless = not args.preview_only
+    send = use_wireless and not args.dry_run
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     preview = PreviewOutput(devices, serve=False)
@@ -306,11 +139,7 @@ def _serve(args) -> int:
             if args.open:
                 webbrowser.open(site.url)
 
-        _lconnect_handoff(send)
         ctl.run(duration=args.duration, on_ready=ready)
-    except KeyboardInterrupt:  # waiting on consent or on the handoff is still Ctrl+C-able
-        print("stopped before the lights came up")
-        return 0
     except OSError as e:
         print(f"couldn't start: {e}", file=sys.stderr)
         return 1

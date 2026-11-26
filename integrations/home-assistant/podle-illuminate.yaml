@@ -3,10 +3,10 @@
 #
 # Before use: replace 192.168.1.20 with the Windows PC's LAN address (every occurrence),
 # and make sure the PC runs `illuminate serve --host 0.0.0.0`. That command drives the real
-# lights, taking the dongle over from L-Connect on its own; it exits rather than serving only if
-# that handoff fails, the dongle is missing or busy, or the first upload fails - these entities
-# stay unavailable until it is serving. Add --preview-only to bring them up without wireless
-# hardware.
+# lights and needs L-Connect already handed over (run scripts\lights.ps1 for that); it exits
+# rather than serving if L-Connect still holds the dongle, the dongle is missing or busy, or the
+# first upload fails - these entities stay unavailable until it is serving. Add --preview-only
+# to bring them up without wireless hardware.
 #
 # Entities this creates:
 #   light.podleilluminate            on/off (black-out) + master brightness
