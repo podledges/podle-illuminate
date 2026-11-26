@@ -1,6 +1,8 @@
 # LED DMX Bluetooth output
 
-`illuminate-leddmx` controls Bluetooth LE lights advertised as `LED DMX`, `LEDDMX`, or `LED-DMX` and normally configured with the LED LAMP phone app.
+`illuminate-leddmx` controls Bluetooth LE lights whose advertised name starts with `LEDDMX` once spaces and hyphens are stripped, normally configured with the LED LAMP phone app.
+
+This output is reachable only through `illuminate-leddmx`; `illuminate run --output` does not offer it.
 
 The output reduces each rendered PodleIlluminate frame to one average solid colour because this controller family exposes whole-light colour commands rather than the Lian Li per-LED loop upload protocol.
 
@@ -34,11 +36,21 @@ illuminate-leddmx run sakura-music --send
 
 Use `--address` when more than one matching controller advertises.
 
-Use `--name` for a different advertised prefix.
-
 The default `auto` channel order uses `rbg` for an advertised LEDDMX-03 model and `gbr` otherwise.
 
-Use `--color-order` to override detection if a pure colour maps to the wrong channels.
+Use `--color-order gbr` or `--color-order rbg` to override detection if a pure colour maps to the wrong channels.
+
+## Leave unplugged hardware out of the colour
+
+The averaged colour covers every device in `devices.toml` by default.
+
+Repeat `--exclude` with a device name, role, or kind to drop hardware that is unplugged, so it cannot wash out the average.
+
+```bash
+illuminate-leddmx run sakura-music --exclude "TL W_G4" --send
+```
+
+An `--exclude` value that matches no device is an error rather than a silent no-op.
 
 Stopping the command disconnects only PodleIlluminate's own Bluetooth client and leaves the light on its last colour.
 

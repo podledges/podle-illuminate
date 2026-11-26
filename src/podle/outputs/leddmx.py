@@ -21,9 +21,19 @@ from podle.outputs.base import Output
 
 SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb"
 CHAR_UUID = "0000ffe1-0000-1000-8000-00805f9b34fb"
-NAME_PREFIXES = ("LED DMX", "LEDDMX", "LED-DMX")
-COLOR_ORDERS = ("rgb", "rbg", "grb", "gbr", "brg", "bgr")
+NAME_PREFIX = "LEDDMX"
+DISPLAY_NAME = "LED DMX"
+COLOR_ORDERS = ("gbr", "rbg")
 COLOR_ORDER_OPTIONS = ("auto", *COLOR_ORDERS)
+
+
+def normalized_name(name: str | None) -> str:
+    """Fold an advertised name to the spelling the LED DMX models share."""
+    return (name or "").upper().replace(" ", "").replace("-", "")
+
+
+def is_leddmx(name: str | None) -> bool:
+    return normalized_name(name).startswith(NAME_PREFIX)
 
 
 def _channel(value: int) -> int:
@@ -33,9 +43,9 @@ def _channel(value: int) -> int:
     return value
 
 
-def power_frame(on: bool) -> bytes:
-    """Build the LED DMX power command."""
-    return bytes((0x7B, 0xFF, 0x04, 0x03 if on else 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF))
+def power_frame() -> bytes:
+    """Build the LED DMX power-on command."""
+    return bytes((0x7B, 0xFF, 0x04, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF))
 
 
 def color_frame(rgb: tuple[int, int, int], order: str = "gbr") -> bytes:
@@ -46,21 +56,16 @@ def color_frame(rgb: tuple[int, int, int], order: str = "gbr") -> bytes:
     return bytes((0x7B, 0xFF, 0x07, *(channels[key] for key in order), 0x00, 0xFF, 0xBF))
 
 
-def brightness_frame(percent: int) -> bytes:
-    """Build the controller's 0..100 percent brightness command."""
-    percent = int(percent)
-    if not 0 <= percent <= 100:
-        raise ValueError(f"brightness must be 0..100, got {percent}")
-    level = percent * 32 // 100
-    return bytes((0x7B, 0xFF, 0x01, level, percent, 0x00, 0xFF, 0xFF, 0xBF))
-
-
-def pattern_frame(index: int) -> bytes:
-    """Build a built-in pattern command for the documented 1..210 range."""
-    index = int(index)
-    if not 1 <= index <= 210:
-        raise ValueError(f"pattern must be 1..210, got {index}")
-    return bytes((0x7B, 0xFF, 0x03, index, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF))
+def driven_devices(devices: list[Device], exclude: tuple[str, ...] = ()) -> list[Device]:
+    """Drop devices named by name, role, or kind, for hardware that is unplugged."""
+    unmatched = [e for e in exclude if not any(e in {d.name, d.role, d.kind} for d in devices)]
+    if unmatched:
+        raise ValueError(f"LED DMX excludes {unmatched} which match no device")
+    unwanted = set(exclude)
+    kept = [d for d in devices if not {d.name, d.role, d.kind} & unwanted]
+    if not kept:
+        raise ValueError("LED DMX output needs at least one rendered device")
+    return kept
 
 
 @dataclass(frozen=True)
@@ -71,7 +76,7 @@ class LedDmxAdvertisement:
 
 class LedDmxBackend(Protocol):
     async def scan(self, timeout: float) -> list[LedDmxAdvertisement]: ...
-    async def find(self, name: str, address: str | None, timeout: float): ...
+    async def find(self, address: str | None, timeout: float): ...
     async def connect(self, device, timeout: float): ...
     async def write(self, client, data: bytes) -> None: ...
     async def disconnect(self, client) -> None: ...
@@ -91,21 +96,15 @@ class BleakBackend:
     async def scan(self, timeout: float) -> list[LedDmxAdvertisement]:
         _, scanner = self._bleak()
         devices = await scanner.discover(timeout=timeout)
-        return [
-            LedDmxAdvertisement(d.name, d.address)
-            for d in devices
-            if d.name and d.name.upper().startswith(tuple(prefix.upper() for prefix in NAME_PREFIXES))
-        ]
+        return [LedDmxAdvertisement(d.name, d.address) for d in devices if is_leddmx(d.name)]
 
-    async def find(self, name: str, address: str | None, timeout: float):
+    async def find(self, address: str | None, timeout: float):
         _, scanner = self._bleak()
         devices = await scanner.discover(timeout=timeout)
         if address:
             wanted = address.casefold()
             return next((d for d in devices if d.address.casefold() == wanted), None)
-        prefixes = NAME_PREFIXES if name.upper() == "LED DMX" else (name,)
-        wanted = tuple(prefix.upper() for prefix in prefixes)
-        return next((d for d in devices if d.name and d.name.upper().startswith(wanted)), None)
+        return next((d for d in devices if is_leddmx(d.name)), None)
 
     async def connect(self, device, timeout: float):
         client_type, _ = self._bleak()
@@ -148,7 +147,7 @@ class LedDmxOutput(Output):
         devices: list[Device],
         *,
         send: bool = False,
-        name: str = "LED DMX",
+        exclude: tuple[str, ...] | list[str] = (),
         address: str | None = None,
         color_order: str = "auto",
         rate_hz: float = 5.0,
@@ -165,8 +164,8 @@ class LedDmxOutput(Output):
             raise ValueError("LED DMX rate must be positive")
         if scan_timeout <= 0 or connect_timeout <= 0:
             raise ValueError("LED DMX scan and connection timeouts must be positive")
+        devices = driven_devices(devices, tuple(exclude))
         self.send_for_real = bool(send)
-        self.device_name = name
         self.address = address
         self.color_order = color_order
         self._resolved_color_order = "gbr" if color_order == "auto" else color_order
@@ -242,24 +241,24 @@ class LedDmxOutput(Output):
     async def _run(self) -> None:
         client = None
         try:
-            device = await self._backend.find(self.device_name, self.address, self.scan_timeout)
+            device = await self._backend.find(self.address, self.scan_timeout)
             if device is None:
                 raise RuntimeError(
-                    f"{self.device_name!r} is not advertising over Bluetooth; the LED LAMP phone app may "
+                    f"no {DISPLAY_NAME} controller is advertising over Bluetooth; the LED LAMP phone app may "
                     "already hold its only connection. PodleIlluminate did not disconnect the phone."
                 )
             try:
                 client = await self._backend.connect(device, self.connect_timeout)
             except Exception as e:
                 raise RuntimeError(
-                    f"found {getattr(device, 'name', self.device_name)!r} but could not connect; the LED LAMP "
+                    f"found {getattr(device, 'name', DISPLAY_NAME)!r} but could not connect; the LED LAMP "
                     f"phone app may hold its only connection. PodleIlluminate did not disconnect it: {e}"
                 ) from e
-            self.stats.device_name = getattr(device, "name", self.device_name) or self.device_name
+            self.stats.device_name = getattr(device, "name", "") or DISPLAY_NAME
             self.stats.address = getattr(device, "address", self.address) or (self.address or "")
             if self.color_order == "auto":
-                model = self.stats.device_name.upper().replace(" ", "").replace("-", "")
-                self._resolved_color_order = "rbg" if model.startswith("LEDDMX03") else "gbr"
+                model = normalized_name(self.stats.device_name)
+                self._resolved_color_order = "rbg" if model.startswith(f"{NAME_PREFIX}03") else "gbr"
             powered = False
             self._ready.set()
             while not self._stop.is_set():
@@ -268,7 +267,7 @@ class LedDmxOutput(Output):
                     with self._rgb_lock:
                         rgb = (self._rgb[0], self._rgb[1], self._rgb[2])
                     if not powered:
-                        await self._backend.write(client, power_frame(True))
+                        await self._backend.write(client, power_frame())
                         self.stats.writes += 1
                         powered = True
                     await self._backend.write(client, color_frame(rgb, self._resolved_color_order))

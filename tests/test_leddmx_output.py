@@ -10,33 +10,25 @@ from podle.outputs.leddmx import (
     BleakBackend,
     LedDmxAdvertisement,
     LedDmxOutput,
-    brightness_frame,
     color_frame,
-    pattern_frame,
     power_frame,
     scan_leddmx,
 )
 
 
 def test_leddmx_command_frames():
-    assert power_frame(True) == bytes.fromhex("7b ff 04 03 ff ff ff ff bf")
-    assert power_frame(False) == bytes.fromhex("7b ff 04 02 ff ff ff ff bf")
+    assert power_frame() == bytes.fromhex("7b ff 04 03 ff ff ff ff bf")
     assert color_frame((1, 2, 3), "gbr") == bytes.fromhex("7b ff 07 02 03 01 00 ff bf")
-    assert brightness_frame(50) == bytes.fromhex("7b ff 01 10 32 00 ff ff bf")
-    assert pattern_frame(210) == bytes.fromhex("7b ff 03 d2 ff ff ff ff bf")
 
 
-@pytest.mark.parametrize(
-    ("fn", "value", "message"),
-    [
-        (lambda value: color_frame((value, 0, 0)), 256, "0..255"),
-        (brightness_frame, 101, "0..100"),
-        (pattern_frame, 0, "1..210"),
-    ],
-)
-def test_leddmx_command_frames_reject_invalid_values(fn, value, message):
-    with pytest.raises(ValueError, match=message):
-        fn(value)
+def test_leddmx_color_frame_rejects_out_of_range_channels():
+    with pytest.raises(ValueError, match="0..255"):
+        color_frame((256, 0, 0))
+
+
+def test_leddmx_color_frame_rejects_undocumented_channel_order():
+    with pytest.raises(ValueError, match="gbr, rbg"):
+        color_frame((1, 2, 3), "rgb")
 
 
 class Clock:
@@ -57,7 +49,7 @@ class FakeBackend:
     async def scan(self, timeout):
         return [] if self.device is None else [LedDmxAdvertisement(self.device.name, self.device.address)]
 
-    async def find(self, name, address, timeout):
+    async def find(self, address, timeout):
         return self.device
 
     async def connect(self, device, timeout):
@@ -115,7 +107,7 @@ def test_real_output_connects_writes_latest_colour_and_disconnects():
         wait_for(lambda: len(backend.writes) == 2)
     finally:
         out.close()
-    assert backend.writes == [power_frame(True), color_frame((20, 20, 0), "gbr")]
+    assert backend.writes == [power_frame(), color_frame((20, 20, 0), "gbr")]
     assert out.stats.device_name == "LED DMX 00-1234"
     assert out.stats.address == "AA:BB:CC:DD:EE:FF"
     assert backend.disconnected
@@ -141,17 +133,35 @@ def test_phone_held_connection_is_reported_without_disconnect():
     assert not backend.disconnected
 
 
-def test_default_name_matches_leddmx_without_a_space(monkeypatch):
-    device = SimpleNamespace(name="LEDDMX-03-2DC9", address="41:42:10:B3:2D:C9")
+def test_dry_run_excludes_unplugged_devices_from_the_average():
+    clock = Clock()
+    out = LedDmxOutput(small_devices(), exclude=["b"], clock=clock)
+    out.open()
+    try:
+        out.send(small_frames())
+    finally:
+        out.close()
+    assert tuple(out._rgb) == (30, 0, 0)
+
+
+def test_exclude_that_matches_nothing_is_rejected():
+    with pytest.raises(ValueError, match="match no device"):
+        LedDmxOutput(small_devices(), exclude=["TL W_G4"])
+
+
+def test_name_matching_ignores_spaces_and_hyphens(monkeypatch):
+    wanted = SimpleNamespace(name="LEDDMX-03-2DC9", address="41:42:10:B3:2D:C9")
+    other = SimpleNamespace(name="Galaxy Buds", address="11:22:33:44:55:66")
 
     class Scanner:
         @staticmethod
         async def discover(timeout):
-            return [device]
+            return [other, wanted]
 
     backend = BleakBackend()
     monkeypatch.setattr(backend, "_bleak", lambda: (object, Scanner))
-    assert asyncio.run(backend.find("LED DMX", None, 0.1)) is device
+    assert asyncio.run(backend.find(None, 0.1)) is wanted
+    assert asyncio.run(backend.scan(0.1)) == [LedDmxAdvertisement("LEDDMX-03-2DC9", "41:42:10:B3:2D:C9")]
 
 
 def test_read_only_scan_uses_backend():

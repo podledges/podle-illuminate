@@ -27,5 +27,22 @@ def test_scan_reports_phone_connection_without_disconnecting(monkeypatch, capsys
 def test_parser_defaults_to_dry_run():
     args = leddmx_cli.build_parser().parse_args(["run", "sakura-frost"])
     assert not args.send
-    assert args.name == "LED DMX"
+    assert args.exclude == []
     assert args.color_order == "auto"
+
+
+def test_parser_collects_repeated_excludes():
+    args = leddmx_cli.build_parser().parse_args(["run", "sakura-frost", "--exclude", "TL W_G4", "--exclude", "fans"])
+    assert args.exclude == ["TL W_G4", "fans"]
+
+
+def test_bluetooth_failure_reports_cleanly_instead_of_a_traceback(monkeypatch, capsys):
+    class RadioOff(Exception):
+        pass
+
+    async def radio_off(timeout):
+        raise RadioOff("Bluetooth device is turned off")
+
+    monkeypatch.setattr(leddmx_cli, "scan_leddmx", radio_off)
+    assert leddmx_cli.main(["scan"]) == 1
+    assert capsys.readouterr().err == "error: Bluetooth device is turned off\n"

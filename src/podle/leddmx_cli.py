@@ -8,18 +8,14 @@ import sys
 
 from podle.config import load_devices, load_profile
 from podle.engine import Engine
-from podle.outputs.leddmx import COLOR_ORDER_OPTIONS, LedDmxOutput, scan_leddmx
+from podle.outputs.leddmx import COLOR_ORDER_OPTIONS, DISPLAY_NAME, LedDmxOutput, scan_leddmx
 from podle.reactions import compose, make_reaction
 from podle.signals import make_signal
 from podle.themes import build_params, load_theme
 
 
 def cmd_scan(args) -> int:
-    try:
-        found = asyncio.run(scan_leddmx(args.timeout))
-    except (OSError, RuntimeError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+    found = asyncio.run(scan_leddmx(args.timeout))
     if not found:
         print(
             "No LED DMX advertisement found. The LED LAMP phone app may already hold the controller's only "
@@ -42,7 +38,7 @@ def cmd_run(args) -> int:
     output = LedDmxOutput(
         devices,
         send=args.send,
-        name=args.name,
+        exclude=args.exclude,
         address=args.address,
         color_order=args.color_order,
         rate_hz=args.rate,
@@ -54,16 +50,12 @@ def cmd_run(args) -> int:
 
     def ready() -> None:
         mode = "SENDING over Bluetooth" if args.send else "dry run (add --send to connect)"
-        target = args.address or args.name
-        print(f"{profile.name} -> LED DMX {target}   {mode}   Ctrl+C to stop")
+        target = args.address or "first match"
+        print(f"{profile.name} -> {DISPLAY_NAME} {target}   {mode}   Ctrl+C to stop")
         if args.send:
             print(f"  connected -> {output.stats.device_name}  {output.stats.address}")
 
-    try:
-        engine.run(duration=args.duration, on_ready=ready)
-    except (OSError, RuntimeError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+    engine.run(duration=args.duration, on_ready=ready)
     print(f"stopped after {engine.ticks} frames; {output.stats.color_updates} colours, {output.stats.writes} BLE writes")
     for error in output.stats.errors:
         print(f"  ! {error}", file=sys.stderr)
@@ -83,8 +75,14 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="render a PodleIlluminate profile to one solid LED DMX colour")
     run.add_argument("profile")
     run.add_argument("--send", action="store_true", help="connect and send; otherwise validate as a dry run")
-    run.add_argument("--name", default="LED DMX", help="advertised name prefix (default LED DMX)")
-    run.add_argument("--address", help="exact Bluetooth address instead of matching by name")
+    run.add_argument("--address", help="exact Bluetooth address instead of matching the LEDDMX name prefix")
+    run.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="DEVICE",
+        help="device name, role, or kind to leave out of the averaged colour, for unplugged hardware (repeatable)",
+    )
     run.add_argument(
         "--color-order",
         choices=COLOR_ORDER_OPTIONS,
@@ -107,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return args.fn(args)
-    except (FileNotFoundError, ValueError) as e:
+    except Exception as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
