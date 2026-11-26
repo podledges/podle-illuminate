@@ -64,13 +64,13 @@ A profile with no `[palette]` of its own lights up from its theme's colours, so 
 A palette line Save can't rewrite - anything that isn't a plain quoted `name = "#RRGGBB"` line - is refused with the colour named, and nothing is written; the limits are in `docs/control-site.md`.
 By default, `illuminate serve` validates the wireless profile and drives the real lights.
 It never stops, starts or elevates for L-Connect: it expects the dongle to have been handed over already, which is what `.\scripts\lights.ps1` below is for.
-The whole run stays unelevated in the terminal you started it from.
+`illuminate serve` never elevates itself, so unless you started the terminal as administrator the site and its API run unprivileged.
 Wireless startup is fail-closed: if L-Connect still holds the dongle, the dongle is missing or busy, or the first upload fails, `illuminate serve` reports the reason and exits without ever opening the control site.
 Use `--preview-only` for the site without wireless validation or output; it touches no hardware, so it runs happily beside a real-lights session on another `--port`.
 Use `--dry-run` to validate every wireless packet without sending anything.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
 
-These all need L-Connect already stopped when they drive the real lights:
+Run these directly only when L-Connect is already stopped; otherwise use `.\scripts\lights.ps1` below, which stops it for you.
 ```bash
 illuminate serve --open                                  # real lights (default)
 illuminate serve sakura-music --dry-run                  # validates packets, sends nothing
@@ -83,12 +83,15 @@ From another machine, open the site by the PC's IP address (`http://192.168.1.20
 
 LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 
-The shortcut is what takes the lights over from L-Connect: it asks for admin once, stops L-Connect and its services, runs `illuminate serve` for you, and puts L-Connect back when you stop, so the fan and pump curves resume.
-It selects Cyberpunk by default and opens the site.
+The shortcut is what takes the lights over from L-Connect, in one command: it asks for admin once, stops L-Connect, runs `illuminate serve` for you, and starts back exactly what it stopped when you finish, so the fan and pump curves resume.
+Only its L-Connect helper is elevated, and that helper never runs the server: the site and its API stay unprivileged in the window you started, whatever `-Host` you pass.
+Start it from an elevated window and it refuses rather than serving the site as administrator.
+It selects Cyberpunk by default and opens the site; `-NoBrowser` leaves the browser alone, and `-DryRun` skips the handoff entirely.
 ```powershell
-.\scripts\lights.ps1                 # Cyberpunk
-.\scripts\lights.ps1 sakura-music    # any profile
-.\scripts\lights.ps1 -DryRun         # site + wireless dry run, L-Connect left alone
+.\scripts\lights.ps1                                             # Cyberpunk
+.\scripts\lights.ps1 sakura-music                                # any profile
+.\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # real lights, reachable from the LAN
+.\scripts\lights.ps1 -DryRun                                     # wireless dry run, L-Connect left alone
 ```
 
 Spec and roadmap: `docs/control-site.md`.
