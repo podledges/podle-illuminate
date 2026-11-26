@@ -12,6 +12,7 @@ dependencies = [
     "PyAudioWPatch>=0.2.12; sys_platform == 'win32'",  # system audio loopback
     "pycaw>=20240210; sys_platform == 'win32'",  # per-app audio meters
     "pyusb>=1.2",  # wireless dongle transport
+    "bleak>=0.22; sys_platform == 'win32'",  # LED DMX Bluetooth LE transport
 ]
 
 [project.optional-dependencies]
@@ -19,6 +20,7 @@ dev = ["pytest>=8", "psutil>=5.9"]
 
 [project.scripts]
 illuminate = "podle.cli:main"
+illuminate-leddmx = "podle.leddmx_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

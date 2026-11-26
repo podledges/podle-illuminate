@@ -56,8 +56,8 @@ Protocol findings: `data/wireless-protocol/report.md`.
 - `apps.toml`: named app groups. These feed `focus.<group>` and `app.<group>`.
 - Signals: `audio` (WASAPI loopback, with tempo and beats), `app_audio` (per-app volume meters), `focus` (foreground app),
   `clock`, `fake_audio`.
-- `src/podle/outputs/`: `open()`, `send(frames)`, `close()`. Outputs: `preview` (browser), `lconnect`, `wireless`.
-- CLI: `illuminate list | run <profile> --output <name> | serve [profile] | monitor [signals]`. Setup and commands: `docs/setup.md`.
+- `src/podle/outputs/`: `open()`, `send(frames)`, `close()`. Outputs: `preview` (browser), `lconnect`, `wireless`, `leddmx` (Bluetooth LE).
+- CLI: `illuminate list | run <profile> --output <name> | serve [profile] | monitor [signals]`, plus `illuminate-leddmx scan | run <profile>`. Setup and commands: `docs/setup.md` and `docs/leddmx.md`.
 - `illuminate serve`: control site (`src/podle/serve.py`) over a live `Controller` (`src/podle/control.py`) that swaps profiles on the engine thread via `Engine.call_soon`.
 - Mode switching (decided): L-Connect stays in charge by default, and audio mode takes over the dongle when rules say so.
   Rules, based on the focused app, are not built yet.
