@@ -6,8 +6,8 @@
 # one command takes the lights over from L-Connect and serves them; only its L-Connect helper is
 # elevated, and the HTTP API these entities talk to stays unprivileged. It serves nothing if the
 # handoff cannot be confirmed, the dongle is missing or busy, or the first upload fails - these
-# entities stay unavailable until it is serving. Add -DryRun -NoBrowser to bring them up without
-# wireless hardware.
+# entities stay unavailable until it is serving. Append -DryRun to that same command to bring
+# them up without wireless hardware - keep -Host 0.0.0.0 either way, or nothing can reach them.
 #
 # Entities this creates:
 #   light.podleilluminate            on/off (black-out) + master brightness

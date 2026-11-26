@@ -30,10 +30,6 @@ function Write-Failure([string]$Message) {
     Write-Host $Message -ForegroundColor Red
 }
 
-function ConvertTo-PsLiteral([string]$Value) {
-    return "'" + $Value.Replace("'", "''") + "'"
-}
-
 # The control site has no authentication, so it must never be served by an elevated process.
 # This reads our own process token rather than inferring privilege from how we were started.
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -54,9 +50,15 @@ function Start-Serve {
     return Start-Process -FilePath $illuminate -ArgumentList $serveArgs -NoNewWindow -PassThru
 }
 
+$helper = Join-Path $PSScriptRoot "lconnect-handoff.ps1"
+
 if (-not (Test-Path -LiteralPath $illuminate)) {
     Write-Failure ("Can't find $illuminate - install the project first: " +
                    '.\.venv\Scripts\python.exe -m pip install -e ".[dev]"')
+    exit 1
+}
+if (-not $DryRun -and -not (Test-Path -LiteralPath $helper)) {
+    Write-Failure "Can't find $helper - it ships beside this script and does the L-Connect handoff."
     exit 1
 }
 
@@ -78,90 +80,13 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# Stop what is running, remember exactly that, and start back only those parts. Recording each
-# takedown after it succeeds is what keeps a half-done stop from starting something it never
-# stopped - no second L-Connect window over one that is still live.
-#
-# The wait ends on whichever comes first: the server reporting it is done, or the server process
-# dying. The parent is only watched until the server exists, so that a run abandoned before the
-# server ever started cannot strand L-Connect behind an immortal helper.
-$helperBody = @'
-$podleWatcher = $false
-$podleService = $false
-$podleGui = $false
-$restore = {
-    $problems = @()
-    if ($podleService) {
-        Start-Service LConnectService -ErrorAction Continue -ErrorVariable serviceError
-        if ($serviceError) { $problems += "LConnectService: $($serviceError[0].Exception.Message)" }
-    }
-    if ($podleWatcher) {
-        Start-Service LConnectServiceWatcher -ErrorAction Continue -ErrorVariable watcherError
-        if ($watcherError) {
-            $problems += "LConnectServiceWatcher: $($watcherError[0].Exception.Message)"
-        }
-    }
-    if ($podleGui) {
-        Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe" `
-            -ErrorAction Continue -ErrorVariable guiError
-        if ($guiError) { $problems += "L-Connect 3: $($guiError[0].Exception.Message)" }
-    }
-    $problems
-}
-try {
-    try {
-        if ((Get-Service LConnectServiceWatcher -ErrorAction SilentlyContinue).Status -eq "Running") {
-            Stop-Service LConnectServiceWatcher
-            $podleWatcher = $true
-        }
-        if ((Get-Service LConnectService -ErrorAction SilentlyContinue).Status -eq "Running") {
-            Stop-Service LConnectService
-            $podleService = $true
-        }
-        foreach ($podleProc in @(Get-Process "L-Connect*" -ErrorAction SilentlyContinue)) {
-            try {
-                Stop-Process -Id $podleProc.Id -Force -ErrorAction Stop
-                if ($podleProc.ProcessName -eq "L-Connect 3") { $podleGui = $true }
-                if ($podleProc.ProcessName -eq "L-Connect-Service") { $podleService = $true }
-                if ($podleProc.ProcessName -eq "L-Connect-Service-Watcher") { $podleWatcher = $true }
-            } catch { }
-        }
-        Start-Sleep -Seconds 1
-    } catch {
-        $_ | Out-String | Set-Content -LiteralPath $FailurePath -ErrorAction SilentlyContinue
-        exit 1
-    }
-    New-Item -ItemType File -Path $ReadyPath -ErrorAction SilentlyContinue | Out-Null
-    $servePid = 0
-    while ($true) {
-        if ($servePid -eq 0 -and (Test-Path -LiteralPath $ServePidPath)) {
-            $raw = Get-Content -LiteralPath $ServePidPath -Raw -ErrorAction SilentlyContinue
-            if ($raw) { [void][int]::TryParse($raw.Trim(), [ref]$servePid) }
-        }
-        if ($servePid -ne 0) {
-            if (-not (Get-Process -Id $servePid -ErrorAction SilentlyContinue)) { break }
-        } elseif (Test-Path -LiteralPath $DonePath) {
-            break
-        } elseif (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {
-            break
-        }
-        Start-Sleep -Milliseconds 200
-    }
-} finally {
-    $problems = @(& $restore)
-    $pending = "$RestoredPath.writing"
-    Set-Content -LiteralPath $pending -Value ($problems -join [Environment]::NewLine) `
-        -ErrorAction SilentlyContinue
-    Move-Item -LiteralPath $pending -Destination $RestoredPath -Force -ErrorAction SilentlyContinue
-}
-'@
-
 # A fresh directory every run: a leftover ready/error/done from a window that was killed must
 # never be mistaken for this run's handoff.
 $handoff = Join-Path ([System.IO.Path]::GetTempPath()) "podle-handoff-$PID"
 Remove-Item -LiteralPath $handoff -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $handoff | Out-Null
 $helperStarted = $false
+$confirmed = $false
 $code = 1
 try {
     $ready = Join-Path $handoff "ready"
@@ -169,21 +94,13 @@ try {
     $servePidFile = Join-Path $handoff "serve-pid"
     $done = Join-Path $handoff "done"
     $restored = Join-Path $handoff "restored"
-    $helper = Join-Path $handoff "lconnect-handoff.ps1"
-    Set-Content -LiteralPath $helper -Value (
-        '$ErrorActionPreference = "Stop"' + "`n" +
-        '$ReadyPath = ' + (ConvertTo-PsLiteral $ready) + "`n" +
-        '$FailurePath = ' + (ConvertTo-PsLiteral $failure) + "`n" +
-        '$ServePidPath = ' + (ConvertTo-PsLiteral $servePidFile) + "`n" +
-        '$DonePath = ' + (ConvertTo-PsLiteral $done) + "`n" +
-        '$RestoredPath = ' + (ConvertTo-PsLiteral $restored) + "`n" +
-        '$ParentPid = ' + $PID + "`n" +
-        $helperBody)
-
     Write-Host "Closing L-Connect..." -ForegroundColor Cyan
     try {
         Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList @(
-            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "`"$helper`"")
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "`"$helper`"",
+            "-ReadyPath", "`"$ready`"", "-FailurePath", "`"$failure`"",
+            "-ServePidPath", "`"$servePidFile`"", "-DonePath", "`"$done`"",
+            "-RestoredPath", "`"$restored`"", "-ParentPid", $PID)
         $helperStarted = $true
     } catch {
         Write-Failure "Couldn't stop L-Connect: $_"
@@ -227,11 +144,12 @@ finally {
         while (-not (Test-Path -LiteralPath $restored) -and (Get-Date) -lt $until) {
             Start-Sleep -Milliseconds 100
         }
+        $confirmed = Test-Path -LiteralPath $restored
         $problems = $null
-        if (Test-Path -LiteralPath $restored) {
+        if ($confirmed) {
             $problems = Get-Content -LiteralPath $restored -Raw -ErrorAction SilentlyContinue
         }
-        if (-not (Test-Path -LiteralPath $restored)) {
+        if (-not $confirmed) {
             Write-Failure ("L-Connect did not confirm it came back within $restoreTimeoutS s; " +
                            "check its services before relying on the fan and pump curves.")
         } elseif ($problems -and $problems.Trim()) {
@@ -241,6 +159,10 @@ finally {
             Write-Host "Done. L-Connect is back in charge." -ForegroundColor Green
         }
     }
-    Remove-Item -LiteralPath $handoff -Recurse -Force -ErrorAction SilentlyContinue
+    # A helper that has not reported yet is still using these files to say what happened, so the
+    # directory only goes once it has. The next run clears whatever a timed-out one leaves.
+    if (-not $helperStarted -or $confirmed) {
+        Remove-Item -LiteralPath $handoff -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 exit $code

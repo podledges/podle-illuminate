@@ -18,7 +18,8 @@ It asks for admin once, and only its L-Connect helper gets it: that helper stops
 `illuminate serve` - the control site and its HTTP API - runs unelevated in the window you started, whatever `-Host` you pass, so an unauthenticated LAN client never reaches an elevated endpoint.
 If that window is already elevated the script refuses to start rather than serve HTTP as administrator.
 Wireless startup is fail-closed: if the handoff cannot be confirmed, the dongle is missing or busy, or the first upload fails, nothing is served and the entities stay unavailable.
-Add `-DryRun -NoBrowser` to bring the entities up without driving wireless hardware; it needs no admin and leaves L-Connect alone.
+To bring the entities up without driving wireless hardware, add `-DryRun` to the same command - `.\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser -DryRun` - which needs no admin and leaves L-Connect alone.
+Keep `-Host 0.0.0.0`: without it the site binds to loopback and every entity stays unavailable.
 `-Host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses and does not change the output mode.
 Home Assistant must call the PC by IP address, not by DNS name: only IP literals are trusted on a LAN bind.
 Windows Firewall will ask once to allow Python on private networks; allow it for private networks only.
