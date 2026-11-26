@@ -9,7 +9,9 @@
 # the server to finish, and starts back exactly what it stopped - it never runs the server itself.
 # The control site and its HTTP API always run unelevated, in this window, whatever -Host you pass.
 # Ctrl+C stops the run and L-Connect comes straight back, so fan and pump curves resume before the
-# prompt returns; killing the server or the window outright still brings it back.
+# prompt returns; killing the server or the window outright still brings it back. Nothing is
+# started back until the server is really gone, and anything that failed to come back is named
+# rather than reported as success.
 param(
     [string]$Name = "cyberpunk",
     [Alias("Host")]
@@ -22,6 +24,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $illuminate = Join-Path $root ".venv\Scripts\illuminate.exe"
 $handoffTimeoutS = 120
 $restoreTimeoutS = 60
+$serveExitTimeoutS = 30
 
 function Write-Failure([string]$Message) {
     Write-Host $Message -ForegroundColor Red
@@ -87,11 +90,23 @@ $podleWatcher = $false
 $podleService = $false
 $podleGui = $false
 $restore = {
-    if ($podleService) { Start-Service LConnectService -ErrorAction Continue }
-    if ($podleWatcher) { Start-Service LConnectServiceWatcher -ErrorAction Continue }
-    if ($podleGui) {
-        Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe" -ErrorAction Continue
+    $problems = @()
+    if ($podleService) {
+        Start-Service LConnectService -ErrorAction Continue -ErrorVariable serviceError
+        if ($serviceError) { $problems += "LConnectService: $($serviceError[0].Exception.Message)" }
     }
+    if ($podleWatcher) {
+        Start-Service LConnectServiceWatcher -ErrorAction Continue -ErrorVariable watcherError
+        if ($watcherError) {
+            $problems += "LConnectServiceWatcher: $($watcherError[0].Exception.Message)"
+        }
+    }
+    if ($podleGui) {
+        Start-Process "C:\Program Files\Lian-Li\L-Connect 3\L-Connect 3.exe" `
+            -ErrorAction Continue -ErrorVariable guiError
+        if ($guiError) { $problems += "L-Connect 3: $($guiError[0].Exception.Message)" }
+    }
+    $problems
 }
 try {
     try {
@@ -119,21 +134,25 @@ try {
     New-Item -ItemType File -Path $ReadyPath -ErrorAction SilentlyContinue | Out-Null
     $servePid = 0
     while ($true) {
-        if (Test-Path -LiteralPath $DonePath) { break }
         if ($servePid -eq 0 -and (Test-Path -LiteralPath $ServePidPath)) {
             $raw = Get-Content -LiteralPath $ServePidPath -Raw -ErrorAction SilentlyContinue
             if ($raw) { [void][int]::TryParse($raw.Trim(), [ref]$servePid) }
         }
         if ($servePid -ne 0) {
             if (-not (Get-Process -Id $servePid -ErrorAction SilentlyContinue)) { break }
+        } elseif (Test-Path -LiteralPath $DonePath) {
+            break
         } elseif (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {
             break
         }
         Start-Sleep -Milliseconds 200
     }
 } finally {
-    & $restore
-    New-Item -ItemType File -Path $RestoredPath -ErrorAction SilentlyContinue | Out-Null
+    $problems = @(& $restore)
+    $pending = "$RestoredPath.writing"
+    Set-Content -LiteralPath $pending -Value ($problems -join [Environment]::NewLine) `
+        -ErrorAction SilentlyContinue
+    Move-Item -LiteralPath $pending -Destination $RestoredPath -Force -ErrorAction SilentlyContinue
 }
 '@
 
@@ -194,17 +213,32 @@ try {
 }
 finally {
     if ($helperStarted) {
-        New-Item -ItemType File -Path $done -Force -ErrorAction SilentlyContinue | Out-Null
+        # L-Connect must never come back while we can still be holding the dongle, so the server
+        # has to be gone before the helper is told the run is over. If it will not go, say
+        # nothing: the helper's watch on its process id is then the only thing that may restore.
+        if ($serve -and -not $serve.HasExited) {
+            [void]$serve.WaitForExit($serveExitTimeoutS * 1000)
+        }
+        if (-not $serve -or $serve.HasExited) {
+            New-Item -ItemType File -Path $done -Force -ErrorAction SilentlyContinue | Out-Null
+        }
         Write-Host "Restoring L-Connect..." -ForegroundColor Cyan
         $until = (Get-Date).AddSeconds($restoreTimeoutS)
         while (-not (Test-Path -LiteralPath $restored) -and (Get-Date) -lt $until) {
             Start-Sleep -Milliseconds 100
         }
+        $problems = $null
         if (Test-Path -LiteralPath $restored) {
-            Write-Host "Done. L-Connect is back in charge." -ForegroundColor Green
-        } else {
+            $problems = Get-Content -LiteralPath $restored -Raw -ErrorAction SilentlyContinue
+        }
+        if (-not (Test-Path -LiteralPath $restored)) {
             Write-Failure ("L-Connect did not confirm it came back within $restoreTimeoutS s; " +
                            "check its services before relying on the fan and pump curves.")
+        } elseif ($problems -and $problems.Trim()) {
+            Write-Failure ("L-Connect did not come back cleanly - the fan and pump curves may " +
+                           "still be paused:" + [Environment]::NewLine + $problems.Trim())
+        } else {
+            Write-Host "Done. L-Connect is back in charge." -ForegroundColor Green
         }
     }
     Remove-Item -LiteralPath $handoff -Recurse -Force -ErrorAction SilentlyContinue
