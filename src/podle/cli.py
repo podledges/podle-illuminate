@@ -97,6 +97,23 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_check_dongle(args) -> int:
+    """Is there an RF sender here to drive? Exit 0 if so, 1 with the reason if not.
+
+    Enumeration claims nothing, so this answers the same while L-Connect still owns the dongle -
+    which is what lets `scripts/lights.ps1` ask before it takes anything away from the user.
+    """
+    from podle.wireless.transport import UsbTransport
+
+    try:
+        senders = UsbTransport.require_senders()
+    except (ImportError, OSError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"RF sender dongle found ({len(senders)})")
+    return 0
+
+
 def cmd_serve(args) -> int:
     """The control site: one engine, switch profiles and set brightness/speed live from the browser.
 
@@ -205,6 +222,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="illuminate", description="Audio-reactive lighting for a Lian Li PC.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="list profiles, themes, signals, outputs and devices").set_defaults(fn=cmd_list)
+    sub.add_parser(
+        "check-dongle",
+        help="exit 0 if an RF sender dongle is attached (safe while L-Connect is running)",
+    ).set_defaults(fn=cmd_check_dongle)
     r = sub.add_parser("run", help="run a profile")
     r.add_argument("profile")
     r.add_argument("--output", "-o", action="append", choices=[*OUTPUTS, *PLANNED],

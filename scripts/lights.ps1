@@ -51,6 +51,12 @@ function Start-Serve {
     return Start-Process -FilePath $illuminate -ArgumentList $serveArgs -NoNewWindow -PassThru
 }
 
+if (-not (Test-Path -LiteralPath $illuminate)) {
+    Write-Failure ("Can't find $illuminate - install the project first: " +
+                   '.\.venv\Scripts\python.exe -m pip install -e ".[dev]"')
+    exit 1
+}
+
 Set-Location $root
 
 # A dry run validates packets without opening the dongle, so it needs no handoff and no admin.
@@ -58,6 +64,15 @@ if ($DryRun) {
     $serve = Start-Serve
     $serve.WaitForExit()
     exit $serve.ExitCode
+}
+
+# Nothing is taken from L-Connect for a run that could never drive anything. Counting senders
+# does not claim them, so this answers now, while L-Connect still owns the dongle - before any
+# consent prompt, any stopped service, and any paused fan or pump curve.
+& $illuminate check-dongle
+if ($LASTEXITCODE -ne 0) {
+    Write-Failure "Not starting: there is no dongle to drive. L-Connect is untouched."
+    exit 1
 }
 
 # Stop what is running, remember exactly that, and start back only those parts. Recording each

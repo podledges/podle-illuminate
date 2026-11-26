@@ -69,6 +69,33 @@ def test_usb_transport_opens_once_lconnect_is_gone(monkeypatch):
         UsbTransport().open()
 
 
+def test_check_dongle_refuses_when_nothing_is_attached(monkeypatch, capsys):
+    """`scripts/lights.ps1` gates its L-Connect handoff on this exit code, so it must be 1 here."""
+    from podle.cli import main
+
+    monkeypatch.setattr(UsbTransport, "list_senders", classmethod(lambda cls, *a, **k: []))
+    assert main(["check-dongle"]) == 1
+    assert "no RF sender dongle found" in capsys.readouterr().err
+
+
+def test_check_dongle_answers_while_lconnect_still_owns_the_dongle(monkeypatch, capsys):
+    """The probe exists to run *before* the handoff, so L-Connect running must not change it.
+
+    Enumerating senders claims nothing. A probe that opened the dongle instead would refuse here
+    with "L-Connect is running", and `lights.ps1` would bounce L-Connect for every single run.
+    """
+    import podle.wireless.transport as tr
+    from podle.cli import main
+
+    monkeypatch.setattr(tr, "running_lconnect_processes", lambda: ["L-Connect 3"])
+    monkeypatch.setattr(UsbTransport, "list_senders", classmethod(lambda cls, *a, **k: [object()]))
+    monkeypatch.setattr(
+        UsbTransport, "open", lambda self: pytest.fail("the probe must not claim the dongle")
+    )
+    assert main(["check-dongle"]) == 0
+    assert "RF sender dongle found" in capsys.readouterr().out
+
+
 def test_usb_transport_write_requires_open():
     with pytest.raises(RuntimeError):
         UsbTransport().write(bytes([0x10, 1, 8, 1]) + bytes(60))
