@@ -46,3 +46,12 @@ def test_bluetooth_failure_reports_cleanly_instead_of_a_traceback(monkeypatch, c
     monkeypatch.setattr(leddmx_cli, "scan_leddmx", radio_off)
     assert leddmx_cli.main(["scan"]) == 1
     assert capsys.readouterr().err == "error: Bluetooth device is turned off\n"
+
+
+def test_ctrl_c_during_scan_exits_without_a_traceback(monkeypatch, capsys):
+    async def interrupted(timeout):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(leddmx_cli, "scan_leddmx", interrupted)
+    assert leddmx_cli.main(["scan"]) == 130
+    assert "Traceback" not in capsys.readouterr().err

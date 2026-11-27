@@ -73,8 +73,8 @@ def small_devices():
 
 def small_frames():
     return {
-        "a": np.array([[30, 0, 0], [30, 0, 0]], np.uint8),
-        "b": np.array([[0, 60, 0]], np.uint8),
+        "a": np.array([[12, 24, 36], [12, 24, 36]], np.uint8),
+        "b": np.array([[6, 12, 18]], np.uint8),
     }
 
 
@@ -93,7 +93,7 @@ def test_dry_run_averages_rendered_devices_without_bluetooth():
         out.send(small_frames())
     finally:
         out.close()
-    assert tuple(out._rgb) == (20, 20, 0)
+    assert tuple(out._rgb) == (10, 20, 30)
     assert out.stats.color_updates == 1
     assert out.stats.writes == 0
 
@@ -107,7 +107,10 @@ def test_real_output_connects_writes_latest_colour_and_disconnects():
         wait_for(lambda: len(backend.writes) == 2)
     finally:
         out.close()
-    assert backend.writes == [power_frame(), color_frame((20, 20, 0), "gbr")]
+    assert backend.writes == [
+        bytes.fromhex("7b ff 04 03 ff ff ff ff bf"),
+        bytes.fromhex("7b ff 07 14 1e 0a 00 ff bf"),
+    ]
     assert out.stats.device_name == "LED DMX 00-1234"
     assert out.stats.address == "AA:BB:CC:DD:EE:FF"
     assert backend.disconnected
@@ -122,7 +125,7 @@ def test_auto_color_order_uses_rbg_for_leddmx03():
         wait_for(lambda: len(backend.writes) == 2)
     finally:
         out.close()
-    assert backend.writes[-1] == color_frame((20, 20, 0), "rbg")
+    assert backend.writes[-1] == bytes.fromhex("7b ff 07 0a 1e 14 00 ff bf")
 
 
 def test_phone_held_connection_is_reported_without_disconnect():
@@ -141,7 +144,7 @@ def test_dry_run_excludes_unplugged_devices_from_the_average():
         out.send(small_frames())
     finally:
         out.close()
-    assert tuple(out._rgb) == (30, 0, 0)
+    assert tuple(out._rgb) == (12, 24, 36)
 
 
 def test_exclude_that_matches_nothing_is_rejected():

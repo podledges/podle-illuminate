@@ -105,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return args.fn(args)
+    except KeyboardInterrupt:
+        return 130
     except Exception as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
