@@ -41,9 +41,6 @@ def cmd_run(args) -> int:
         exclude=args.exclude,
         address=args.address,
         color_order=args.color_order,
-        rate_hz=args.rate,
-        scan_timeout=args.scan_timeout,
-        connect_timeout=args.connect_timeout,
     )
     fps = args.fps or profile.fps
     engine = Engine(devices, render, params, signals, [output], fps=fps)
@@ -89,9 +86,6 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="controller channel order (default auto: LEDDMX-03 rbg, otherwise gbr)",
     )
-    run.add_argument("--rate", type=float, default=5.0, help="maximum BLE colour writes per second (default 5)")
-    run.add_argument("--scan-timeout", type=float, default=8.0, help="discovery timeout seconds (default 8)")
-    run.add_argument("--connect-timeout", type=float, default=15.0, help="connection timeout seconds (default 15)")
     run.add_argument("--fps", type=float, help="override the profile frame rate")
     run.add_argument("--duration", type=float, help="stop after this many seconds")
     run.set_defaults(fn=cmd_run)

@@ -25,6 +25,9 @@ NAME_PREFIX = "LEDDMX"
 DISPLAY_NAME = "LED DMX"
 COLOR_ORDERS = ("gbr", "rbg")
 COLOR_ORDER_OPTIONS = ("auto", *COLOR_ORDERS)
+RATE_HZ = 5.0
+SCAN_TIMEOUT_S = 8.0
+CONNECT_TIMEOUT_S = 15.0
 
 
 def normalized_name(name: str | None) -> str:
@@ -58,11 +61,11 @@ def color_frame(rgb: tuple[int, int, int], order: str = "gbr") -> bytes:
 
 def driven_devices(devices: list[Device], exclude: tuple[str, ...] = ()) -> list[Device]:
     """Drop devices named by name, role, or kind, for hardware that is unplugged."""
-    unmatched = [e for e in exclude if not any(e in {d.name, d.role, d.kind} for d in devices)]
+    unmatched = [e for e in exclude if not any(e in d.selectors() for d in devices)]
     if unmatched:
         raise ValueError(f"LED DMX excludes {unmatched} which match no device")
     unwanted = set(exclude)
-    kept = [d for d in devices if not {d.name, d.role, d.kind} & unwanted]
+    kept = [d for d in devices if not d.selectors() & unwanted]
     if not kept:
         raise ValueError("LED DMX output needs at least one rendered device")
     return kept
@@ -123,7 +126,7 @@ class BleakBackend:
             await client.disconnect()
 
 
-async def scan_leddmx(timeout: float = 8.0, backend: LedDmxBackend | None = None) -> list[LedDmxAdvertisement]:
+async def scan_leddmx(timeout: float = SCAN_TIMEOUT_S, backend: LedDmxBackend | None = None) -> list[LedDmxAdvertisement]:
     """Read-only BLE discovery for LED DMX advertisements."""
     return await (backend or BleakBackend()).scan(timeout)
 
@@ -150,9 +153,6 @@ class LedDmxOutput(Output):
         exclude: tuple[str, ...] | list[str] = (),
         address: str | None = None,
         color_order: str = "auto",
-        rate_hz: float = 5.0,
-        scan_timeout: float = 8.0,
-        connect_timeout: float = 15.0,
         backend: LedDmxBackend | None = None,
         clock=time.perf_counter,
     ):
@@ -160,18 +160,11 @@ class LedDmxOutput(Output):
             raise ValueError("LED DMX output needs at least one rendered device")
         if color_order not in COLOR_ORDER_OPTIONS:
             raise ValueError(f"colour order must be one of {', '.join(COLOR_ORDER_OPTIONS)}")
-        if rate_hz <= 0:
-            raise ValueError("LED DMX rate must be positive")
-        if scan_timeout <= 0 or connect_timeout <= 0:
-            raise ValueError("LED DMX scan and connection timeouts must be positive")
         devices = driven_devices(devices, tuple(exclude))
         self.send_for_real = bool(send)
         self.address = address
         self.color_order = color_order
         self._resolved_color_order = "gbr" if color_order == "auto" else color_order
-        self.rate_hz = float(rate_hz)
-        self.scan_timeout = float(scan_timeout)
-        self.connect_timeout = float(connect_timeout)
         self._backend = backend or BleakBackend()
         self._clock = clock
         self._names = tuple(d.name for d in devices)
@@ -186,6 +179,7 @@ class LedDmxOutput(Output):
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
         self._startup_error = ""
+        self._worker_error = ""
         self.stats = LedDmxStats()
 
     def open(self) -> None:
@@ -196,9 +190,10 @@ class LedDmxOutput(Output):
         self._wake.clear()
         self._ready.clear()
         self._startup_error = ""
+        self._worker_error = ""
         self._thread = threading.Thread(target=self._thread_main, name="podle-leddmx", daemon=True)
         self._thread.start()
-        wait_s = self.scan_timeout + self.connect_timeout + 2.0
+        wait_s = SCAN_TIMEOUT_S + CONNECT_TIMEOUT_S + 2.0
         if not self._ready.wait(wait_s):
             self.close()
             raise RuntimeError(f"LED DMX did not finish discovery and connection within {wait_s:g} s")
@@ -211,7 +206,9 @@ class LedDmxOutput(Output):
         now = self._clock()
         if now < self._next_send:
             return
-        self._next_send = now + 1.0 / self.rate_hz
+        self._next_send = now + 1.0 / RATE_HZ
+        if self._worker_error:
+            raise RuntimeError(f"BLE worker died: {self._worker_error}; colour is frozen")
         total = self._sum
         total.fill(0)
         for name in self._names:
@@ -231,7 +228,7 @@ class LedDmxOutput(Output):
         self._wake.set()
         thread, self._thread = self._thread, None
         if thread is not None:
-            thread.join(timeout=self.scan_timeout + self.connect_timeout + 2.0)
+            thread.join(timeout=SCAN_TIMEOUT_S + CONNECT_TIMEOUT_S + 2.0)
             if thread.is_alive():
                 self.stats.errors.append("Bluetooth worker did not stop")
 
@@ -241,14 +238,19 @@ class LedDmxOutput(Output):
     async def _run(self) -> None:
         client = None
         try:
-            device = await self._backend.find(self.address, self.scan_timeout)
+            device = await self._backend.find(self.address, SCAN_TIMEOUT_S)
+            if device is None and self.address:
+                raise RuntimeError(
+                    f"no advertisement matched address {self.address}; "
+                    "run: illuminate-leddmx scan to list the addresses that are advertising"
+                )
             if device is None:
                 raise RuntimeError(
                     f"no {DISPLAY_NAME} controller is advertising over Bluetooth; the LED LAMP phone app may "
                     "already hold its only connection. PodleIlluminate did not disconnect the phone."
                 )
             try:
-                client = await self._backend.connect(device, self.connect_timeout)
+                client = await self._backend.connect(device, CONNECT_TIMEOUT_S)
             except Exception as e:
                 raise RuntimeError(
                     f"found {getattr(device, 'name', DISPLAY_NAME)!r} but could not connect; the LED LAMP "
@@ -279,6 +281,7 @@ class LedDmxOutput(Output):
                 self._startup_error = message
                 self._ready.set()
             else:
+                self._worker_error = message
                 self.stats.errors.append(message)
         finally:
             if client is not None:

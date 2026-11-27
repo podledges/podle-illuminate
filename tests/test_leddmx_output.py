@@ -40,9 +40,10 @@ class Clock:
 
 
 class FakeBackend:
-    def __init__(self, *, found=True, connect_error=None, name="LED DMX 00-1234"):
+    def __init__(self, *, found=True, connect_error=None, name="LED DMX 00-1234", write_error_after=None):
         self.device = SimpleNamespace(name=name, address="AA:BB:CC:DD:EE:FF") if found else None
         self.connect_error = connect_error
+        self.write_error_after = write_error_after
         self.writes = []
         self.disconnected = False
 
@@ -58,6 +59,8 @@ class FakeBackend:
         return object()
 
     async def write(self, client, data):
+        if self.write_error_after is not None and len(self.writes) >= self.write_error_after:
+            raise OSError("link lost")
         self.writes.append(bytes(data))
 
     async def disconnect(self, client):
@@ -100,7 +103,7 @@ def test_dry_run_averages_rendered_devices_without_bluetooth():
 
 def test_real_output_connects_writes_latest_colour_and_disconnects():
     backend = FakeBackend()
-    out = LedDmxOutput(small_devices(), send=True, backend=backend, scan_timeout=0.1, connect_timeout=0.1)
+    out = LedDmxOutput(small_devices(), send=True, backend=backend)
     out.open()
     try:
         out.send(small_frames())
@@ -118,7 +121,7 @@ def test_real_output_connects_writes_latest_colour_and_disconnects():
 
 def test_auto_color_order_uses_rbg_for_leddmx03():
     backend = FakeBackend(name="LEDDMX-03-2DC9")
-    out = LedDmxOutput(small_devices(), send=True, backend=backend, scan_timeout=0.1, connect_timeout=0.1)
+    out = LedDmxOutput(small_devices(), send=True, backend=backend)
     out.open()
     try:
         out.send(small_frames())
@@ -130,10 +133,41 @@ def test_auto_color_order_uses_rbg_for_leddmx03():
 
 def test_phone_held_connection_is_reported_without_disconnect():
     backend = FakeBackend(connect_error=OSError("device busy"))
-    out = LedDmxOutput(small_devices(), send=True, backend=backend, scan_timeout=0.1, connect_timeout=0.1)
+    out = LedDmxOutput(small_devices(), send=True, backend=backend)
     with pytest.raises(RuntimeError, match="phone app may hold"):
         out.open()
     assert not backend.disconnected
+
+
+def test_missing_advertisement_without_an_address_blames_the_phone_app():
+    out = LedDmxOutput(small_devices(), send=True, backend=FakeBackend(found=False))
+    with pytest.raises(RuntimeError, match="phone app may"):
+        out.open()
+
+
+def test_unmatched_address_points_at_scan_instead_of_the_phone_app():
+    out = LedDmxOutput(small_devices(), send=True, address="41:42:10:B3:2D:C8", backend=FakeBackend(found=False))
+    with pytest.raises(RuntimeError, match="no advertisement matched address 41:42:10:B3:2D:C8"):
+        out.open()
+
+
+def test_worker_death_mid_run_is_surfaced_instead_of_freezing_silently():
+    clock = Clock()
+    backend = FakeBackend(write_error_after=2)
+    out = LedDmxOutput(small_devices(), send=True, backend=backend, clock=clock)
+    out.open()
+    try:
+        out.send(small_frames())
+        wait_for(lambda: len(backend.writes) == 2)
+        clock.t += 1.0
+        out.send(small_frames())
+        wait_for(lambda: len(out.stats.errors) == 1)
+        clock.t += 1.0
+        with pytest.raises(RuntimeError, match="BLE worker died"):
+            out.send(small_frames())
+    finally:
+        out.close()
+    assert tuple(out._rgb) == (10, 20, 30)
 
 
 def test_dry_run_excludes_unplugged_devices_from_the_average():
@@ -150,6 +184,12 @@ def test_dry_run_excludes_unplugged_devices_from_the_average():
 def test_exclude_that_matches_nothing_is_rejected():
     with pytest.raises(ValueError, match="match no device"):
         LedDmxOutput(small_devices(), exclude=["TL W_G4"])
+
+
+def test_empty_exclude_token_does_not_silently_drop_roleless_devices():
+    devices = [*small_devices(), Device("c", "", "strimer", 1, role="gpu")]
+    with pytest.raises(ValueError, match="match no device"):
+        LedDmxOutput(devices, exclude=[""])
 
 
 def test_name_matching_ignores_spaces_and_hyphens(monkeypatch):
