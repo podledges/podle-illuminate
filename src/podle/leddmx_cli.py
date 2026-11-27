@@ -15,7 +15,7 @@ from podle.themes import build_params, load_theme
 
 
 def cmd_scan(args) -> int:
-    found = asyncio.run(scan_leddmx(args.timeout))
+    found = asyncio.run(scan_leddmx())
     if not found:
         print(
             "No LED DMX advertisement found. The LED LAMP phone app may already hold the controller's only "
@@ -39,7 +39,6 @@ def cmd_run(args) -> int:
         devices,
         send=args.send,
         exclude=args.exclude,
-        address=args.address,
         color_order=args.color_order,
     )
     fps = args.fps or profile.fps
@@ -47,8 +46,7 @@ def cmd_run(args) -> int:
 
     def ready() -> None:
         mode = "SENDING over Bluetooth" if args.send else "dry run (add --send to connect)"
-        target = args.address or "first match"
-        print(f"{profile.name} -> {DISPLAY_NAME} {target}   {mode}   Ctrl+C to stop")
+        print(f"{profile.name} -> {DISPLAY_NAME}   {mode}   Ctrl+C to stop")
         if args.send:
             print(f"  connected -> {output.stats.device_name}  {output.stats.address}")
 
@@ -66,13 +64,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     scan = sub.add_parser("scan", help="read-only scan for LED DMX advertisements")
-    scan.add_argument("--timeout", type=float, default=8.0, help="scan seconds (default 8)")
     scan.set_defaults(fn=cmd_scan)
 
     run = sub.add_parser("run", help="render a PodleIlluminate profile to one solid LED DMX colour")
     run.add_argument("profile")
     run.add_argument("--send", action="store_true", help="connect and send; otherwise validate as a dry run")
-    run.add_argument("--address", help="exact Bluetooth address instead of matching the LEDDMX name prefix")
     run.add_argument(
         "--exclude",
         action="append",
@@ -94,9 +90,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if getattr(args, "timeout", 1.0) <= 0:
-        print("error: timeout must be positive", file=sys.stderr)
-        return 2
     try:
         return args.fn(args)
     except KeyboardInterrupt:

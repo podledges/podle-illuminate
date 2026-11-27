@@ -79,7 +79,7 @@ class LedDmxAdvertisement:
 
 class LedDmxBackend(Protocol):
     async def scan(self, timeout: float) -> list[LedDmxAdvertisement]: ...
-    async def find(self, address: str | None, timeout: float): ...
+    async def find(self, timeout: float): ...
     async def connect(self, device, timeout: float): ...
     async def write(self, client, data: bytes) -> None: ...
     async def disconnect(self, client) -> None: ...
@@ -101,12 +101,9 @@ class BleakBackend:
         devices = await scanner.discover(timeout=timeout)
         return [LedDmxAdvertisement(d.name, d.address) for d in devices if is_leddmx(d.name)]
 
-    async def find(self, address: str | None, timeout: float):
+    async def find(self, timeout: float):
         _, scanner = self._bleak()
         devices = await scanner.discover(timeout=timeout)
-        if address:
-            wanted = address.casefold()
-            return next((d for d in devices if d.address.casefold() == wanted), None)
         return next((d for d in devices if is_leddmx(d.name)), None)
 
     async def connect(self, device, timeout: float):
@@ -151,7 +148,6 @@ class LedDmxOutput(Output):
         *,
         send: bool = False,
         exclude: tuple[str, ...] | list[str] = (),
-        address: str | None = None,
         color_order: str = "auto",
         backend: LedDmxBackend | None = None,
         clock=time.perf_counter,
@@ -162,7 +158,6 @@ class LedDmxOutput(Output):
             raise ValueError(f"colour order must be one of {', '.join(COLOR_ORDER_OPTIONS)}")
         devices = driven_devices(devices, tuple(exclude))
         self.send_for_real = bool(send)
-        self.address = address
         self.color_order = color_order
         self._resolved_color_order = "gbr" if color_order == "auto" else color_order
         self._backend = backend or BleakBackend()
@@ -238,12 +233,7 @@ class LedDmxOutput(Output):
     async def _run(self) -> None:
         client = None
         try:
-            device = await self._backend.find(self.address, SCAN_TIMEOUT_S)
-            if device is None and self.address:
-                raise RuntimeError(
-                    f"no advertisement matched address {self.address}; "
-                    "run: illuminate-leddmx scan to list the addresses that are advertising"
-                )
+            device = await self._backend.find(SCAN_TIMEOUT_S)
             if device is None:
                 raise RuntimeError(
                     f"no {DISPLAY_NAME} controller is advertising over Bluetooth; the LED LAMP phone app may "
@@ -257,7 +247,7 @@ class LedDmxOutput(Output):
                     f"phone app may hold its only connection. PodleIlluminate did not disconnect it: {e}"
                 ) from e
             self.stats.device_name = getattr(device, "name", "") or DISPLAY_NAME
-            self.stats.address = getattr(device, "address", self.address) or (self.address or "")
+            self.stats.address = getattr(device, "address", "") or ""
             if self.color_order == "auto":
                 model = normalized_name(self.stats.device_name)
                 self._resolved_color_order = "rbg" if model.startswith(f"{NAME_PREFIX}03") else "gbr"

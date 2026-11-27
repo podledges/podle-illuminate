@@ -50,7 +50,7 @@ class FakeBackend:
     async def scan(self, timeout):
         return [] if self.device is None else [LedDmxAdvertisement(self.device.name, self.device.address)]
 
-    async def find(self, address, timeout):
+    async def find(self, timeout):
         return self.device
 
     async def connect(self, device, timeout):
@@ -139,15 +139,9 @@ def test_phone_held_connection_is_reported_without_disconnect():
     assert not backend.disconnected
 
 
-def test_missing_advertisement_without_an_address_blames_the_phone_app():
+def test_missing_advertisement_blames_the_phone_app():
     out = LedDmxOutput(small_devices(), send=True, backend=FakeBackend(found=False))
     with pytest.raises(RuntimeError, match="phone app may"):
-        out.open()
-
-
-def test_unmatched_address_points_at_scan_instead_of_the_phone_app():
-    out = LedDmxOutput(small_devices(), send=True, address="41:42:10:B3:2D:C8", backend=FakeBackend(found=False))
-    with pytest.raises(RuntimeError, match="no advertisement matched address 41:42:10:B3:2D:C8"):
         out.open()
 
 
@@ -203,7 +197,7 @@ def test_name_matching_ignores_spaces_and_hyphens(monkeypatch):
 
     backend = BleakBackend()
     monkeypatch.setattr(backend, "_bleak", lambda: (object, Scanner))
-    assert asyncio.run(backend.find(None, 0.1)) is wanted
+    assert asyncio.run(backend.find(0.1)) is wanted
     assert asyncio.run(backend.scan(0.1)) == [LedDmxAdvertisement("LEDDMX-03-2DC9", "41:42:10:B3:2D:C9")]
 
 

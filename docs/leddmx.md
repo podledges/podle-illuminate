@@ -34,8 +34,6 @@ Add `--send` to connect and send at up to five colour updates per second.
 illuminate-leddmx run sakura-music --send
 ```
 
-Use `--address` when more than one matching controller advertises.
-
 The default `auto` channel order uses `rbg` for an advertised LEDDMX-03 model and `gbr` otherwise.
 
 Use `--color-order gbr` or `--color-order rbg` to override detection if a pure colour maps to the wrong channels.

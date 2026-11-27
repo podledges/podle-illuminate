@@ -5,20 +5,20 @@ from podle.outputs.leddmx import LedDmxAdvertisement
 
 
 def test_scan_prints_leddmx_devices(monkeypatch, capsys):
-    async def found(timeout):
+    async def found():
         return [LedDmxAdvertisement("LED DMX 00-1234", "AA:BB:CC:DD:EE:FF")]
 
     monkeypatch.setattr(leddmx_cli, "scan_leddmx", found)
-    assert leddmx_cli.cmd_scan(SimpleNamespace(timeout=0.1)) == 0
+    assert leddmx_cli.cmd_scan(SimpleNamespace()) == 0
     assert capsys.readouterr().out == "LED DMX 00-1234  AA:BB:CC:DD:EE:FF\n"
 
 
 def test_scan_reports_phone_connection_without_disconnecting(monkeypatch, capsys):
-    async def missing(timeout):
+    async def missing():
         return []
 
     monkeypatch.setattr(leddmx_cli, "scan_leddmx", missing)
-    assert leddmx_cli.cmd_scan(SimpleNamespace(timeout=0.1)) == 1
+    assert leddmx_cli.cmd_scan(SimpleNamespace()) == 1
     output = capsys.readouterr().out
     assert "phone app may already hold" in output
     assert "did not disconnect" in output
@@ -40,7 +40,7 @@ def test_bluetooth_failure_reports_cleanly_instead_of_a_traceback(monkeypatch, c
     class RadioOff(Exception):
         pass
 
-    async def radio_off(timeout):
+    async def radio_off():
         raise RadioOff("Bluetooth device is turned off")
 
     monkeypatch.setattr(leddmx_cli, "scan_leddmx", radio_off)
@@ -49,7 +49,7 @@ def test_bluetooth_failure_reports_cleanly_instead_of_a_traceback(monkeypatch, c
 
 
 def test_ctrl_c_during_scan_exits_without_a_traceback(monkeypatch, capsys):
-    async def interrupted(timeout):
+    async def interrupted():
         raise KeyboardInterrupt
 
     monkeypatch.setattr(leddmx_cli, "scan_leddmx", interrupted)
