@@ -41,8 +41,7 @@ def cmd_run(args) -> int:
         exclude=args.exclude,
         color_order=args.color_order,
     )
-    fps = args.fps or profile.fps
-    engine = Engine(devices, render, params, signals, [output], fps=fps)
+    engine = Engine(devices, render, params, signals, [output], fps=profile.fps)
 
     def ready() -> None:
         mode = "SENDING over Bluetooth" if args.send else "dry run (add --send to connect)"
@@ -82,7 +81,6 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="controller channel order (default auto: LEDDMX-03 rbg, otherwise gbr)",
     )
-    run.add_argument("--fps", type=float, help="override the profile frame rate")
     run.add_argument("--duration", type=float, help="stop after this many seconds")
     run.set_defaults(fn=cmd_run)
     return parser

@@ -151,8 +151,6 @@ class LedDmxOutput(Output):
         backend: LedDmxBackend | None = None,
         clock=time.perf_counter,
     ):
-        if not devices:
-            raise ValueError("LED DMX output needs at least one rendered device")
         if color_order not in COLOR_ORDER_OPTIONS:
             raise ValueError(f"colour order must be one of {', '.join(COLOR_ORDER_OPTIONS)}")
         devices = driven_devices(devices, tuple(exclude))
