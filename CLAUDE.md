@@ -56,7 +56,7 @@ Protocol findings: `data/wireless-protocol/report.md`.
 - `apps.toml`: named app groups. These feed `focus.<group>` and `app.<group>`.
 - Signals: `audio` (WASAPI loopback, with tempo and beats), `app_audio` (per-app volume meters), `focus` (foreground app),
   `clock`, `fake_audio`.
-- `src/podle/outputs/`: `open()`, `send(frames)`, `close()`. `illuminate run --output` offers `preview` (browser), `lconnect`, `wireless`.
+- `src/podle/outputs/`: `open()`, `send(frames)`, `close()`. `illuminate run --output` offers `preview` (browser) and `wireless`; `lconnect` is planned, not built.
   `leddmx` (Bluetooth LE) is not in that registry; it is reachable only through the standalone `illuminate-leddmx` CLI.
 - CLI: `illuminate list | run <profile> --output <name> | serve [profile] | monitor [signals]`, plus `illuminate-leddmx scan | run <profile>`. Setup and commands: `docs/setup.md` and `docs/leddmx.md`.
 - `illuminate serve`: control site (`src/podle/serve.py`) over a live `Controller` (`src/podle/control.py`) that swaps profiles on the engine thread via `Engine.call_soon`.

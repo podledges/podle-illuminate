@@ -99,15 +99,16 @@ class BleakBackend:
             raise RuntimeError("Bluetooth support is not installed; run: pip install -e .") from e
         return BleakClient, BleakScanner
 
-    async def scan(self, timeout: float) -> list[LedDmxAdvertisement]:
+    async def _discover(self, timeout: float) -> list:
         _, scanner = self._bleak()
         devices = await scanner.discover(timeout=timeout)
-        return [LedDmxAdvertisement(d.name, d.address) for d in devices if is_leddmx(d.name)]
+        return [d for d in devices if is_leddmx(d.name)]
+
+    async def scan(self, timeout: float) -> list[LedDmxAdvertisement]:
+        return [LedDmxAdvertisement(d.name, d.address) for d in await self._discover(timeout)]
 
     async def find(self, timeout: float):
-        _, scanner = self._bleak()
-        devices = await scanner.discover(timeout=timeout)
-        return next((d for d in devices if is_leddmx(d.name)), None)
+        return next(iter(await self._discover(timeout)), None)
 
     async def connect(self, device, timeout: float):
         client_type, _ = self._bleak()
