@@ -164,7 +164,7 @@ class LedDmxOutput(Output):
         self._resolved_color_order = "gbr" if color_order == "auto" else color_order
         self._backend = backend or BleakBackend()
         self._clock = clock
-        self._names = tuple(d.name for d in devices)
+        self.names = tuple(d.name for d in devices)
         self._led_count = sum(d.led_count for d in devices)
         self._sum = np.zeros(3, np.uint64)
         self._part = np.zeros(3, np.uint64)
@@ -208,7 +208,7 @@ class LedDmxOutput(Output):
             raise RuntimeError(f"BLE worker died: {self._worker_error}; colour is frozen")
         total = self._sum
         total.fill(0)
-        for name in self._names:
+        for name in self.names:
             np.add.reduce(frames[name], axis=0, dtype=np.uint64, out=self._part)
             np.add(total, self._part, out=total)
         np.floor_divide(total, self._led_count, out=total)

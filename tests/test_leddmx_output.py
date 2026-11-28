@@ -191,6 +191,11 @@ def test_dry_run_excludes_unplugged_devices_from_the_average():
     assert tuple(out._rgb) == (12, 24, 36)
 
 
+def test_names_reports_the_devices_left_in_the_average():
+    assert LedDmxOutput(small_devices()).names == ("a", "b")
+    assert LedDmxOutput(small_devices(), exclude=["b"]).names == ("a",)
+
+
 def test_exclude_that_matches_nothing_is_rejected():
     with pytest.raises(ValueError, match="match no device"):
         LedDmxOutput(small_devices(), exclude=["TL W_G4"])

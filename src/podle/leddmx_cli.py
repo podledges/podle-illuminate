@@ -46,6 +46,7 @@ def cmd_run(args) -> int:
     def ready() -> None:
         mode = "SENDING over Bluetooth" if args.send else "dry run (add --send to connect)"
         print(f"{profile.name} -> {DISPLAY_NAME}   {mode}   Ctrl+C to stop")
+        print(f"  averaging -> {', '.join(output.names)}")
         if args.send:
             print(f"  connected -> {output.stats.device_name}  {output.stats.address}")
 
