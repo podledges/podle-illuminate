@@ -237,8 +237,8 @@ class LedDmxOutput(Output):
             device = await self._backend.find(SCAN_TIMEOUT_S)
             if device is None:
                 raise RuntimeError(
-                    f"no {DISPLAY_NAME} controller is advertising over Bluetooth; the LED LAMP phone app may "
-                    "already hold its only connection. PodleIlluminate did not disconnect the phone."
+                    f"no {DISPLAY_NAME} controller is advertising over Bluetooth; check that this PC's Bluetooth "
+                    "is switched on, that the controller has power, and that it is in range."
                 )
             try:
                 client = await self._backend.connect(device, CONNECT_TIMEOUT_S)

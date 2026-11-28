@@ -16,7 +16,11 @@ illuminate-leddmx scan
 
 Many LED DMX controllers allow only one Bluetooth client at a time.
 
-If the phone app already holds the connection, PodleIlluminate reports that the controller is unavailable and does not try to disconnect the phone.
+The controller keeps advertising while the phone app holds it, so `scan` still lists it and the refusal only appears when `--send` tries to connect.
+
+PodleIlluminate reports that refusal and never disconnects the phone.
+
+An empty scan means something else: this PC's Bluetooth is off or absent, the controller has no power, or it is out of range.
 
 Fully close LED LAMP only when you want PodleIlluminate to take control.
 

@@ -141,10 +141,15 @@ def test_phone_held_connection_is_reported_without_disconnect():
     assert not backend.disconnected
 
 
-def test_missing_advertisement_blames_the_phone_app():
+def test_missing_advertisement_names_radio_power_and_range():
     out = LedDmxOutput(small_devices(), send=True, backend=FakeBackend(found=False))
-    with pytest.raises(RuntimeError, match="phone app may"):
+    with pytest.raises(RuntimeError) as caught:
         out.open()
+    message = str(caught.value)
+    assert "Bluetooth is switched on" in message
+    assert "has power" in message
+    assert "in range" in message
+    assert "phone app" not in message
 
 
 def test_missing_characteristic_does_not_blame_the_phone_app():
@@ -195,6 +200,46 @@ def test_empty_exclude_token_does_not_silently_drop_roleless_devices():
     devices = [*small_devices(), Device("c", "", "strimer", 1, role="gpu")]
     with pytest.raises(ValueError, match="match no device"):
         LedDmxOutput(devices, exclude=[""])
+
+
+class FakeBleakClient:
+    def __init__(self, characteristic):
+        self.characteristic = characteristic
+        self.connected = False
+        self.disconnected = False
+        self.services = SimpleNamespace(get_characteristic=self._get_characteristic)
+
+    def _get_characteristic(self, uuid):
+        return self.characteristic if uuid == CHAR_UUID else None
+
+    async def connect(self):
+        self.connected = True
+
+    async def disconnect(self):
+        self.disconnected = True
+
+
+def bleak_backend_for(client, monkeypatch):
+    backend = BleakBackend()
+    monkeypatch.setattr(backend, "_bleak", lambda: (lambda device, timeout: client, object))
+    return backend
+
+
+def test_connect_rejects_a_device_without_the_leddmx_characteristic(monkeypatch):
+    client = FakeBleakClient(None)
+    backend = bleak_backend_for(client, monkeypatch)
+    with pytest.raises(LedDmxCharacteristicMissing, match=CHAR_UUID):
+        asyncio.run(backend.connect(SimpleNamespace(name="LEDDMX-03-2DC9"), 0.1))
+    assert client.connected
+    assert client.disconnected
+
+
+def test_connect_keeps_the_link_when_the_characteristic_is_present(monkeypatch):
+    client = FakeBleakClient(object())
+    backend = bleak_backend_for(client, monkeypatch)
+    assert asyncio.run(backend.connect(SimpleNamespace(name="LEDDMX-03-2DC9"), 0.1)) is client
+    assert client.connected
+    assert not client.disconnected
 
 
 def test_name_matching_ignores_spaces_and_hyphens(monkeypatch):

@@ -13,15 +13,17 @@ def test_scan_prints_leddmx_devices(monkeypatch, capsys):
     assert capsys.readouterr().out == "LED DMX 00-1234  AA:BB:CC:DD:EE:FF\n"
 
 
-def test_scan_reports_phone_connection_without_disconnecting(monkeypatch, capsys):
+def test_empty_scan_names_radio_power_and_range(monkeypatch, capsys):
     async def missing():
         return []
 
     monkeypatch.setattr(leddmx_cli, "scan_leddmx", missing)
     assert leddmx_cli.cmd_scan(SimpleNamespace()) == 1
     output = capsys.readouterr().out
-    assert "phone app may already hold" in output
-    assert "did not disconnect" in output
+    assert "Bluetooth is switched on" in output
+    assert "has power" in output
+    assert "in range" in output
+    assert "phone app" not in output
 
 
 def test_parser_defaults_to_dry_run():

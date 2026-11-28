@@ -18,8 +18,8 @@ def cmd_scan(args) -> int:
     found = asyncio.run(scan_leddmx())
     if not found:
         print(
-            "No LED DMX advertisement found. The LED LAMP phone app may already hold the controller's only "
-            "connection; PodleIlluminate did not disconnect it."
+            "No LED DMX advertisement found. Check that this PC's Bluetooth is switched on, that the controller "
+            "has power, and that it is in range."
         )
         return 1
     for device in found:
