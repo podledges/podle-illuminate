@@ -56,8 +56,6 @@ Replace `<fan group>` with the group you actually unplugged.
 
 `devices.toml` declares two three-fan groups: `TL W_G4` has no LCD screens and `TL W_LCDG6` has them, so tell them apart by whether the fans you removed had screens.
 
-L-Connect's logs cannot settle it for you, because both groups last answered on 2026-11-21 and neither has answered since.
-
 Naming the wrong group is not caught, because both still exist in `devices.toml`: the theme renders a colour for the unplugged group whether or not it is powered, so that colour keeps steering the average while the lit group you excluded stops contributing.
 
 The colour therefore looks plausible either way.
