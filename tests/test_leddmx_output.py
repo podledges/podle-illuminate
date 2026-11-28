@@ -7,8 +7,10 @@ import pytest
 
 from podle.config import Device
 from podle.outputs.leddmx import (
+    CHAR_UUID,
     BleakBackend,
     LedDmxAdvertisement,
+    LedDmxCharacteristicMissing,
     LedDmxOutput,
     color_frame,
     power_frame,
@@ -143,6 +145,15 @@ def test_missing_advertisement_blames_the_phone_app():
     out = LedDmxOutput(small_devices(), send=True, backend=FakeBackend(found=False))
     with pytest.raises(RuntimeError, match="phone app may"):
         out.open()
+
+
+def test_missing_characteristic_does_not_blame_the_phone_app():
+    missing = LedDmxCharacteristicMissing(f"LED DMX characteristic {CHAR_UUID} was not found")
+    out = LedDmxOutput(small_devices(), send=True, backend=FakeBackend(connect_error=missing))
+    with pytest.raises(RuntimeError) as caught:
+        out.open()
+    assert CHAR_UUID in str(caught.value)
+    assert "phone app" not in str(caught.value)
 
 
 def test_worker_death_mid_run_is_surfaced_instead_of_freezing_silently():

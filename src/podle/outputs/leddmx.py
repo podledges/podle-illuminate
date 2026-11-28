@@ -29,6 +29,10 @@ SCAN_TIMEOUT_S = 8.0
 CONNECT_TIMEOUT_S = 15.0
 
 
+class LedDmxCharacteristicMissing(RuntimeError):
+    """The Bluetooth link opened but the device does not expose the LED DMX characteristic."""
+
+
 def normalized_name(name: str | None) -> str:
     """Fold an advertised name to the spelling the LED DMX models share."""
     return (name or "").upper().replace(" ", "").replace("-", "")
@@ -111,7 +115,7 @@ class BleakBackend:
         await client.connect()
         if client.services.get_characteristic(CHAR_UUID) is None:
             await client.disconnect()
-            raise RuntimeError(f"LED DMX characteristic {CHAR_UUID} was not found")
+            raise LedDmxCharacteristicMissing(f"LED DMX characteristic {CHAR_UUID} was not found")
         return client
 
     async def write(self, client, data: bytes) -> None:
@@ -238,10 +242,12 @@ class LedDmxOutput(Output):
                 )
             try:
                 client = await self._backend.connect(device, CONNECT_TIMEOUT_S)
+            except LedDmxCharacteristicMissing:
+                raise
             except Exception as e:
                 raise RuntimeError(
-                    f"found {getattr(device, 'name', DISPLAY_NAME)!r} but could not connect; the LED LAMP "
-                    f"phone app may hold its only connection. PodleIlluminate did not disconnect it: {e}"
+                    f"found {getattr(device, 'name', DISPLAY_NAME)!r} but could not open a Bluetooth link; the LED "
+                    f"LAMP phone app may hold its only connection. PodleIlluminate did not disconnect it: {e}"
                 ) from e
             self.stats.device_name = getattr(device, "name", "") or DISPLAY_NAME
             self.stats.address = getattr(device, "address", "") or ""
