@@ -43,6 +43,10 @@ illuminate run sakura-hydroshift -o wireless -o preview --send # real lights + b
 illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump screen and pump speed alone
 ```
 
+## Drive the LED DMX light (Bluetooth)
+`illuminate-leddmx` renders the same profiles to the Bluetooth LE light and can leave unplugged hardware out of the colour.
+Commands and flags: `docs/leddmx.md`.
+
 ## Control site
 `illuminate serve` runs one engine and the control site at `http://127.0.0.1:8765/`.
 Click a profile to switch live; the **Active** label follows the confirmed running profile.

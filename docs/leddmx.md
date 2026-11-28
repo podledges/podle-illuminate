@@ -68,6 +68,8 @@ Stopping the command disconnects only PodleIlluminate's own Bluetooth client and
 
 ## Protocol references
 
+The frames PodleIlluminate emits, the per-model channel-order evidence, and the live discovery result are recorded in `data/leddmx-protocol/report.md`.
+
 The command framing and FFE0/FFE1 UUIDs are corroborated by the MIT-licensed [XTimt/LEDDMX](https://github.com/XTimt/LEDDMX) project and the Apache-2.0-licensed [Rishi-Goyal/led-hue-cycle](https://github.com/Rishi-Goyal/led-hue-cycle) project.
 
 Bluetooth access uses the MIT-licensed [Bleak](https://github.com/hbldh/bleak) library.
