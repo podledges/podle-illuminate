@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from podle import leddmx_cli
+from podle.config import Device, Profile
 from podle.outputs.leddmx import LedDmxAdvertisement
 
 
@@ -36,6 +37,44 @@ def test_parser_defaults_to_dry_run():
 def test_parser_collects_repeated_excludes():
     args = leddmx_cli.build_parser().parse_args(["run", "sakura-frost", "--exclude", "TL W_G4", "--exclude", "fans"])
     assert args.exclude == ["TL W_G4", "fans"]
+
+
+def stub_hardware(monkeypatch):
+    devices = [Device("a", "", "fans", 2, segments=1), Device("b", "", "pump", 1)]
+    profile = Profile(
+        slug="test-profile",
+        name="Test Profile",
+        theme="sakura_frost",
+        palette={},
+        params={},
+        signals=[],
+        fps=30.0,
+    )
+    monkeypatch.setattr(leddmx_cli, "load_devices", lambda: devices)
+    monkeypatch.setattr(leddmx_cli, "load_profile", lambda slug: profile)
+
+
+def test_dry_run_averages_only_the_devices_left_after_exclude(monkeypatch, capsys):
+    stub_hardware(monkeypatch)
+    assert leddmx_cli.main(["run", "test-profile", "--exclude", "b", "--duration", "0"]) == 0
+    out = capsys.readouterr().out
+    averaging = next(line for line in out.splitlines() if "averaging ->" in line)
+    assert averaging.strip() == "averaging -> a"
+    assert "dry run" in out
+    assert "0 BLE writes" in out
+
+
+def test_dry_run_averages_every_device_when_nothing_is_excluded(monkeypatch, capsys):
+    stub_hardware(monkeypatch)
+    assert leddmx_cli.main(["run", "test-profile", "--duration", "0"]) == 0
+    averaging = next(line for line in capsys.readouterr().out.splitlines() if "averaging ->" in line)
+    assert averaging.strip() == "averaging -> a, b"
+
+
+def test_run_rejects_an_exclude_that_matches_no_device(monkeypatch, capsys):
+    stub_hardware(monkeypatch)
+    assert leddmx_cli.main(["run", "test-profile", "--exclude", "nosuchgroup", "--duration", "0"]) == 1
+    assert "match no device" in capsys.readouterr().err
 
 
 def test_bluetooth_failure_reports_cleanly_instead_of_a_traceback(monkeypatch, capsys):
