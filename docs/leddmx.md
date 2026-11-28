@@ -49,8 +49,14 @@ The averaged colour covers every device in `devices.toml` by default.
 Repeat `--exclude` with a device name, role, or kind to drop hardware that is unplugged, so it cannot wash out the average.
 
 ```bash
-illuminate-leddmx run sakura-music --exclude "TL W_G4" --send
+illuminate-leddmx run sakura-music --exclude "<fan group>" --send
 ```
+
+Replace `<fan group>` with the group you actually unplugged.
+
+`devices.toml` declares two three-fan groups, `TL W_G4` and `TL W_LCDG6`, and read-only evidence cannot tell which one was removed: both last answered L-Connect on 2026-11-21 and neither has answered since.
+
+Naming the wrong group is not caught, because both still exist in `devices.toml`: the absent fans stay in the average and drag the colour toward black while three lit fans are dropped.
 
 An `--exclude` value that matches no device is an error rather than a silent no-op.
 

@@ -96,7 +96,7 @@ class BleakBackend:
         try:
             from bleak import BleakClient, BleakScanner
         except ImportError as e:
-            raise RuntimeError("Bluetooth support is not installed; run: pip install -e .") from e
+            raise RuntimeError("Bluetooth support is not installed; run: pip install bleak") from e
         return BleakClient, BleakScanner
 
     async def _discover(self, timeout: float) -> list:
