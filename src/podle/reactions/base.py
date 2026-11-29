@@ -20,7 +20,7 @@ class Reaction:
         self.source = cfg.get("source", "level")
         self.smooth_s = float(cfg.get("smooth", 0.0))
         targets = cfg.get("targets")
-        self.devices = [d for d in devices if not targets or {d.kind, d.role, d.name} & set(targets)]
+        self.devices = [d for d in devices if not targets or d.selectors() & set(targets)]
         if targets and not self.devices:
             raise ValueError(f"reaction {cfg.get('type')!r}: targets {targets} match no device")
         # One float scratch buffer per targeted device, allocated once.

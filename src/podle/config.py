@@ -159,6 +159,10 @@ class Device:
     def per_segment(self) -> int:
         return self.led_count // self.segments
 
+    def selectors(self) -> set[str]:
+        """Tokens a target or exclusion list may name this device by. An unset role is not one."""
+        return {self.name, self.kind, self.role} - {""}
+
 
 def load_devices(path: Path | None = None) -> list[Device]:
     path = path or home() / "devices.toml"

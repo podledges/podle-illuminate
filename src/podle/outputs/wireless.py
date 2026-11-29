@@ -428,7 +428,7 @@ class WirelessOutput:
 
     def _resolve_targets(self, targets: list[str] | None) -> tuple[list[Device], dict, str, int]:
         wanted = set(targets or ())
-        devices = [d for d in self._all_devices if not wanted or {d.kind, d.role, d.name} & wanted]
+        devices = [d for d in self._all_devices if not wanted or d.selectors() & wanted]
         if not devices:
             raise ValueError(f"wireless targets {targets} match no device")
         selected = {}
