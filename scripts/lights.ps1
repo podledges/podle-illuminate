@@ -30,22 +30,13 @@ function Write-Failure([string]$Message) {
     Write-Host $Message -ForegroundColor Red
 }
 
-# The control site has no authentication, so it must never be served by an elevated process.
-# This reads our own process token rather than inferring privilege from how we were started.
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-if (([Security.Principal.WindowsPrincipal]$identity).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Failure ("This window is elevated, and the control site must not be served by an " +
-                   "administrator process. Start .\scripts\lights.ps1 from a normal PowerShell " +
-                   "instead - it elevates only its L-Connect helper.")
-    exit 1
-}
-
 # Every run owns `podle-handoff-<pid>` under the temp directory, and a run whose restore was
 # never confirmed leaves its own behind on purpose, so its helper still has somewhere to report.
 # Clearing those is this run's job. A directory is only safe to take once its owner is gone and
 # its helper has written `restored`, which is the last thing a helper ever does: either of them
 # still alive could still be writing there.
+# This is unprivileged housekeeping of our own leftovers, so it happens whatever this window goes
+# on to do - a run that stops at one of the refusals below still tidies them.
 function Clear-StaleHandoffs {
     $temp = [System.IO.Path]::GetTempPath()
     foreach ($dir in @(Get-ChildItem -LiteralPath $temp -Directory -Filter "podle-handoff-*" `
@@ -59,6 +50,17 @@ function Clear-StaleHandoffs {
     }
 }
 Clear-StaleHandoffs
+
+# The control site has no authentication, so it must never be served by an elevated process.
+# This reads our own process token rather than inferring privilege from how we were started.
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (([Security.Principal.WindowsPrincipal]$identity).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Failure ("This window is elevated, and the control site must not be served by an " +
+                   "administrator process. Start .\scripts\lights.ps1 from a normal PowerShell " +
+                   "instead - it elevates only its L-Connect helper.")
+    exit 1
+}
 
 # One launch site, so the server is started the same unelevated way in both modes and its real
 # process id is always the one the helper watches.

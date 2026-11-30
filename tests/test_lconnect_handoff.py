@@ -89,6 +89,12 @@ def launch(home, parent_pid, services=(), processes=(), stop_fails=(), start_fai
         + f"\n& '{HELPER}' -ReadyPath '{paths['ready']}' -FailurePath '{paths['error.txt']}'"
         f" -ServePidPath '{paths['serve-pid']}' -DonePath '{paths['done']}'"
         f" -RestoredPath '{paths['restored']}' -ParentPid {parent_pid}\n"
+        # The process exit code is this harness's own, and a script invoked with `&` leaves its
+        # `exit` code only in $LASTEXITCODE, so pass it on - otherwise a helper that refused
+        # (exit 1) is indistinguishable here from one that finished cleanly.
+        "$code = $LASTEXITCODE\n"
+        "if ($null -eq $code) { $code = 0 }\n"
+        "exit $code\n"
     )
     proc = subprocess.Popen(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",

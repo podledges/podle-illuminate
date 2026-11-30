@@ -6,8 +6,10 @@ owes that one (`scripts/lights.ps1`, `docs/setup.md`): take a directory only onc
 gone and its helper has written `restored`, since either of them still alive could still be
 writing there.
 
-The script is copied to a scratch directory, so it stops at its own "can't find illuminate"
-guard: the sweep runs for real, and nothing elevates, stops L-Connect or touches the dongle.
+The script is copied to a scratch directory, so it stops at one of its own refusals - the
+"can't find illuminate" guard, or the elevated-window guard when the shell running the suite is
+an administrator one, as on CI. The sweep precedes both, so it runs for real either way, and
+nothing elevates, stops L-Connect or touches the dongle.
 
 Windows only - there is no PowerShell to run the contract against anywhere else.
 """
@@ -47,8 +49,9 @@ def sweep(tmp_path, temp):
          "-File", str(scripts / "lights.ps1")],
         capture_output=True, text=True, env=env, timeout=120,
     )
-    assert done.returncode == 1 and "Can't find" in done.stdout, (
-        f"stopped somewhere other than the install guard: {done.stdout} {done.stderr}"
+    refusals = ("Can't find", "This window is elevated")
+    assert done.returncode == 1 and any(r in done.stdout for r in refusals), (
+        f"stopped somewhere other than its pre-handoff refusals: {done.stdout} {done.stderr}"
     )
 
 
