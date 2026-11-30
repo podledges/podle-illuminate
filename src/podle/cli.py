@@ -97,14 +97,34 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_check_dongle(args) -> int:
+    """Is there an RF sender here to drive? Exit 0 if so, 1 with the reason if not.
+
+    Enumeration claims nothing, so this answers the same while L-Connect still owns the dongle -
+    which is what lets `scripts/lights.ps1` ask before it takes anything away from the user.
+    """
+    from podle.wireless.transport import UsbTransport
+
+    try:
+        senders = UsbTransport.require_senders()
+    except (ImportError, OSError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"RF sender dongle found ({len(senders)})")
+    return 0
+
+
 def cmd_serve(args) -> int:
-    """The control site: one engine, switch profiles and set brightness/speed live from the browser."""
+    """The control site: one engine, switch profiles and set brightness/speed live from the browser.
+
+    Drives the real lights unless `--preview-only` or `--dry-run` says otherwise, and expects
+    L-Connect to have been handed over already - `scripts/lights.ps1` is what does that.
+    """
     from podle.control import Controller
     from podle.serve import SiteServer
 
-    if args.send and not args.wireless:
-        print("--send only applies with --wireless", file=sys.stderr)
-        return 2
+    use_wireless = not args.preview_only
+    send = use_wireless and not args.dry_run
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     preview = PreviewOutput(devices, serve=False)
@@ -114,12 +134,12 @@ def cmd_serve(args) -> int:
 
     try:
         ctl.switch(args.profile)
-        if args.wireless:
+        if use_wireless:
             w = ctl.profile.wireless
             targets = target_override if target_override is not None else w.get("targets")
             wireless = WirelessOutput(
                 devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
-                targets=targets, send=args.send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
+                targets=targets, send=send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
                 refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
                 frames_per_beat=int(w.get("frames_per_beat", 6)),
             )
@@ -131,7 +151,7 @@ def cmd_serve(args) -> int:
             site.open()
             print(f"control site -> {site.url}   ({ctl.profile.name}, {args.fps:g} fps)   Ctrl+C to stop")
             if ctl.wireless is not None:
-                mode = "SENDING to hardware" if args.send else "dry run (add --send to light the PC)"
+                mode = "SENDING to hardware" if send else "dry run (packets validated, nothing sent)"
                 print(f"  wireless -> {', '.join(d.name for d in ctl.wireless.devices)}   {mode}")
             if args.open:
                 webbrowser.open(site.url)
@@ -202,6 +222,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="illuminate", description="Audio-reactive lighting for a Lian Li PC.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="list profiles, themes, signals, outputs and devices").set_defaults(fn=cmd_list)
+    sub.add_parser(
+        "check-dongle",
+        help="exit 0 if an RF sender dongle is attached (safe while L-Connect is running)",
+    ).set_defaults(fn=cmd_check_dongle)
     r = sub.add_parser("run", help="run a profile")
     r.add_argument("profile")
     r.add_argument("--output", "-o", action="append", choices=[*OUTPUTS, *PLANNED],
@@ -214,10 +238,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--duration", type=float, help="stop after this many seconds")
     r.add_argument("--open", action="store_true", help="open the preview in the default browser")
     r.set_defaults(fn=cmd_run)
-    v = sub.add_parser("serve", help="run the control site: switch profiles and set brightness/speed live")
+    v = sub.add_parser(
+        "serve",
+        help="run the control site and drive the real lights by default",
+        description="Run the control site and drive the real lights by default.",
+    )
     v.add_argument("profile", nargs="?", default="sakura-frost", help="profile to start with (default sakura-frost)")
-    v.add_argument("--wireless", action="store_true", help="also drive the PC through the wireless output")
-    v.add_argument("--send", action="store_true", help="wireless: really send to the PC (L-Connect must be stopped)")
+    mode = v.add_mutually_exclusive_group()
+    mode.add_argument("--preview-only", action="store_true",
+                      help="run the site without wireless validation or output")
+    mode.add_argument("--dry-run", action="store_true", help="validate wireless packets but send nothing")
     v.add_argument("--targets", help="wireless: comma-separated device kinds/roles/names, e.g. pump,strimer")
     v.add_argument("--no-lcd", action="store_true", help="wireless: leave the HydroShift LCD (and pump speed) alone")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")

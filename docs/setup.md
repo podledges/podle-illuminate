@@ -62,25 +62,39 @@ The **Power** switch blacks out the LEDs without touching the profile or the sli
 The active profile's `[palette]` colours show as swatches; picking one applies it live, and **Save colours** writes the live palette back to that profile's file, leaving every other line alone.
 A profile with no `[palette]` of its own lights up from its theme's colours, so it has no swatches and Save is disabled.
 A palette line Save can't rewrite - anything that isn't a plain quoted `name = "#RRGGBB"` line - is refused with the colour named, and nothing is written; the limits are in `docs/control-site.md`.
-Same wireless rules as above: preview only unless you add `--wireless`, and a dry run unless you add `--send`.
+By default, `illuminate serve` validates the wireless profile and drives the real lights.
+It never stops, starts or elevates for L-Connect: it expects the dongle to have been handed over already, which is what `.\scripts\lights.ps1` below is for.
+`illuminate serve` never elevates itself, so unless you started the terminal as administrator the site and its API run unprivileged.
+Wireless startup is fail-closed: if L-Connect still holds the dongle, the dongle is missing or busy, or the first upload fails, `illuminate serve` reports the reason and exits without ever opening the control site.
+Use `--preview-only` for the site without wireless validation or output; it touches no hardware, so it runs happily beside a real-lights session on another `--port`.
+Use `--dry-run` to validate every wireless packet without sending anything.
+`illuminate check-dongle` answers whether there is an RF sender to drive at all, exit 0 with the count or 1 with the reason; counting claims nothing, so it answers the same while L-Connect still owns the dongle, which is why `.\scripts\lights.ps1` asks it before taking anything down.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
 
+Run the real-lights lines directly only when L-Connect is already stopped; otherwise use `.\scripts\lights.ps1` below, which stops it for you.
+The `--dry-run` and `--preview-only` lines open no dongle, so they need nothing stopped.
 ```bash
-illuminate serve --open                                  # preview only
-illuminate serve sakura-music --wireless                 # dry run: validates packets, sends nothing
-illuminate serve sakura-music --wireless --send          # real lights (L-Connect stopped)
-illuminate serve pink-nebula --host 0.0.0.0              # also reachable from the LAN (Home Assistant)
+illuminate serve --open                                  # real lights (default)
+illuminate serve sakura-music --dry-run                  # validates packets, sends nothing
+illuminate serve sakura-music --preview-only             # control site and preview only
+illuminate serve pink-nebula --host 0.0.0.0              # real lights, also reachable from the LAN
 ```
 
+`--host` only changes who can reach the site; it does not change the real-lights default.
 From another machine, open the site by the PC's IP address (`http://192.168.1.20:8765`), never by its hostname: a hostname URL is refused.
 
 LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 
-The shortcut does all of it: closes L-Connect, runs the site on the real PC, and restores L-Connect when you press Ctrl+C.
-It asks for admin once.
+The shortcut is what takes the lights over from L-Connect, in one command: it asks for admin once, stops L-Connect, runs `illuminate serve` for you, and starts back exactly what it stopped the moment the run ends, so the fan and pump curves resume before the prompt returns.
+Ctrl+C is enough; killing the server or the window outright still brings L-Connect back.
+Only its L-Connect helper is elevated, and that helper never runs the server: the site and its API stay unprivileged in the window you started, whatever `-Host` you pass.
+Start it from an elevated window and it refuses rather than serving the site as administrator.
+It selects Cyberpunk by default and opens the site; `-NoBrowser` leaves the browser alone, and `-DryRun` skips the handoff entirely.
 ```powershell
-.\scripts\lights.ps1                 # Cyberpunk
-.\scripts\lights.ps1 sakura-music    # any profile
+.\scripts\lights.ps1                                             # Cyberpunk
+.\scripts\lights.ps1 sakura-music                                # any profile
+.\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # real lights, reachable from the LAN
+.\scripts\lights.ps1 -DryRun -NoBrowser                          # wireless dry run, L-Connect left alone
 ```
 
 Spec and roadmap: `docs/control-site.md`.

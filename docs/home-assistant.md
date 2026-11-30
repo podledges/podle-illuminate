@@ -6,14 +6,19 @@ The companion profile for the Tuya "Pink Atmosphere" lamp script is `profiles/pi
 
 ## On the Windows PC
 
-Run the control site bound to the LAN instead of only this PC:
+Run the shortcut bound to the LAN instead of only this PC:
 
 ```powershell
-illuminate serve pink-nebula --host 0.0.0.0
+.\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser
 ```
 
-Add `--wireless --send` to drive the real lights, as in `docs/setup.md`.
-`--host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses.
+That one command takes the lights over from L-Connect and serves them, so there is never a second `illuminate serve` competing for the dongle.
+`-NoBrowser` keeps it from opening a browser window on the PC, which an unattended Home Assistant machine does not want.
+`illuminate serve` - the control site and its HTTP API - runs unelevated in the window you started, whatever `-Host` you pass, so an unauthenticated LAN client never reaches an elevated endpoint.
+The rest of the shortcut's contract - what it elevates, what it stops and restores, and its fail-closed wireless startup - is in `docs/setup.md`; when it refuses to serve, these entities stay unavailable.
+To bring the entities up without driving wireless hardware, add `-DryRun` to the same command - `.\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser -DryRun` - which needs no admin and leaves L-Connect alone.
+Keep `-Host 0.0.0.0`: without it the site binds to loopback and every entity stays unavailable.
+`-Host 0.0.0.0` accepts requests addressed to any of the PC's IP addresses and does not change the output mode.
 Home Assistant must call the PC by IP address, not by DNS name: only IP literals are trusted on a LAN bind.
 Windows Firewall will ask once to allow Python on private networks; allow it for private networks only.
 

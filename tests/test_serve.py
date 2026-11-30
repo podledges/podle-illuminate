@@ -71,6 +71,13 @@ def dry_wireless(devices, *args, **kwargs):
     return out
 
 
+def recording_wireless(calls):
+    def make(devices, *args, **kwargs):
+        calls.append(kwargs["send"])
+        return dry_wireless(devices, *args, **kwargs)
+    return make
+
+
 def _capture_error(errors, fn, *args):
     try:
         fn(*args)
@@ -966,6 +973,103 @@ def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, pr
     assert status == 200 and json.loads(body)["profile"] == "sakura-frost"
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected_send"),
+    [
+        ([], [True]),
+        (["--preview-only"], []),
+        (["--dry-run"], [False]),
+    ],
+)
+def test_serve_output_modes(extra, expected_send, monkeypatch, capsys):
+    """The three documented serve modes (docs/setup.md): real lights, preview only, dry run.
+
+    A bare `illuminate serve` sends; `--preview-only` and `--dry-run` are the only ways out.
+    """
+    from podle.cli import main
+
+    calls = []
+    monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless(calls))
+    assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 0
+    assert calls == expected_send
+    output = capsys.readouterr().out
+    if expected_send == [True]:
+        assert "SENDING to hardware" in output
+    elif expected_send == [False]:
+        assert "dry run" in output
+    else:
+        assert "wireless ->" not in output
+
+
+def test_serve_refuses_both_mode_flags_at_once():
+    from podle.cli import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["serve", "--preview-only", "--dry-run", "--duration", "0.01", "--port", "0"])
+    assert exit_info.value.code == 2
+
+
+@pytest.mark.parametrize("extra", [[], ["--preview-only"], ["--dry-run"]])
+def test_serve_answers_the_lan_control_api_in_every_mode(extra, monkeypatch):
+    """The Home Assistant command of docs/home-assistant.md, in all three serve modes.
+
+    The API answers from this very process on a `--host 0.0.0.0` bind, for the profile asked
+    for - so Home Assistant's entities come up whether or not wireless is driving.
+    """
+    import podle.serve
+    from podle.cli import main
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+
+    sites = []
+    real_site, real_run = podle.serve.SiteServer, Controller.run
+    monkeypatch.setattr(
+        podle.serve, "SiteServer",
+        lambda *a, **k: sites.append(real_site(*a, **k)) or sites[-1],
+    )
+
+    answered = []
+
+    def run_and_ask(self, duration=None, on_ready=None):
+        def ready():
+            on_ready()
+            port = sites[0]._server.server_address[1]
+            answered.append(request(sites[0], "GET", "/api/state", headers={"Host": f"192.168.0.9:{port}"}))
+        return real_run(self, duration=duration, on_ready=ready)
+
+    monkeypatch.setattr(Controller, "run", run_and_ask)
+    argv = ["serve", "pink-nebula", "--host", "0.0.0.0", "--duration", "0.05", "--port", "0", *extra]
+    assert main(argv) == 0
+    [(status, body)] = answered
+    assert status == 200 and json.loads(body)["profile"] == "pink-nebula"
+
+
+def test_serve_drives_the_home_pointed_at_by_podle_home(tmp_path, monkeypatch, capsys):
+    """PODLE_HOME (src/podle/config.py) picks devices.toml and profiles/ for the run that drives."""
+    from podle.cli import main
+
+    (tmp_path / "devices.toml").write_text(
+        '[[device]]\nname = "Only Fan"\nmac = "aa:bb:cc:dd:ee:01"\n'
+        'kind = "fans"\nrole = "front"\nled_count = 8\nsegments = 1\n'
+    )
+    (tmp_path / "profiles").mkdir()
+    (tmp_path / "profiles" / "only-here.toml").write_text(
+        'name = "Only Here"\ntheme = "sakura_frost"\nsignals = ["clock"]\n'
+    )
+    monkeypatch.setenv("PODLE_HOME", str(tmp_path))
+
+    driven = []
+
+    def capture(devices, *args, **kwargs):
+        driven.append(sorted(d.name for d in devices))
+        return dry_wireless(devices, *args, **kwargs)
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", capture)
+    assert main(["serve", "only-here", "--duration", "0.01", "--port", "0"]) == 0
+    assert driven == [["Only Fan"]]
+    assert "Only Here" in capsys.readouterr().out
+
+
 def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypatch, capsys):
     from podle.cli import main
 
@@ -977,7 +1081,10 @@ def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypat
     assert "Traceback" not in output.err
 
 
-def test_explicit_unusable_wireless_profile_is_not_substituted(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
+def test_explicit_unusable_wireless_profile_is_not_substituted(
+    tmp_path, monkeypatch, capsys, extra
+):
     from podle.cli import main
 
     (tmp_path / "sakura-frost.toml").write_text(
@@ -986,7 +1093,9 @@ def test_explicit_unusable_wireless_profile_is_not_substituted(tmp_path, monkeyp
     (tmp_path / "working.toml").write_text('theme = "sakura_frost"\n')
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
-    assert main(["serve", "sakura-frost", "--wireless", "--duration", "0.01", "--port", "0"]) == 1
+    assert main([
+        "serve", "sakura-frost", "--duration", "0.01", "--port", "0", *extra
+    ]) == 1
     output = capsys.readouterr()
     assert "match no device" in output.err
     assert "Traceback" not in output.err
@@ -1004,7 +1113,7 @@ def test_explicit_broken_profile_is_not_substituted(tmp_path, monkeypatch, capsy
     assert "Traceback" not in output.err
 
 
-@pytest.mark.parametrize("extra", [["missing"], ["--wireless"]])
+@pytest.mark.parametrize("extra", [["missing"], ["--dry-run"]])
 def test_empty_catalog_preserves_explicit_and_wireless_validation(tmp_path, monkeypatch, capsys, extra):
     from podle.cli import main
 
