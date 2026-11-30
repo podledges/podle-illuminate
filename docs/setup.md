@@ -68,9 +68,11 @@ It never stops, starts or elevates for L-Connect: it expects the dongle to have 
 Wireless startup is fail-closed: if L-Connect still holds the dongle, the dongle is missing or busy, or the first upload fails, `illuminate serve` reports the reason and exits without ever opening the control site.
 Use `--preview-only` for the site without wireless validation or output; it touches no hardware, so it runs happily beside a real-lights session on another `--port`.
 Use `--dry-run` to validate every wireless packet without sending anything.
+`illuminate check-dongle` answers whether there is an RF sender to drive at all, exit 0 with the count or 1 with the reason; counting claims nothing, so it answers the same while L-Connect still owns the dongle, which is why `.\scripts\lights.ps1` asks it before taking anything down.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
 
-Run these directly only when L-Connect is already stopped; otherwise use `.\scripts\lights.ps1` below, which stops it for you.
+Run the real-lights lines directly only when L-Connect is already stopped; otherwise use `.\scripts\lights.ps1` below, which stops it for you.
+The `--dry-run` and `--preview-only` lines open no dongle, so they need nothing stopped.
 ```bash
 illuminate serve --open                                  # real lights (default)
 illuminate serve sakura-music --dry-run                  # validates packets, sends nothing

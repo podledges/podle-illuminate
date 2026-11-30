@@ -187,6 +187,30 @@ def test_done_does_not_authorise_a_restore_while_the_server_lives(tmp_path):
             serve.kill()
 
 
+def test_an_orphaned_server_of_ours_keeps_lconnect_down(tmp_path):
+    """CLAUDE.md forbids our wireless output and L-Connect running at once.
+
+    The parent died before it could publish a server id, so the start-time filter is the only
+    thing standing between L-Connect and a server of ours that is still uploading: an
+    `illuminate` started after this helper is this run's, and it still owns the dongle. No
+    elapsed time makes starting L-Connect over it safe, so the helper keeps waiting.
+    """
+    dead = sleeper(0)
+    dead.wait()
+    proc, log, paths = launch(
+        tmp_path / "run", parent_pid=dead.pid,
+        services={"LConnectServiceWatcher": "Running", "LConnectService": "Running"},
+        foreign=[(4242, "illuminate", 30)],
+    )
+    try:
+        time.sleep(5)
+        assert proc.poll() is None, "the helper stopped waiting for a server that still runs"
+        assert not paths["restored"].exists()
+        assert actions(log) == ["stop-service:LConnectServiceWatcher", "stop-service:LConnectService"]
+    finally:
+        proc.kill()
+
+
 def test_an_unrelated_illuminate_does_not_hold_the_restore_hostage(tmp_path):
     """docs/setup.md invites `--preview-only` beside a real-lights session, and promises that
     killing the window still brings L-Connect back.

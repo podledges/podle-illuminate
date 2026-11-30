@@ -11,8 +11,7 @@
 #
 # The wait ends when the server process dies. Until the server's id is published, `done` stands
 # in for it, and the parent's death is the last resort - and even then only once no server of
-# ours is running, because an orphaned server still owns the dongle. That last wait is bounded:
-# L-Connect coming back late beats L-Connect never coming back.
+# ours is running, because an orphaned server still owns the dongle.
 param(
     [Parameter(Mandatory = $true)][string]$ReadyPath,
     [Parameter(Mandatory = $true)][string]$FailurePath,
@@ -27,8 +26,6 @@ $ErrorActionPreference = "Stop"
 # running when we began - a preview-only site, a monitor - is somebody else's and holds no
 # dongle of ours. Anything older than this boundary is therefore not ours to wait for.
 $HelperStart = Get-Date
-$OrphanGraceS = 120
-$parentGoneAt = $null
 
 function Test-OurServeRunning {
     foreach ($candidate in @(Get-Process -Name "illuminate" -ErrorAction SilentlyContinue)) {
@@ -96,9 +93,7 @@ try {
         } elseif (Test-Path -LiteralPath $DonePath) {
             break
         } elseif (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {
-            if ($null -eq $parentGoneAt) { $parentGoneAt = Get-Date }
             if (-not (Test-OurServeRunning)) { break }
-            if (((Get-Date) - $parentGoneAt).TotalSeconds -ge $OrphanGraceS) { break }
         }
         Start-Sleep -Milliseconds 200
     }

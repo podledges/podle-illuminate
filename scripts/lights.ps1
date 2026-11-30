@@ -41,6 +41,25 @@ if (([Security.Principal.WindowsPrincipal]$identity).IsInRole(
     exit 1
 }
 
+# Every run owns `podle-handoff-<pid>` under the temp directory, and a run whose restore was
+# never confirmed leaves its own behind on purpose, so its helper still has somewhere to report.
+# Clearing those is this run's job. A directory is only safe to take once its owner is gone and
+# its helper has written `restored`, which is the last thing a helper ever does: either of them
+# still alive could still be writing there.
+function Clear-StaleHandoffs {
+    $temp = [System.IO.Path]::GetTempPath()
+    foreach ($dir in @(Get-ChildItem -LiteralPath $temp -Directory -Filter "podle-handoff-*" `
+                       -ErrorAction SilentlyContinue)) {
+        $ownerPid = 0
+        $suffix = $dir.Name.Substring("podle-handoff-".Length)
+        if (-not [int]::TryParse($suffix, [ref]$ownerPid)) { continue }
+        if (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $dir.FullName "restored"))) { continue }
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+Clear-StaleHandoffs
+
 # One launch site, so the server is started the same unelevated way in both modes and its real
 # process id is always the one the helper watches.
 function Start-Serve {
@@ -160,7 +179,8 @@ finally {
         }
     }
     # A helper that has not reported yet is still using these files to say what happened, so the
-    # directory only goes once it has. The next run clears whatever a timed-out one leaves.
+    # directory only goes once it has. One left behind this way is cleared by a later run, once
+    # this process is gone and the helper has reported.
     if (-not $helperStarted -or $confirmed) {
         Remove-Item -LiteralPath $handoff -Recurse -Force -ErrorAction SilentlyContinue
     }

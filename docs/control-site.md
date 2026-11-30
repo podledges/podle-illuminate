@@ -43,7 +43,10 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   To be saved the same way as colours; not built yet, so these stay live-only while Save writes palette colours alone.
   On real hardware, the wireless output may limit how fast changes show; measure it and show the real limit in the UI.
 - **Output mode**: real wireless hardware by default, with explicit CLI options for preview-only and packet-validating dry-run operation.
-  Sending needs L-Connect already stopped; `scripts/lights.ps1` is what takes it down and puts it back around the server.
+  Wireless sending refuses to start while L-Connect is running, naming the processes it found; `scripts/lights.ps1` is what takes it down and puts it back around the server.
+  **Output toggle** (planned, not built): an in-UI switch between preview and real hardware.
+  Under the real-hardware default it still takes a confirm click before the site drives real hardware, and it refuses the same way while L-Connect is running.
+  Today the header shows the mode as a read-only badge, so nothing in the page changes the output.
 - **Look**: Blade Runner / cyberpunk, high-contrast neon, animated, mouse-reactive (glow that follows the cursor, tilt, magnetic buttons).
 
 ### v2
