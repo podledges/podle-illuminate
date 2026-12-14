@@ -176,6 +176,14 @@
     fill: currentColor;
     fill-opacity: .5;
   }
+  /* L-Connect reports a screen bound on this fan. Drawn from the registry, not from the label. */
+  .fan .screen {
+    fill: none;
+    stroke: currentColor;
+    stroke-opacity: .45;
+    stroke-width: 2;
+  }
+  .fan.picked .screen { stroke-opacity: .9; }
   .fan:hover .body { stroke-width: 11; }
   .fan.picked .body { stroke-width: 11; }
   .fan.picked .tag { fill-opacity: .9; }

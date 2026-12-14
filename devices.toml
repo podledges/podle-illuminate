@@ -10,7 +10,8 @@
 # and its log: `data/fan-inventory-2026-12-14/report.md` has the evidence.
 # Only the first three entries below are bound to the master right now. The rest are real hardware
 # that L-Connect no longer has bound, so the wireless output reports them as unavailable and drives
-# what is left instead of refusing to start; binding them again in L-Connect is all they need.
+# what is left instead of refusing to start; binding them again in L-Connect is all they need, and
+# the control site's Refresh picks them up without a restart.
 # One device recorded on 2026-10-29 is gone entirely and is deliberately not listed: the 2-fan group
 # b1:10:dc:62:32:e1, last seen on 2026-12-12. The seven fans in the case are already accounted for
 # by the three fan groups below, so re-listing it would invent an eighth and a ninth.

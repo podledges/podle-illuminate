@@ -2,6 +2,7 @@
 
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -369,6 +370,81 @@ def test_device_whose_led_count_moved_is_left_out_and_named():
     out = WirelessOutput(devices, None, None, {}, targets=["fans"], rf_devices=reg)
     assert [d.name for d in out.devices] == ["rear fans", "bottom fans"]
     assert out.unavailable["side fans"] == "devices.toml has 52 LEDs, L-Connect has 78"
+
+
+def unbind(reg, *names, devices=None):
+    """A registry with these devices dropped, as L-Connect's is while they are unbound."""
+    devices = devices or load_devices()
+    macs = {d.mac.lower() for d in devices if d.name in names}
+    return {mac: r for mac, r in reg.items() if mac not in macs}
+
+
+def test_refresh_brings_back_devices_that_were_bound_again():
+    """The case after re-binding in L-Connect: a refresh must drive them, not a restart."""
+    devices = load_devices()
+    full = fake_registry(devices)
+    out = WirelessOutput(devices, None, None, {}, rf_devices=unbind(full, "bottom fans", "HS II S1"))
+    assert [d.name for d in out.devices] == ["rear fans", "side fans", "GPU strimer", "24-pin strimer"]
+
+    plan, report = out.prepare_refresh(full)
+    assert report["restored"] == ["HS II S1", "bottom fans"]
+    assert report["lost"] == {} and report["changed"] == {} and report["unknown"] == []
+    assert [d.name for d in out.devices] == ["rear fans", "side fans", "GPU strimer", "24-pin strimer"], \
+        "nothing moves until the plan is applied"
+
+    out.apply_retarget(plan)
+    assert [d.name for d in out.devices] == [d.name for d in devices]
+    assert out.unavailable == {} and set(out.rf) == {d.name for d in devices}
+    assert set(out.buf.data) == {d.name for d in devices}, "the loop buffer covers them too"
+
+
+def test_refresh_reports_a_device_that_has_gone_and_stops_driving_it():
+    devices = load_devices()
+    full = fake_registry(devices)
+    out = WirelessOutput(devices, None, None, {}, rf_devices=full)
+    plan, report = out.prepare_refresh(unbind(full, "side fans"))
+    out.apply_retarget(plan)
+    assert report["restored"] == []
+    assert "gone from L-Connect's registry" in report["lost"]["side fans"]
+    assert "side fans" not in [d.name for d in out.devices]
+    assert "gone" in out.unavailable["side fans"]
+
+
+def test_refresh_reports_a_fan_swapped_for_one_with_a_screen():
+    """The one hardware change foreseen: the fan count holds, the group's identity does not."""
+    devices = load_devices()
+    before = fake_registry(devices)
+    rear = next(d for d in devices if d.name == "rear fans")
+    before[rear.mac.lower()] = replace(before[rear.mac.lower()], fans=2, lcd=(True, False))
+    out = WirelessOutput(devices, None, None, {}, rf_devices=before)
+
+    after = dict(before)
+    after[rear.mac.lower()] = replace(before[rear.mac.lower()], lcd=(True, True))
+    plan, report = out.prepare_refresh(after)
+    out.apply_retarget(plan)
+    assert report["changed"] == {"rear fans": "LCD screens fans 1 -> fans 1, 2"}
+    assert report["restored"] == [] and report["lost"] == {}
+    assert [d.name for d in out.devices] == [d.name for d in devices], "it is still the same group to drive"
+
+
+def test_refresh_names_a_bound_device_devices_toml_does_not():
+    devices = load_devices()
+    full = fake_registry(devices)
+    full["aa:bb:cc:dd:ee:ff"] = RfDevice("aa:bb:cc:dd:ee:ff", MASTER, 8, 9, 52, "TL W_NEW", True, 2, (True, True))
+    out = WirelessOutput(devices, None, None, {}, rf_devices=fake_registry(devices))
+    _, report = out.prepare_refresh(full)
+    assert report["unknown"] == ["aa:bb:cc:dd:ee:ff"]
+
+
+def test_refresh_that_cannot_be_resolved_leaves_the_run_alone():
+    devices = load_devices()
+    full = fake_registry(devices)
+    out = WirelessOutput(devices, None, None, {}, rf_devices=full)
+    nothing = {mac: replace(r, bound=False) for mac, r in full.items()}
+    with pytest.raises(ValueError, match="no wireless device can be driven"):
+        out.prepare_refresh(nothing)
+    assert [d.name for d in out.devices] == [d.name for d in devices]
+    assert out.unavailable == {}
 
 
 def test_nothing_bound_at_all_is_still_refused():

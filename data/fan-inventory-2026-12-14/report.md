@@ -58,3 +58,7 @@ The LED order within a group is still assumed segment-major (fan 0's 26 LEDs, th
   and reports the rest as unavailable, which the control site shows on the fans themselves.
 - Getting the bottom fans, the 24-pin Strimer and the pump back needs them bound again in L-Connect.
   Nothing here can do that: binding commands (`0x12 0x10`) are ones we never send.
+  Once they are bound, **Refresh devices** in the control site re-reads the registry and drives them,
+  with no restart and no edit here: `devices.toml` already names them.
+  The same refresh reports a device that has gone, and a group whose identity moved - which is what a
+  plain fan swapped for one with a screen looks like, since the fan count does not change.

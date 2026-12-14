@@ -168,8 +168,12 @@ class FanHolds:
         ]
 
     def apply(self, frames: dict[str, np.ndarray]) -> None:
+        # A wireless loop renders only the devices that profile drives, so a hold on a fan outside
+        # this frame set has nothing to paint here. It keeps holding: the live frame still has it.
         for name, leds, rgb in self._painting:
-            frames[name][leds] = rgb
+            frame = frames.get(name)
+            if frame is not None:
+                frame[leds] = rgb
 
     def copy(self) -> "FanHolds":
         """A snapshot that keeps painting what is held now, for a loop render being prepared."""
@@ -319,6 +323,36 @@ class Controller:
             for s in stale:
                 s.stop()
 
+    def refresh_devices(self) -> dict:
+        """Re-read L-Connect's registry: drive whatever is bound now, and say what changed.
+
+        Devices are bound and fans are swapped in L-Connect, not here, so this is the way that
+        reaches a running server. It reconciles availability and identity only: `devices.toml` keeps
+        the names and positions, and nothing here writes to it.
+        """
+        with self._lock:
+            w = self.wireless
+            if w is None:
+                raise ValueError("no wireless output is attached, so there is no registry to re-read")
+            plan, report = w.prepare_refresh()
+            was_suspended = w.suspended
+            # The devices that just came back are playing whatever L-Connect last gave them, so the
+            # whole target set is re-uploaded, exactly as a profile switch does it.
+            try:
+                values = dict(self.engine.signal_values)
+                w.pause_for_retarget()
+                w.wait_for_retarget_upload(plan)
+                rendered = self._apply(
+                    lambda: w.render_retarget(plan, values), timeout=None, require_running=self._running
+                )
+                w.upload_retarget(plan, rendered)
+                self._apply(lambda: w.apply_retarget(plan), timeout=None, require_running=self._running)
+            except BaseException as error:
+                if not was_suspended and not isinstance(error, WirelessPartialUploadError):
+                    w.resume()
+                raise
+            return report
+
     def set_masters(self, **kw) -> None:
         with self._lock:
             Masters.check(**kw)
@@ -412,17 +446,26 @@ class Controller:
             self._running = False
 
     def fan_groups(self) -> list[dict]:
-        """Every fan in the case, by position, with why a group can't be driven when it can't."""
+        """Every fan in the case, by position, with why a group can't be driven when it can't.
+
+        `lcd` is what L-Connect's registry says about that fan, not what its label claims, so a fan
+        swapped for one with a screen shows up here even though the label still says otherwise.
+        """
         unavailable = getattr(self.wireless, "unavailable", {})
+        rf = getattr(self.wireless, "_rf_devices", {})
         out = []
         for d in self.devices:
             if d.kind != "fans":
                 continue
+            lcd = (rf.get(d.mac.lower()).lcd if rf.get(d.mac.lower()) else ()) or ()
             out.append({
                 "name": d.name,
                 "position": d.position or d.name,
                 "unavailable": unavailable.get(d.name),
-                "fans": [{"id": fan_id(label), "label": label} for label in d.fan_labels()],
+                "fans": [
+                    {"id": fan_id(label), "label": label, "lcd": bool(lcd[i]) if i < len(lcd) else None}
+                    for i, label in enumerate(d.fan_labels())
+                ],
             })
         return out
 

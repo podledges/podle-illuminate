@@ -44,6 +44,13 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   drawing follows the hardware rather than the other way round.
   A group L-Connect no longer has bound is drawn dashed and cannot be picked, with the reason on the
   fan itself, because there is nothing we could send it.
+- **Refresh devices**: devices are bound in L-Connect, so **Refresh** re-reads its registry while the
+  server runs, drives whatever is bound now, and says what changed: what came back, what has gone,
+  what changed identity, and any bound device `devices.toml` does not name.
+  A fan swapped for one with a screen keeps its label and its place; the screen marker in the drawing
+  is read from the registry, so it moves to the fan that really has the screen.
+  Refresh reconciles availability and identity only: it never writes to `devices.toml`, which is
+  where the names and positions live.
 - **Behaviour controls**: one switch that turns audio reactivity on and off, plus live sliders for how the lights move.
   - Master **Brightness** and **Speed** for the whole case, applied by the engine on top of any profile (themes name their own brightness/speed params differently, so the masters must not depend on them).
   - Per-group brightness: fans, Strimers, pump ring.
@@ -83,6 +90,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   - `GET /api/profiles`: the profiles.
   - `POST /api/profile`: switch profile.
   - `POST /api/fans`: hold the named fans at a colour and brightness, or release them.
+  - `POST /api/refresh`: re-read L-Connect's registry, with a report of what changed.
   - `POST /api/palette`: live colour tweak (preview only, writes nothing).
   - `POST /api/save`: write the active profile's live palette to its file.
   - `POST /api/output`: preview or wireless.

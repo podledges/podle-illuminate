@@ -15,6 +15,7 @@ import pytest
 from podle.config import list_profiles, profiles_dir
 from podle.control import Controller, FanHolds, Masters
 from podle.outputs.preview import PreviewOutput
+from podle.loop import LoopBuffer
 from podle.outputs.wireless import (
     WirelessCoverageError,
     WirelessOutput,
@@ -25,6 +26,7 @@ from podle.serve import SiteServer
 from podle.signals import make_signal
 from podle.signals.fake_audio import FakeAudio
 from podle.themes import load_theme
+from podle.wireless import registry
 from podle.wireless.transport import DryRunTransport
 
 from test_wireless_output import fake_registry
@@ -194,6 +196,77 @@ def test_holds_survive_a_profile_switch_and_dim_with_the_masters(devices):
         ctl.set_power(False)  # a held fan still goes out with everything else
         ctl.engine.tick(0.4)
         assert (ctl.engine.frames["side fans"] == 0).all()
+    finally:
+        ctl.close()
+
+
+def test_refresh_drives_devices_bound_in_l_connect_while_the_server_runs(devices, monkeypatch):
+    """Bind the bottom fans, the 24-pin Strimer and the pump in L-Connect, press Refresh, drive them."""
+    full = fake_registry(devices)
+    was_out = ("bottom fans", "24-pin strimer", "HS II S1")
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-frost")
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
+    w._rf_devices = {mac: r for mac, r in full.items()
+                     if mac not in {d.mac.lower() for d in devices if d.name in was_out}}
+    w.unavailable = w._unavailable(w._rf_devices)
+    w.devices, w.rf, w.master_mac, w.channel = w._resolve_targets(None, w._rf_devices, w.unavailable)
+    w.buf = LoopBuffer(w.devices, frames=w.beats * w.frames_per_beat, interval=0.1)
+    ctl.attach_wireless(w)
+    uploads = {}
+    w._upload_device = lambda device, rf, interval, loop: uploads.__setitem__(device.name, loop.copy())
+    monkeypatch.setattr(registry, "load", lambda *a, **kw: full)  # L-Connect, after the binding
+    w.open()
+    try:
+        w.upload_current()
+        assert set(uploads) == {"rear fans", "side fans", "GPU strimer"}
+        assert all(name in ctl.state()["wireless"]["unavailable"] for name in was_out)
+        assert [g["unavailable"] for g in ctl.fan_groups() if g["name"] == "bottom fans"] != [None]
+        uploads.clear()
+
+        report = ctl.refresh_devices()
+
+        assert report["restored"] == sorted(was_out)
+        assert set(uploads) == {d.name for d in devices}, "everything is re-uploaded, including what came back"
+        assert ctl.state()["wireless"]["unavailable"] == {}
+        assert all(g["unavailable"] is None for g in ctl.fan_groups())
+        ctl.hold_fans(["bottom-2"], "#FF0000", 1.0)  # and a fan that came back can now be held
+        bottom = next(d for d in devices if d.name == "bottom fans")
+        ctl.engine.tick(0.1)
+        assert (ctl.engine.frames["bottom fans"][bottom.fan_slice(1)] == [255, 0, 0]).all()
+    finally:
+        w.close()
+        ctl.close()
+
+
+def test_a_hold_on_a_device_the_loop_does_not_cover_is_left_alone(devices):
+    """A profile that drives part of the case, or a device that drops out, must not break the loop."""
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-hydroshift")  # targets the pump and Strimers: the loop has no fan frames
+    cfg = ctl.profile.wireless
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params(), targets=cfg["targets"])
+    ctl.attach_wireless(w)
+    uploaded = []
+    w._upload_device = lambda device, rf, interval, loop: uploaded.append(device.name)
+    w.open()
+    try:
+        ctl.hold_fans(["rear-lcd"], "#FF0000", 1.0)
+        w.upload_current()
+        assert set(uploaded) == {d.name for d in devices if d.kind in {"pump", "strimer"}}
+        rear = next(d for d in devices if d.name == "rear fans")
+        ctl.engine.tick(0.1)  # and the live frame still holds that fan
+        assert (ctl.engine.frames["rear fans"][rear.fan_slice(0)] == [255, 0, 0]).all()
+    finally:
+        w.close()
+        ctl.close()
+
+
+def test_refresh_without_a_wireless_output_says_so(devices):
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-frost")
+    try:
+        with pytest.raises(ValueError, match="no registry to re-read"):
+            ctl.refresh_devices()
     finally:
         ctl.close()
 
@@ -916,6 +989,48 @@ def test_api_holds_and_releases_fans(site):
     assert status == 200 and set(json.loads(body)["fans"]["held"]) == {"rear-lcd", "side-2"}
     status, body = request(site, "POST", "/api/fans", {"release": True})
     assert status == 200 and json.loads(body)["fans"]["held"] == {}
+
+
+def test_api_refresh_rereads_the_registry_and_reports_what_changed(devices, monkeypatch):
+    full = fake_registry(devices)
+    bottom = next(d for d in devices if d.name == "bottom fans")
+    ctl, preview = make_controller(devices)
+    ctl.switch("sakura-frost")
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
+    w._rf_devices = {mac: r for mac, r in full.items() if mac != bottom.mac.lower()}
+    w.unavailable = w._unavailable(w._rf_devices)
+    w.devices, w.rf, w.master_mac, w.channel = w._resolve_targets(None, w._rf_devices, w.unavailable)
+    w.buf = LoopBuffer(w.devices, frames=w.beats * w.frames_per_beat, interval=0.1)
+    ctl.attach_wireless(w)
+    monkeypatch.setattr(registry, "load", lambda *a, **kw: full)
+    preview.open()
+    w.open()
+    srv = SiteServer(ctl, preview, port=0)
+    srv.open()
+    try:
+        status, body = request(srv, "GET", "/api/state")
+        assert "bottom fans" in json.loads(body)["wireless"]["unavailable"]
+
+        status, body = request(srv, "POST", "/api/refresh", {})
+        state = json.loads(body)
+        assert status == 200
+        assert state["refresh"] == {"restored": ["bottom fans"], "lost": {}, "changed": {}, "unknown": []}
+        assert state["wireless"]["unavailable"] == {}
+        assert "bottom fans" in state["wireless"]["devices"]
+
+        status, body = request(srv, "GET", "/api/state")  # and the plain state agrees afterwards
+        assert json.loads(body)["wireless"]["unavailable"] == {}
+    finally:
+        srv.close()
+        w.close()
+        preview.close()
+        ctl.close()
+
+
+def test_api_refresh_without_wireless_is_a_clear_refusal(site):
+    status, body = request(site, "POST", "/api/refresh", {})
+    assert status == 400
+    assert "no registry to re-read" in json.loads(body)["error"]
 
 
 def test_api_state_lists_every_fan_by_position(site):

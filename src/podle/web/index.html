@@ -62,7 +62,12 @@
         </g>
       </svg>
     </div>
-    <p class="text-xs font-mono text-warning mt-3 empty:hidden" id="unavailable" role="status"></p>
+    <!-- Devices are bound in L-Connect, not here; Refresh re-reads its registry (POST /api/refresh). -->
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-2 mt-3">
+      <button class="btn btn-xs btn-outline" id="refresh" hidden>Refresh devices</button>
+      <p class="text-xs font-mono opacity-60 empty:hidden" id="refresh-note" role="status"></p>
+    </div>
+    <p class="text-xs font-mono text-warning mt-2 empty:hidden" id="unavailable" role="status"></p>
   </section>
 
   <!-- Live controls -->
@@ -181,7 +186,7 @@
   const PLACES = {
     rear: { x: 80, y: 230, dx: 0, dy: 124, r: 50, lx: 80, ly: 370 },
     side: { x: 820, y: 230, dx: 0, dy: 124, r: 50, lx: 820, ly: 370 },
-    bottom: { x: 450, y: 438, dx: 124, dy: 0, r: 44, lx: 450, ly: 500 },
+    bottom: { x: 450, y: 430, dx: 124, dy: 0, r: 42, lx: 450, ly: 499 },
     top: { x: 430, y: 62, dx: 100, dy: 0, r: 38, lx: 430, ly: 122 },
   };
   // A position devices.toml names that the sketch has no place for still has to be clickable.
@@ -208,13 +213,18 @@
       for (const [i, fan] of group.fans.entries()) {
         const cx = place.x + place.dx * off(i), cy = place.y + place.dy * off(i);
         const g = svg("g", { class: "fan", "data-fan": fan.id }, box);
-        svg("title", {}, g).textContent = group.unavailable ? `${fan.label} - ${group.unavailable}` : fan.label;
+        // The screen marker is what L-Connect reports, so a fan swapped for one with a screen shows
+        // it here even while the label still says otherwise.
+        const screen = fan.lcd ? " · L-Connect reports a screen on this fan" : "";
+        svg("title", {}, g).textContent =
+          (group.unavailable ? `${fan.label} - ${group.unavailable}` : fan.label) + screen;
         svg("circle", { class: "ring", cx, cy, r: place.r + 11 }, g);
         svg("circle", { class: "body", cx, cy, r: place.r, filter: "url(#glow)" }, g);
         // The ring is drawn with no fill, so without this the middle of a fan is a dead spot.
         svg("circle", { class: "hit", cx, cy, r: place.r }, g);
         const short = svg("text", { class: "tag", x: cx, y: cy + 5, "text-anchor": "middle" }, g);
         short.textContent = fan.label.replace(prefix, "") || String(i + 1);
+        if (fan.lcd) svg("rect", { class: "screen", x: cx - 7, y: cy + 14, width: 14, height: 10, rx: 2 }, g);
         if (group.unavailable) {
           g.classList.add("off");
           continue;
@@ -397,6 +407,7 @@
     held = fans.held;
     showFans();
     const w = state.wireless;
+    $("refresh").hidden = !w;  // no wireless output, no registry to re-read
     const out = Object.keys((w && w.unavailable) || {});
     $("unavailable").textContent = out.length
       ? `Not bound in L-Connect: ${out.join(", ")}. Bind them there and they come back here.`
@@ -442,8 +453,9 @@
   // Changes go out one request at a time, newest wins, so quick clicks and drags can't land out of order.
   // Profile clicks, the power switch and Save send immediately; sliders and swatches send at most every 80 ms while dragging.
   // Save is queued last, so a colour still waiting here is on the server before the file is written.
-  const want = { profile: null, power: null, masters: null, fans: null, palette: null, save: null };
-  const pending = () => want.profile || want.power !== null || want.masters || want.fans || want.palette || want.save;
+  const want = { profile: null, refresh: null, power: null, masters: null, fans: null, palette: null, save: null };
+  const pending = () =>
+    want.profile || want.refresh || want.power !== null || want.masters || want.fans || want.palette || want.save;
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
@@ -456,6 +468,7 @@
     if (inflight) return;  // the request in flight calls flush again when it's done
     let path = null, body = null;
     if (want.profile) { [path, body] = ["/api/profile", { slug: want.profile }]; want.profile = null; }
+    else if (want.refresh) { [path, body] = ["/api/refresh", {}]; want.refresh = null; }
     else if (want.power !== null) { [path, body] = ["/api/power", { on: want.power }]; want.power = null; }
     else if (want.masters) { [path, body] = ["/api/masters", want.masters]; want.masters = null; }
     else if (want.fans) { [path, body] = ["/api/fans", want.fans]; want.fans = null; }
@@ -468,6 +481,7 @@
     if (path === "/api/palette" || path === "/api/save") $("palette-error").textContent = "";
     try {
       const state = await api(path, body);
+      if (path === "/api/refresh") $("refresh-note").textContent = refreshed(state.refresh);
       showProfile(state);  // this install is real even if a subsequent selection fails
       const settled = !pending() && !timer;  // a newer change is on its way
       if (path === "/api/save") {
@@ -480,6 +494,7 @@
       if (path === "/api/profile" && !want.profile) {
         $("profile-error").textContent = `Could not switch to "${body.slug}": ${e.message}`;
       }
+      if (path === "/api/refresh") $("refresh-note").textContent = `Could not re-read L-Connect: ${e.message}`;
       if (path === "/api/fans") $("fan-error").textContent = e.message;
       if (path === "/api/palette") want.save = null;  // never write a colour the server refused
       if (path === "/api/palette" || path === "/api/save") {
@@ -519,6 +534,24 @@
       changed(80, false);
     });
   }
+
+  // What a re-read of L-Connect's registry found. Named devices, not a count: a fan that came back
+  // and a fan that went are not the same news.
+  function refreshed(report) {
+    if (!report) return "";
+    const said = [];
+    if (report.restored.length) said.push(`back: ${report.restored.join(", ")}`);
+    for (const [name, why] of Object.entries(report.lost)) said.push(`gone: ${name} (${why})`);
+    for (const [name, what] of Object.entries(report.changed)) said.push(`${name}: ${what}`);
+    if (report.unknown.length) said.push(`bound but not in devices.toml: ${report.unknown.join(", ")}`);
+    return said.join(" · ") || "Nothing changed.";
+  }
+
+  $("refresh").addEventListener("click", () => {
+    $("refresh-note").textContent = "Re-reading L-Connect…";
+    want.refresh = true;
+    changed(0, true);
+  });
 
   // A picked fan is held as soon as a colour or brightness is touched, and the sketch shows it at
   // once; the next confirmed state replaces that with what the server really holds.
