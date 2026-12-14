@@ -60,11 +60,6 @@ def test_every_fan_has_its_own_label_and_slice(devices):
     assert all(not d.fan_labels() for d in devices if d.kind != "fans")
 
 
-def test_a_position_can_be_targeted_like_a_kind_or_a_role(devices):
-    rear = next(d for d in devices if d.position == "rear")
-    assert {"rear", "fans", "rear fans"} <= rear.selectors()
-
-
 @pytest.mark.parametrize("entry, message", [
     ({"segments": 2, "fans": ["only one"]}, "fan labels"),
     ({"kind": "strimer", "fans": ["a", "b"]}, "fan labels"),

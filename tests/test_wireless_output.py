@@ -427,6 +427,28 @@ def test_refresh_reports_a_fan_swapped_for_one_with_a_screen():
     assert [d.name for d in out.devices] == [d.name for d in devices], "it is still the same group to drive"
 
 
+def test_refresh_reports_every_difference_it_found_on_one_device():
+    """The real 32:d6:ee:72:ab:3c move (`data/fan-inventory-2026-12-14/report.md`): the group went
+    from 3 fans / 78 LEDs / 1 LCD to 2 fans / 52 LEDs / 2 LCDs at once, and the LED count is the
+    reason it was undrivable, so no one difference may hide the others."""
+    devices = load_devices()
+    side = next(d for d in devices if d.name == "side fans")
+    before = fake_registry(devices)
+    before[side.mac.lower()] = replace(before[side.mac.lower()], fans=3, led_num=78, lcd=(True, False, False))
+    out = WirelessOutput(devices, None, None, {}, rf_devices=before)
+    assert "side fans" in out.unavailable, "78 LEDs where devices.toml says 52"
+
+    after = dict(before)
+    after[side.mac.lower()] = replace(before[side.mac.lower()], fans=2, led_num=side.led_count, lcd=(True, True))
+    plan, report = out.prepare_refresh(after)
+    out.apply_retarget(plan)
+    assert report["restored"] == ["side fans"]
+    said = report["changed"]["side fans"]
+    assert "fan count 3 -> 2" in said
+    assert "LED count 78 -> 52" in said
+    assert "LCD screens fans 1 -> fans 1, 2" in said
+
+
 def test_refresh_names_a_bound_device_devices_toml_does_not():
     devices = load_devices()
     full = fake_registry(devices)

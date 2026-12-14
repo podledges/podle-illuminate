@@ -15,7 +15,6 @@ import pytest
 from podle.config import list_profiles, profiles_dir
 from podle.control import Controller, FanHolds, Masters
 from podle.outputs.preview import PreviewOutput
-from podle.loop import LoopBuffer
 from podle.outputs.wireless import (
     WirelessCoverageError,
     WirelessOutput,
@@ -65,7 +64,7 @@ def make_controller(devices, made=None):
 
 
 def dry_wireless(devices, *args, **kwargs):
-    kwargs["rf_devices"] = fake_registry(devices)
+    kwargs.setdefault("rf_devices", fake_registry(devices))
     kwargs.setdefault("transport_factory", DryRunTransport)
     kwargs["settle_s"] = 0.0
     out = WirelessOutput(devices, *args, **kwargs)
@@ -150,6 +149,21 @@ def test_hold_keeps_what_it_is_not_given(devices):
     assert holds.as_dict() == {}
 
 
+def test_a_reader_of_the_holds_is_never_edited_underneath_it(devices):
+    """`/api/state` reads the holds off the request thread while the engine thread changes them,
+    with no lock between the two, so a change must leave what a reader already has alone."""
+    holds = FanHolds(devices)
+    holds.set(["rear-lcd"], "#FF0000", 1.0)
+    reading = holds.held  # what a poll is part way through walking
+
+    holds.set(["side-1"], "#00FF00", 0.5)
+    holds.set(["rear-lcd"], brightness=0.25)
+    holds.release(["rear-lcd"])
+
+    assert dict(reading) == {"rear-lcd": {"color": "#FF0000", "brightness": 1.0}}
+    assert holds.as_dict() == {"side-1": {"color": "#00FF00", "brightness": 0.5}}
+
+
 def test_hold_rejects_unknown_fans_and_colours(devices):
     holds = FanHolds(devices)
     for bad in (["no-such-fan"], "rear-lcd", {"rear-lcd": 1}):
@@ -206,12 +220,11 @@ def test_refresh_drives_devices_bound_in_l_connect_while_the_server_runs(devices
     was_out = ("bottom fans", "24-pin strimer", "HS II S1")
     ctl, _ = make_controller(devices)
     ctl.switch("sakura-frost")
-    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
-    w._rf_devices = {mac: r for mac, r in full.items()
-                     if mac not in {d.mac.lower() for d in devices if d.name in was_out}}
-    w.unavailable = w._unavailable(w._rf_devices)
-    w.devices, w.rf, w.master_mac, w.channel = w._resolve_targets(None, w._rf_devices, w.unavailable)
-    w.buf = LoopBuffer(w.devices, frames=w.beats * w.frames_per_beat, interval=0.1)
+    out_macs = {d.mac.lower() for d in devices if d.name in was_out}
+    w = dry_wireless(
+        devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
+        rf_devices={mac: r for mac, r in full.items() if mac not in out_macs},
+    )
     ctl.attach_wireless(w)
     uploads = {}
     w._upload_device = lambda device, rf, interval, loop: uploads.__setitem__(device.name, loop.copy())
@@ -996,11 +1009,10 @@ def test_api_refresh_rereads_the_registry_and_reports_what_changed(devices, monk
     bottom = next(d for d in devices if d.name == "bottom fans")
     ctl, preview = make_controller(devices)
     ctl.switch("sakura-frost")
-    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
-    w._rf_devices = {mac: r for mac, r in full.items() if mac != bottom.mac.lower()}
-    w.unavailable = w._unavailable(w._rf_devices)
-    w.devices, w.rf, w.master_mac, w.channel = w._resolve_targets(None, w._rf_devices, w.unavailable)
-    w.buf = LoopBuffer(w.devices, frames=w.beats * w.frames_per_beat, interval=0.1)
+    w = dry_wireless(
+        devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
+        rf_devices={mac: r for mac, r in full.items() if mac != bottom.mac.lower()},
+    )
     ctl.attach_wireless(w)
     monkeypatch.setattr(registry, "load", lambda *a, **kw: full)
     preview.open()

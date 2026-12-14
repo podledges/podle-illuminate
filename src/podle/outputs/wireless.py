@@ -306,11 +306,14 @@ class WirelessOutput:
             before, after = self._rf_devices.get(mac), now.get(mac)
             if before is None or after is None:
                 continue
+            said = []
             for field, label in (("fans", "fan count"), ("led_num", "LED count"), ("rx_type", "rx_type")):
                 if getattr(before, field) != getattr(after, field):
-                    changed[device.name] = f"{label} {getattr(before, field)} -> {getattr(after, field)}"
+                    said.append(f"{label} {getattr(before, field)} -> {getattr(after, field)}")
             if before.lcd != after.lcd:
-                changed[device.name] = f"LCD screens {_lcd_fans(before.lcd)} -> {_lcd_fans(after.lcd)}"
+                said.append(f"LCD screens {_lcd_fans(before.lcd)} -> {_lcd_fans(after.lcd)}")
+            if said:
+                changed[device.name] = ", ".join(said)
         return {
             "restored": restored,
             "lost": lost,

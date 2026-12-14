@@ -617,6 +617,20 @@ test("a group L-Connect does not have bound cannot be picked", async () => {
   assert.match(p.elements.unavailable.textContent, /bottom fans/);
 });
 
+test("the banner says why each device is out, not one guessed reason", async () => {
+  // The server has three distinct reasons and only one of them is fixed by binding in L-Connect:
+  // an LED count devices.toml disagrees with is fixed there instead, so the reason must survive.
+  const unavailable = {
+    "bottom fans": "devices.toml has 52 LEDs, L-Connect has 78",
+    "HS II S1": "gone from L-Connect's registry (12:0e:e4:e5:66:e1)",
+  };
+  const p = await withFans(fanState(), { sending: true, unavailable });
+  const said = p.elements.unavailable.textContent;
+  for (const [name, why] of Object.entries(unavailable)) {
+    assert.match(said, new RegExp(name + " - " + why.replace(/[().]/g, "\\$&")));
+  }
+});
+
 test("Release gives back the picked fans, or every held fan when none are picked", async () => {
   const p = await withFans(fanState({ "rear-lcd": { color: "#FF9ED8", brightness: 1 } }));
   assert.equal(p.fan("rear-lcd").classes.has("held"), true);

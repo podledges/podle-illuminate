@@ -187,10 +187,7 @@
     rear: { x: 80, y: 230, dx: 0, dy: 124, r: 50, lx: 80, ly: 370 },
     side: { x: 820, y: 230, dx: 0, dy: 124, r: 50, lx: 820, ly: 370 },
     bottom: { x: 450, y: 430, dx: 124, dy: 0, r: 42, lx: 450, ly: 499 },
-    top: { x: 430, y: 62, dx: 100, dy: 0, r: 38, lx: 430, ly: 122 },
   };
-  // A position devices.toml names that the sketch has no place for still has to be clickable.
-  const spare = (i) => ({ x: 450, y: 250 + i * 70, dx: 110, dy: 0, r: 34, lx: 450, ly: 310 + i * 70 });
 
   function svg(tag, attrs, parent) {
     const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -204,9 +201,8 @@
   function buildFans(groups) {
     const box = $("fans");
     box.replaceChildren();
-    let spares = 0;
     for (const group of groups) {
-      const place = PLACES[group.position] || spare(spares++);
+      const place = PLACES[group.position];
       const n = group.fans.length;
       const off = (i) => i - (n - 1) / 2;
       const prefix = new RegExp("^" + group.position + "\\s*", "i");
@@ -408,9 +404,11 @@
     showFans();
     const w = state.wireless;
     $("refresh").hidden = !w;  // no wireless output, no registry to re-read
-    const out = Object.keys((w && w.unavailable) || {});
+    // The server says why each one is out (unbound, gone, or an LED count devices.toml disagrees
+    // with), and the remedy differs per reason, so say the reason rather than guess at one.
+    const out = Object.entries((w && w.unavailable) || {});
     $("unavailable").textContent = out.length
-      ? `Not bound in L-Connect: ${out.join(", ")}. Bind them there and they come back here.`
+      ? `Not driven: ${out.map(([name, why]) => `${name} - ${why}`).join(" · ")}`
       : "";
     $("hw").textContent = !w ? "hardware off" : w.sending ? `hardware · ${w.uploads} uploads` : "hardware dry run";
     $("hw").className = "join-item btn btn-xs pointer-events-none " + (w && w.sending ? "btn-primary" : "btn-outline");

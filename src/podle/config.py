@@ -191,7 +191,7 @@ class Device:
 
     def selectors(self) -> set[str]:
         """Tokens a target or exclusion list may name this device by. An unset role is not one."""
-        return {self.name, self.kind, self.role, self.position} - {""}
+        return {self.name, self.kind, self.role} - {""}
 
 
 def load_devices(path: Path | None = None) -> list[Device]:

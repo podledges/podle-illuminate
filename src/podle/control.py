@@ -141,21 +141,27 @@ class FanHolds:
         return [str(i) for i in ids]
 
     def set(self, ids, color: str | None = None, brightness: float | None = None) -> None:
-        """Hold these fans. A colour or brightness left out keeps what that fan already holds."""
+        """Hold these fans. A colour or brightness left out keeps what that fan already holds.
+
+        The engine thread writes this while a request thread reads it in `as_dict`, so every change
+        replaces the dict (and the one hold it touches) instead of editing what a reader may hold.
+        """
         self.check(ids, color, brightness)
+        holds = dict(self.held)
         for fan in self.ids(ids):
-            held = self.held.get(fan, {"color": "#FFFFFF", "brightness": 1.0})
+            held = dict(holds.get(fan, {"color": "#FFFFFF", "brightness": 1.0}))
             if color is not None:
                 held["color"] = rgb_to_hex(hex_to_rgb(color))
             if brightness is not None:
                 held["brightness"] = _clamp(float(brightness), 0.0, 1.0)
-            self.held[fan] = held
+            holds[fan] = held
+        self.held = holds
         self._update()
 
     def release(self, ids=None) -> None:
         """Give these fans (or every fan) back to the profile."""
-        for fan in self.fans if ids is None else self.ids(ids):
-            self.held.pop(fan, None)
+        dropped = set(self.fans) if ids is None else set(self.ids(ids))
+        self.held = {fan: held for fan, held in self.held.items() if fan not in dropped}
         self._update()
 
     def _update(self) -> None:
