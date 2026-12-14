@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from podle.config import list_profiles, profiles_dir
-from podle.control import Controller, Masters
+from podle.control import Controller, FanHolds, Masters
 from podle.outputs.preview import PreviewOutput
 from podle.outputs.wireless import (
     WirelessCoverageError,
@@ -114,6 +114,122 @@ def test_masters_clamp_and_reject(devices):
         m.set(brightness=float("nan"))
 
 
+# --- fan holds -----------------------------------------------------------------
+
+def test_hold_paints_one_fan_and_leaves_the_rest(devices):
+    holds = FanHolds(devices)
+    frames = {d.name: np.full((d.led_count, 3), 200, np.uint8) for d in devices}
+    holds.set(["rear-lcd"], "#FF9ED8", 0.5)
+    holds.apply(frames)
+    rear = next(d for d in devices if d.name == "rear fans")
+    lit = frames["rear fans"][rear.fan_slice(0)]
+    assert (lit == [127, 79, 108]).all()  # #FF9ED8 at half brightness
+    assert (frames["rear fans"][rear.fan_slice(1)] == 200).all()  # the fan beside it is untouched
+    assert all((frames[d.name] == 200).all() for d in devices if d.name != "rear fans")
+
+    holds.release(["rear-lcd"])
+    holds.apply(frames)
+    assert (frames["rear fans"][rear.fan_slice(0)] == [127, 79, 108]).all()  # release stops painting,
+    holds.set(["rear-plain"], "#00FF00")  # it does not repaint what the theme had there
+    frames["rear fans"][:] = 200
+    holds.apply(frames)
+    assert (frames["rear fans"][rear.fan_slice(0)] == 200).all()
+    assert (frames["rear fans"][rear.fan_slice(1)] == [0, 255, 0]).all()
+
+
+def test_hold_keeps_what_it_is_not_given(devices):
+    holds = FanHolds(devices)
+    holds.set(["side-1"], "#102030", 0.5)
+    holds.set(["side-1"], brightness=1.0)
+    assert holds.as_dict() == {"side-1": {"color": "#102030", "brightness": 1.0}}
+    holds.set(["side-1"], color="#FFFFFF")
+    assert holds.as_dict()["side-1"] == {"color": "#FFFFFF", "brightness": 1.0}
+    holds.release()
+    assert holds.as_dict() == {}
+
+
+def test_hold_rejects_unknown_fans_and_colours(devices):
+    holds = FanHolds(devices)
+    for bad in (["no-such-fan"], "rear-lcd", {"rear-lcd": 1}):
+        with pytest.raises(ValueError):
+            holds.set(bad, "#FFFFFF")
+    with pytest.raises(ValueError):
+        holds.set(["rear-lcd"], "red")
+    assert holds.as_dict() == {}
+
+
+def test_every_fan_in_the_case_can_be_held(devices):
+    holds = FanHolds(devices)
+    expected = {"rear-lcd", "rear-plain", "side-1", "side-2", "bottom-1", "bottom-2", "bottom-3"}
+    assert set(holds.fans) == expected
+    frames = {d.name: np.zeros((d.led_count, 3), np.uint8) for d in devices}
+    for fan in expected:  # one at a time: each lights its own LEDs and nothing else
+        holds.set([fan], "#FFFFFF")
+        holds.apply(frames)
+        lit = sum(int((frames[name] == 255).all(axis=1).sum()) for name in frames)
+        assert lit == 26, fan
+        holds.release([fan])
+        for f in frames.values():
+            f.fill(0)
+
+
+def test_holds_survive_a_profile_switch_and_dim_with_the_masters(devices):
+    ctl, _ = make_controller(devices)
+    try:
+        ctl.switch("sakura-frost")
+        ctl.hold_fans(["side-2"], "#FFFFFF", 1.0)
+        side = next(d for d in devices if d.name == "side fans")
+        ctl.engine.tick(0.1)
+        assert (ctl.engine.frames["side fans"][side.fan_slice(1)] == 255).all()
+
+        ctl.switch("cyberpunk")
+        ctl.engine.tick(0.2)
+        assert ctl.holds.as_dict() == {"side-2": {"color": "#FFFFFF", "brightness": 1.0}}
+        assert (ctl.engine.frames["side fans"][side.fan_slice(1)] == 255).all()
+
+        ctl.set_masters(brightness=0.5)
+        ctl.engine.tick(0.3)
+        assert (ctl.engine.frames["side fans"][side.fan_slice(1)] == 127).all()
+
+        ctl.set_power(False)  # a held fan still goes out with everything else
+        ctl.engine.tick(0.4)
+        assert (ctl.engine.frames["side fans"] == 0).all()
+    finally:
+        ctl.close()
+
+
+def test_holding_a_fan_reuploads_only_that_fan_to_the_wireless_loop(devices):
+    """What the device actually plays: one fan's LEDs flat, every other LED as the profile had it."""
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-frost")
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
+    ctl.attach_wireless(w)
+    uploads = {}
+    w._upload_device = lambda device, rf, interval, loop: uploads.__setitem__(device.name, loop.copy())
+    w.open()
+    try:
+        w.upload_current()
+        before = dict(uploads)
+        uploads.clear()
+
+        ctl.hold_fans(["rear-lcd"], "#FF0000", 1.0)
+        w.send({})  # a hold makes an upload due, like a palette or master change
+        deadline = time.perf_counter() + 5
+        while time.perf_counter() < deadline and (w._jobs or w._busy.is_set() or not uploads):
+            time.sleep(0.01)
+
+        rear = next(d for d in devices if d.name == "rear fans")
+        assert set(uploads) == set(before)
+        held = uploads["rear fans"][:, rear.fan_slice(0)]
+        assert (held == held[0, 0]).all(), "the held fan is one flat colour, every frame of the loop"
+        assert tuple(held[0, 0]) == (252, 0, 0), "#FF0000 as the loop's 6-bit colour carries it"
+        assert (uploads["rear fans"][:, rear.fan_slice(1)] == before["rear fans"][:, rear.fan_slice(1)]).all()
+        assert all((uploads[name] == loop).all() for name, loop in before.items() if name != "rear fans")
+    finally:
+        w.close()
+        ctl.close()
+
+
 # --- controller ----------------------------------------------------------------
 
 def test_switch_swaps_signals(devices):
@@ -201,9 +317,11 @@ def test_swapping_profiles_does_not_leak(devices):
         for slug in slugs:
             ctl.switch(slug)
             ctl.set_masters(brightness=0.5, speed=1.5, groups={"fans": 0.7})
+            ctl.hold_fans(["rear-lcd", "bottom-3"], "#FF9ED8", 0.6)
             for _ in range(30):
                 t += 1 / 30
                 ctl.engine.tick(t)
+            ctl.release_fans()
 
     try:
         # Trace from the start, so the live state of whichever profile is active nets out.
@@ -780,6 +898,39 @@ def test_api_refuses_profile_that_would_drop_wireless_devices(devices):
         ctl.close()
 
 
+def test_api_holds_and_releases_fans(site):
+    ctl = site.controller
+    status, body = request(site, "POST", "/api/fans", {"fans": ["rear-lcd"], "color": "#FF9ED8", "brightness": 0.5})
+    held = json.loads(body)["fans"]["held"]
+    assert status == 200 and held == {"rear-lcd": {"color": "#FF9ED8", "brightness": 0.5}}
+    rear = next(d for d in ctl.devices if d.name == "rear fans")
+    ctl.engine.tick(0.1)
+    assert (ctl.engine.frames["rear fans"][rear.fan_slice(0)] == [127, 79, 108]).all()
+
+    status, body = request(site, "POST", "/api/fans", {"fans": ["side-1", "side-2"], "color": "#5CE1E6"})
+    held = json.loads(body)["fans"]["held"]
+    assert status == 200 and set(held) == {"rear-lcd", "side-1", "side-2"}
+    assert held["side-1"] == {"color": "#5CE1E6", "brightness": 1.0}
+
+    status, body = request(site, "POST", "/api/fans", {"fans": ["side-1"], "release": True})
+    assert status == 200 and set(json.loads(body)["fans"]["held"]) == {"rear-lcd", "side-2"}
+    status, body = request(site, "POST", "/api/fans", {"release": True})
+    assert status == 200 and json.loads(body)["fans"]["held"] == {}
+
+
+def test_api_state_lists_every_fan_by_position(site):
+    status, body = request(site, "GET", "/api/state")
+    groups = json.loads(body)["fans"]["groups"]
+    assert status == 200
+    assert [(g["position"], [f["id"] for f in g["fans"]]) for g in groups] == [
+        ("rear", ["rear-lcd", "rear-plain"]),
+        ("side", ["side-1", "side-2"]),
+        ("bottom", ["bottom-1", "bottom-2", "bottom-3"]),
+    ]
+    assert [f["label"] for g in groups for f in g["fans"]][:2] == ["rear LCD", "rear plain"]
+    assert all(g["unavailable"] is None for g in groups)  # no wireless output: nothing is ruled out
+
+
 @pytest.mark.parametrize("path, body", [
     ("/api/profile", {"slug": "no-such-profile"}),
     ("/api/profile", {}),
@@ -788,6 +939,12 @@ def test_api_refuses_profile_that_would_drop_wireless_devices(devices):
     ("/api/power", {}),
     ("/api/power", {"on": 1}),
     ("/api/power", {"on": "off"}),
+    ("/api/fans", {}),
+    ("/api/fans", {"fans": []}),
+    ("/api/fans", {"fans": "rear-lcd", "color": "#FFFFFF"}),
+    ("/api/fans", {"fans": ["no-such-fan"], "color": "#FFFFFF"}),
+    ("/api/fans", {"fans": ["rear-lcd"], "color": "red"}),
+    ("/api/fans", {"fans": ["no-such-fan"], "release": True}),
 ])
 def test_api_rejects_bad_input(site, path, body):
     status, _ = request(site, "POST", path, body)

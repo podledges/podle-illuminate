@@ -1,14 +1,18 @@
-"""Live control behind `illuminate serve`: switch profiles and set master brightness/speed while running.
+"""Live control behind `illuminate serve`: switch profiles, hold single fans, and set master brightness/speed while running.
 
 Changes are prepared on the caller's thread (load the profile, start any new signals), then installed on
 the engine thread between ticks via `Engine.call_soon`, so render never sees a half-swapped state.
 Profile requests queued behind the switch lock are newest-wins: stale requests are skipped before preparation.
 
-Masters apply on top of any profile:
-- brightness (and per-group brightness) scales each rendered frame in place, using preallocated
-  uint16 scratch buffers;
-- speed scales the clock the theme sees in the live render. Wireless loops can't change their clock, so
-  there speed scales the theme's `LOOP_SPEEDS` params instead (see `podle.loop`).
+Two layers apply on top of any profile, in this order:
+- fan holds paint one fan, or any chosen handful, a flat colour, overwriting what the theme drew there;
+- masters then scale the whole frame: brightness (and per-group brightness) in place, using
+  preallocated uint16 scratch buffers, and speed, which scales the clock the theme sees in the live
+  render. Wireless loops can't change their clock, so there speed scales the theme's `LOOP_SPEEDS`
+  params instead (see `podle.loop`).
+
+Masters last means a held fan still dims with the master brightness and still goes out with the power
+switch, so no hold can leave one fan lit when everything else is off.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from typing import Callable
 
 import numpy as np
 
-from podle.config import Device, Profile, hex_to_rgb, load_profile, rgb_to_hex, save_profile_palette
+from podle.config import Device, Profile, fan_id, hex_to_rgb, load_profile, rgb_to_hex, save_profile_palette
 from podle.engine import Engine
 from podle.outputs.wireless import WirelessPartialUploadError
 from podle.reactions import compose, make_reaction
@@ -102,6 +106,83 @@ def _clamp(x: float, lo: float, hi: float) -> float:
     return min(max(x, lo), hi)
 
 
+class FanHolds:
+    """Per-fan colour holds, painted over the rendered frame in place (no allocation).
+
+    A hold is one fan's LEDs set to one colour at one brightness, which is what "make that fan
+    pink" means on hardware that only ever plays a loop. Everything not held keeps rendering the
+    profile, so holding a fan never stops the rest of the case.
+    """
+
+    def __init__(self, devices: list[Device]):
+        self.fans: dict[str, tuple[str, slice]] = {}
+        self.labels: dict[str, str] = {}
+        for d in devices:
+            for i, label in enumerate(d.fan_labels()):
+                self.fans[fan_id(label)] = (d.name, d.fan_slice(i))
+                self.labels[fan_id(label)] = label
+        self.held: dict[str, dict] = {}
+        self._painting: list[tuple[str, slice, np.ndarray]] = []
+
+    def check(self, ids, color=None, brightness=None) -> None:
+        """Raise ValueError for input `set` would reject (lets callers validate off the engine thread)."""
+        for fan in self.ids(ids):
+            if fan not in self.fans:
+                raise ValueError(f"unknown fan {fan!r}; known: {', '.join(sorted(self.fans))}")
+        if color is not None:
+            hex_to_rgb(color)
+        if brightness is not None and float(brightness) != float(brightness):
+            raise ValueError("brightness is not a number")
+
+    @staticmethod
+    def ids(ids) -> list[str]:
+        if isinstance(ids, str) or not isinstance(ids, (list, tuple)):
+            raise ValueError("fans must be a list of fan ids")
+        return [str(i) for i in ids]
+
+    def set(self, ids, color: str | None = None, brightness: float | None = None) -> None:
+        """Hold these fans. A colour or brightness left out keeps what that fan already holds."""
+        self.check(ids, color, brightness)
+        for fan in self.ids(ids):
+            held = self.held.get(fan, {"color": "#FFFFFF", "brightness": 1.0})
+            if color is not None:
+                held["color"] = rgb_to_hex(hex_to_rgb(color))
+            if brightness is not None:
+                held["brightness"] = _clamp(float(brightness), 0.0, 1.0)
+            self.held[fan] = held
+        self._update()
+
+    def release(self, ids=None) -> None:
+        """Give these fans (or every fan) back to the profile."""
+        for fan in self.fans if ids is None else self.ids(ids):
+            self.held.pop(fan, None)
+        self._update()
+
+    def _update(self) -> None:
+        self._painting = [
+            (
+                *self.fans[fan],
+                (hex_to_rgb(held["color"]) * held["brightness"]).astype(np.uint8),
+            )
+            for fan, held in self.held.items()
+        ]
+
+    def apply(self, frames: dict[str, np.ndarray]) -> None:
+        for name, leds, rgb in self._painting:
+            frames[name][leds] = rgb
+
+    def copy(self) -> "FanHolds":
+        """A snapshot that keeps painting what is held now, for a loop render being prepared."""
+        clone = FanHolds.__new__(FanHolds)
+        clone.fans, clone.labels = self.fans, self.labels
+        clone.held = {fan: dict(held) for fan, held in self.held.items()}
+        clone._painting = list(self._painting)
+        return clone
+
+    def as_dict(self) -> dict:
+        return {fan: dict(held) for fan, held in self.held.items()}
+
+
 @dataclass
 class _Prepared:
     profile: Profile
@@ -126,6 +207,7 @@ class Controller:
     ):
         self.devices = devices
         self.masters = Masters(devices)
+        self.holds = FanHolds(devices)
         self.engine = Engine(devices, self.render, {}, (), (), fps=fps)
         self.wireless = None
         self._wireless_targets: list[str] | None = None
@@ -152,11 +234,13 @@ class Controller:
             self._vt += (t - last) * self.masters.speed
         self._last_t = t
         self._render(self._vt, values, params, frames)
+        self.holds.apply(frames)
         self.masters.apply(frames)
 
     def loop_render(self, t: float, values: dict, params: dict, frames: dict) -> None:
-        """Render used by the wireless output's loop buffer: no clock scaling, masters applied."""
+        """Render used by the wireless output's loop buffer: no clock scaling, holds and masters applied."""
         self._loop_render(t, values, params, frames)
+        self.holds.apply(frames)
         self.masters.apply(frames)
 
     # -- control (any thread) -----------------------------------------------------------
@@ -254,6 +338,29 @@ class Controller:
 
             self._apply(change)
 
+    def hold_fans(self, ids, color: str | None = None, brightness: float | None = None) -> None:
+        """Paint these fans one colour until they are released."""
+        with self._lock:
+            self.holds.check(ids, color, brightness)
+
+            def change():
+                self.holds.set(ids, color, brightness)
+                self._retarget_wireless()
+
+            self._apply(change)
+
+    def release_fans(self, ids=None) -> None:
+        """Give these fans (or every held fan) back to the running profile."""
+        with self._lock:
+            if ids is not None:
+                self.holds.check(ids)
+
+            def change():
+                self.holds.release(ids)
+                self._retarget_wireless()
+
+            self._apply(change)
+
     def set_palette(self, slug: str, colors: dict) -> None:
         """Preview a colour change on the running profile's palette. Applies live, writes nothing.
 
@@ -304,6 +411,21 @@ class Controller:
         finally:
             self._running = False
 
+    def fan_groups(self) -> list[dict]:
+        """Every fan in the case, by position, with why a group can't be driven when it can't."""
+        unavailable = getattr(self.wireless, "unavailable", {})
+        out = []
+        for d in self.devices:
+            if d.kind != "fans":
+                continue
+            out.append({
+                "name": d.name,
+                "position": d.position or d.name,
+                "unavailable": unavailable.get(d.name),
+                "fans": [{"id": fan_id(label), "label": label} for label in d.fan_labels()],
+            })
+        return out
+
     def state(self) -> dict:
         p = self.profile
         w = self.wireless
@@ -312,6 +434,7 @@ class Controller:
             pal = self.params.get("palette", {})
             colors = {key: rgb_to_hex(pal[key]) for key in p.palette if key in pal}
         return {
+            "fans": {"groups": self.fan_groups(), "held": self.holds.as_dict()},
             "profile": p.slug if p else None,
             "name": p.name if p else None,
             "theme": p.theme if p else None,
@@ -323,6 +446,7 @@ class Controller:
             "wireless": None if w is None else {
                 "sending": bool(w.send_for_real),
                 "devices": [d.name for d in w.devices],
+                "unavailable": dict(w.unavailable),
                 "uploads": w.stats.uploads,
                 "last_upload_ms": round(w.stats.last_upload_ms),
                 "last_bpm": w.stats.last_bpm,
@@ -401,9 +525,11 @@ class Controller:
                 groups=dict(self.masters.groups),
             )
             loop_masters.set_power(self.masters.on)
+            loop_holds = self.holds.copy()
 
             def wireless_render(t, values, loop_params, frames):
                 loop_render(t, values, loop_params, frames)
+                loop_holds.apply(frames)
                 loop_masters.apply(frames)
 
             wireless = self.wireless.prepare_retarget(

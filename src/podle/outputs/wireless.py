@@ -129,6 +129,7 @@ class WirelessOutput:
     ):
         self._all_devices = list(devices)
         self._rf_devices = rf_devices if rf_devices is not None else registry.load()
+        self.unavailable = self._unavailable()
         self.devices, self.rf, self.master_mac, self.channel = self._resolve_targets(targets)
 
         self.theme, self.params, self.send_for_real = theme, params, send
@@ -427,22 +428,38 @@ class WirelessOutput:
         return buf.interval, {name: arr.copy() for name, arr in data.items()}, bpm
 
     def _resolve_targets(self, targets: list[str] | None) -> tuple[list[Device], dict, str, int]:
+        """The targets we can really drive, plus why each of the others is out.
+
+        A device L-Connect no longer has bound cannot be driven at all, so leaving it out is the
+        only thing that can be done with it. Refusing the whole run instead would take the rest of
+        the case down with it, which is worse and harder to see; `self.unavailable` carries the
+        reason so the control site can name it on the fan it belongs to.
+        """
         wanted = set(targets or ())
         devices = [d for d in self._all_devices if not wanted or d.selectors() & wanted]
         if not devices:
             raise ValueError(f"wireless targets {targets} match no device")
-        selected = {}
-        for d in devices:
-            r = self._rf_devices.get(d.mac.lower())
-            if r is None or not r.bound:
-                raise ValueError(f"{d.name} ({d.mac}) is not bound in L-Connect")
-            if r.led_num != d.led_count:
-                raise ValueError(f"{d.name}: devices.toml has {d.led_count} LEDs, L-Connect has {r.led_num}")
-            selected[d.name] = r
+        selected = {d.name: self._rf_devices[d.mac.lower()] for d in devices if d.name not in self.unavailable}
+        if not selected:
+            raise ValueError(
+                "no wireless device can be driven: "
+                + "; ".join(f"{name}: {why}" for name, why in self.unavailable.items())
+            )
         masters = {r.master_mac for r in selected.values()}
         if len(masters) != 1:
             raise ValueError(f"targets span several masters: {masters}")
-        return devices, selected, masters.pop(), next(iter(selected.values())).channel
+        return [d for d in devices if d.name in selected], selected, masters.pop(), next(iter(selected.values())).channel
+
+    def _unavailable(self) -> dict[str, str]:
+        """Device name -> why L-Connect's registry says we can't drive it."""
+        out = {}
+        for d in self._all_devices:
+            r = self._rf_devices.get(d.mac.lower())
+            if r is None or not r.bound:
+                out[d.name] = f"not bound in L-Connect ({d.mac})"
+            elif r.led_num != d.led_count:
+                out[d.name] = f"devices.toml has {d.led_count} LEDs, L-Connect has {r.led_num}"
+        return out
 
     def _lcd_settings(self, cfg: dict) -> AioSettings:
         def rgb(key, default):

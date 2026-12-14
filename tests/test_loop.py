@@ -16,12 +16,11 @@ def test_device_led_counts(devices):
     counts = {d.name: d.led_count for d in devices}
     assert counts == {
         "HS II S1": 24,
-        "StrimerW_2": 174,
-        "StrimerW_7": 132,
-        "TL W_LCDG3": 52,
-        "TL W_G4": 78,
-        "TL W_LCDG5": 52,
-        "TL W_LCDG6": 78,
+        "GPU strimer": 174,
+        "24-pin strimer": 132,
+        "rear fans": 52,
+        "side fans": 52,
+        "bottom fans": 78,
     }
     assert all(d.per_segment == 26 for d in devices if d.kind == "fans")
 

@@ -113,6 +113,8 @@ def test_preview_serves_layout_and_frames(devices):
                 line = resp.readline()
         data = np.frombuffer(base64.b64decode(line[6:].strip()), np.uint8)
         assert data.size == 3 * sum(d.led_count for d in devices)
-        np.testing.assert_array_equal(data[: 24 * 3].reshape(24, 3), engine.frames["HS II S1"])
+        for entry in layout["devices"]:  # every device lands where the layout says it does
+            start, n = entry["offset"] * 3, entry["led_count"]
+            np.testing.assert_array_equal(data[start : start + n * 3].reshape(n, 3), engine.frames[entry["name"]])
     finally:
         out.close()

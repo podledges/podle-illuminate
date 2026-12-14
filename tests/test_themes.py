@@ -56,12 +56,14 @@ def _pulse_pos(buf, dev):
 
 
 def test_sakura_strimers_run_opposite_ways(devices):
-    by = {d.name: d for d in devices}
+    by_role = {d.role: d for d in devices if d.kind == "strimer"}
     a = render("sakura_frost", devices, 1.0)
     b = render("sakura_frost", devices, 2.0)
-    gpu = _pulse_pos(b["StrimerW_2"], by["StrimerW_2"]) - _pulse_pos(a["StrimerW_2"], by["StrimerW_2"])
-    atx = _pulse_pos(b["StrimerW_7"], by["StrimerW_7"]) - _pulse_pos(a["StrimerW_7"], by["StrimerW_7"])
-    assert gpu > 0 > atx
+    moved = {
+        role: _pulse_pos(b[d.name], d) - _pulse_pos(a[d.name], d)
+        for role, d in by_role.items()
+    }
+    assert moved["gpu"] > 0 > moved["atx"]
 
 
 def test_pink_nebula_runs_on_clock_alone(devices):

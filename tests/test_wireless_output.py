@@ -349,13 +349,33 @@ def test_lcd_updates_never_push_out_a_queued_loop():
     assert sorted(out._jobs) == ["lcd", "loop"]
 
 
-def test_unbound_device_is_rejected():
+def test_unbound_device_is_left_out_and_named():
+    """One group L-Connect dropped must not take the rest of the case down with it."""
     devices = load_devices()
     reg = fake_registry(devices)
-    pump = next(d for d in devices if d.kind == "pump")
-    reg[pump.mac.lower()] = RfDevice(pump.mac.lower(), MASTER, 8, 1, pump.led_count, "", False)
-    with pytest.raises(ValueError, match="not bound"):
-        WirelessOutput(devices, None, None, {}, targets=["pump"], rf_devices=reg)
+    bottom = next(d for d in devices if d.name == "bottom fans")
+    reg[bottom.mac.lower()] = RfDevice(bottom.mac.lower(), MASTER, 8, 1, bottom.led_count, "", False)
+    out = WirelessOutput(devices, None, None, {}, targets=["fans"], rf_devices=reg)
+    assert [d.name for d in out.devices] == ["rear fans", "side fans"]
+    assert "not bound" in out.unavailable["bottom fans"]
+    assert set(out.rf) == {"rear fans", "side fans"}
+
+
+def test_device_whose_led_count_moved_is_left_out_and_named():
+    devices = load_devices()
+    reg = fake_registry(devices)
+    side = next(d for d in devices if d.name == "side fans")
+    reg[side.mac.lower()] = RfDevice(side.mac.lower(), MASTER, 8, 1, side.led_count + 26, "", True)
+    out = WirelessOutput(devices, None, None, {}, targets=["fans"], rf_devices=reg)
+    assert [d.name for d in out.devices] == ["rear fans", "bottom fans"]
+    assert out.unavailable["side fans"] == "devices.toml has 52 LEDs, L-Connect has 78"
+
+
+def test_nothing_bound_at_all_is_still_refused():
+    devices = load_devices()
+    reg = {mac: RfDevice(mac, MASTER, 8, 1, r.led_num, "", False) for mac, r in fake_registry(devices).items()}
+    with pytest.raises(ValueError, match="no wireless device can be driven"):
+        WirelessOutput(devices, None, None, {}, rf_devices=reg)
 
 
 def test_send_is_cheap_when_nothing_is_due():

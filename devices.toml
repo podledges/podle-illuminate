@@ -3,20 +3,44 @@
 # kind      pump | fans | strimer
 # segments  fans: number of fans in the group; strimer: number of LED rows; pump: 1
 # role      free-form tag themes can use ("gpu", "atx", ...)
+# position  where the group sits in the case, in the words the lights are asked for by
+# fans      one label per fan, in segment order; the control site addresses these one at a time
 #
-# led_count values are real (from L-Connect's savedDevices.config, 2026-10-29).
-# TODO(phase0): the LED *ordering* and the strimer row counts are still guesses. LEDs are assumed
-# segment-major (all of fan 0, then fan 1; or strimer row 0, then row 1), each segment running in one direction.
+# Reconciled on 2026-12-14 against L-Connect's live registry (`slv3/config/savedDevices.config`)
+# and its log: `data/fan-inventory-2026-12-14/report.md` has the evidence.
+# Only the first three entries below are bound to the master right now. The rest are real hardware
+# that L-Connect no longer has bound, so the wireless output reports them as unavailable and drives
+# what is left instead of refusing to start; binding them again in L-Connect is all they need.
+# One device recorded on 2026-10-29 is gone entirely and is deliberately not listed: the 2-fan group
+# b1:10:dc:62:32:e1, last seen on 2026-12-12. The seven fans in the case are already accounted for
+# by the three fan groups below, so re-listing it would invent an eighth and a ninth.
+#
+# TODO(phase0): LEDs are assumed segment-major (all of fan 0, then fan 1), each segment running in
+# one direction, and the strimer row counts are still guesses.
+# Which group sits at which position, and which fan inside a group each label names, is still
+# unproven on hardware: pick one fan in the control site, give it a colour, and see which fan in the
+# case answers. Correct the labels here when it is not the one named.
 
 [[device]]
-name = "HS II S1"
-mac = "12:0e:e4:e5:66:e1"
-kind = "pump"
-role = "pump"
-led_count = 24
+name = "rear fans"
+mac = "c5:94:53:62:32:e1"
+kind = "fans"
+position = "rear"
+segments = 2
+led_count = 52        # 26 per fan
+fans = ["rear LCD", "rear plain"]   # L-Connect has an LCD bound on the first fan of this group only
 
 [[device]]
-name = "StrimerW_2"
+name = "side fans"
+mac = "32:d6:ee:72:ab:3c"
+kind = "fans"
+position = "side"
+segments = 2
+led_count = 52        # 26 per fan
+fans = ["side 1", "side 2"]
+
+[[device]]
+name = "GPU strimer"
 mac = "4c:48:ef:72:ab:e1"
 kind = "strimer"
 role = "gpu"
@@ -24,37 +48,25 @@ segments = 6          # TODO(phase0): row count is a guess
 led_count = 174       # 6 x 29
 
 [[device]]
-name = "StrimerW_7"
-mac = "81:fc:13:50:6c:e1"
+name = "bottom fans"
+mac = "c2:a7:d8:e5:66:e1"   # unbound since 2026-12-11; identity unconfirmed until it is bound again
+kind = "fans"
+position = "bottom"
+segments = 3
+led_count = 78        # 26 per fan
+fans = ["bottom 1", "bottom 2", "bottom 3"]
+
+[[device]]
+name = "24-pin strimer"
+mac = "81:fc:13:50:6c:e1"   # unbound since 2026-12-11
 kind = "strimer"
 role = "atx"
 segments = 6          # TODO(phase0): row count is a guess
 led_count = 132       # 6 x 22
 
 [[device]]
-name = "TL W_LCDG3"
-mac = "c5:94:53:62:32:e1"
-kind = "fans"
-segments = 2
-led_count = 52        # 26 per fan
-
-[[device]]
-name = "TL W_G4"
-mac = "c2:a7:d8:e5:66:e1"
-kind = "fans"
-segments = 3
-led_count = 78        # 26 per fan
-
-[[device]]
-name = "TL W_LCDG5"
-mac = "b1:10:dc:62:32:e1"
-kind = "fans"
-segments = 2
-led_count = 52        # 26 per fan
-
-[[device]]
-name = "TL W_LCDG6"
-mac = "32:d6:ee:72:ab:3c"
-kind = "fans"
-segments = 3
-led_count = 78        # 26 per fan
+name = "HS II S1"
+mac = "12:0e:e4:e5:66:e1"   # unbound since 2026-12-11
+kind = "pump"
+role = "pump"
+led_count = 24

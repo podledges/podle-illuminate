@@ -1,6 +1,6 @@
 """Upload one static colour to one wireless device. Dry-run unless --send.
 
-    python -m podle.wireless.test_upload --device "HS II S1" --color 5CE1E6 --brightness 0.5
+    python -m podle.wireless.test_upload --device "rear fans" --color 5CE1E6 --brightness 0.5
     python -m podle.wireless.test_upload --list-senders
 """
 
@@ -21,7 +21,7 @@ from .transport import DryRunTransport, UsbTransport, execute
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--device", default="HS II S1", help="name from devices.toml")
+    p.add_argument("--device", default="rear fans", help="name from devices.toml")
     p.add_argument("--color", default="5CE1E6", help="hex RGB")
     p.add_argument("--brightness", type=float, default=0.5)
     p.add_argument("--frames", type=int, default=30)

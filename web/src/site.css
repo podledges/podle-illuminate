@@ -145,10 +145,59 @@
     opacity: .6;
   }
   .swatch:hover .chip { transform: translateY(-2px); box-shadow: 0 0 22px -2px var(--swatch-color, transparent); }
+  /* Nothing picked: the swatch has nothing to colour, and says so by looking inert. */
+  .swatch:has(input:disabled) { opacity: .4; cursor: not-allowed; }
+  .swatch:has(input:disabled) input, .swatch:has(input:disabled):hover .chip {
+    cursor: not-allowed;
+    transform: none;
+  }
   .swatch:has(input:focus-visible) .chip {
     outline: 2px solid var(--color-secondary);
     outline-offset: 2px;
   }
+  /* A fan in the case sketch. "picked" is this browser's selection, "held" is the colour the
+     server is painting on it, and "off" is a group L-Connect no longer has bound. */
+  .fan { cursor: pointer; outline: none; }
+  .fan .body {
+    fill: none;
+    stroke: url(#pal);
+    stroke-width: 7;
+    transition: stroke-width 140ms;
+  }
+  .fan.held .body { stroke: var(--fan-color); }
+  .fan .ring { fill: none; stroke: none; }
+  /* The whole disc takes the click, not just the ring it is drawn as. */
+  .fan .hit { fill: transparent; }
+  .fan .tag {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    fill: currentColor;
+    fill-opacity: .5;
+  }
+  .fan:hover .body { stroke-width: 11; }
+  .fan.picked .body { stroke-width: 11; }
+  .fan.picked .tag { fill-opacity: .9; }
+  .fan.picked .ring { stroke: var(--color-secondary); stroke-width: 2; stroke-dasharray: 8 7; }
+  .fan:focus-visible .ring { stroke: var(--color-secondary); stroke-width: 3; stroke-dasharray: none; }
+  .fan.off { cursor: not-allowed; opacity: .3; }
+  .fan.off .body { stroke: currentColor; stroke-dasharray: 7 6; }
+  /* The position's name, under its group: a second way to take the whole group. */
+  .place {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    fill: currentColor;
+    fill-opacity: .55;
+    cursor: pointer;
+    outline: none;
+  }
+  .place:hover, .place:focus-visible { fill: var(--color-secondary); fill-opacity: 1; }
+  .place.off { cursor: default; fill-opacity: .3; }
+  .place.off:hover { fill: currentColor; fill-opacity: .3; }
+
   .scanlines::after {
     content: "";
     position: absolute;
@@ -163,4 +212,5 @@
   .profile, .profile .band { transition: none; }
   .neon-edge { transition: none; }
   .swatch .chip { transition: none; }
+  .fan .body { transition: none; }
 }

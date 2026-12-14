@@ -36,15 +36,18 @@ Protocol findings: `data/wireless-protocol/report.md`.
 - A backup of L-Connect's data is in `backups/lconnect-2026-10-29/`. Restore from it if L-Connect misbehaves.
 
 ## Hardware (all on the Lian Li wireless controller, "LWireless")
+Re-derived from L-Connect on 2026-12-14: `data/fan-inventory-2026-12-14/report.md`.
+Seven fans at three positions. Only the first three rows are bound in L-Connect; the rest need
+binding there before anything can drive them.
+
 | Name | MAC | Kind |
 |---|---|---|
-| HS II S1 | 12:0e:e4:e5:66:e1 | HydroShift II pump (ring + LCD) |
-| StrimerW_2 | 4c:48:ef:72:ab:e1 | GPU Strimer |
-| StrimerW_7 | 81:fc:13:50:6c:e1 | 24-pin Strimer |
-| TL W_LCDG3 | c5:94:53:62:32:e1 | 2 TL fans (LCD) |
-| TL W_G4 | c2:a7:d8:e5:66:e1 | 3 TL fans |
-| TL W_LCDG5 | b1:10:dc:62:32:e1 | 2 TL fans (LCD) |
-| TL W_LCDG6 | 32:d6:ee:72:ab:3c | 3 TL fans (LCD) |
+| rear fans | c5:94:53:62:32:e1 | 2 TL fans (one with an LCD) |
+| side fans | 32:d6:ee:72:ab:3c | 2 TL fans (LCD) |
+| GPU strimer | 4c:48:ef:72:ab:e1 | GPU Strimer |
+| bottom fans | c2:a7:d8:e5:66:e1 | 3 TL fans - unbound |
+| 24-pin strimer | 81:fc:13:50:6c:e1 | 24-pin Strimer - unbound |
+| HS II S1 | 12:0e:e4:e5:66:e1 | HydroShift II pump (ring + LCD) - unbound |
 
 ## Architecture
 `signals → engine (fixed-rate loop) → theme.render() → preallocated frame buffers → outputs`
@@ -60,6 +63,7 @@ Protocol findings: `data/wireless-protocol/report.md`.
   `leddmx` (Bluetooth LE) is not in that registry; it is reachable only through the standalone `illuminate-leddmx` CLI.
 - CLI: `illuminate list | run <profile> --output <name> | serve [profile] | monitor [signals] | check-dongle`, plus `illuminate-leddmx scan | run <profile>`. Setup and commands: `docs/setup.md` and `docs/leddmx.md`.
 - `illuminate serve`: control site (`src/podle/serve.py`) over a live `Controller` (`src/podle/control.py`) that swaps profiles on the engine thread via `Engine.call_soon`.
+  The same controller holds single fans at a colour (`FanHolds`, named per fan in `devices.toml`), painted over the render before the masters.
 - Mode switching (decided): a bare `illuminate serve` drives the real lights and expects L-Connect already handed over; `scripts/lights.ps1` owns that handoff.
   Rules, based on the focused app, are not built yet.
 

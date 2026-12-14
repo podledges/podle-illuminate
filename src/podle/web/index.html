@@ -33,27 +33,20 @@
     <p class="text-sm font-mono text-error mb-5 empty:hidden" id="profile-error" role="alert"></p>
     <div class="grid gap-5 sm:grid-cols-2 2xl:grid-cols-3" id="profiles" aria-label="Lighting profiles"></div>
 
-    <!-- Case sketch from media/case-2026-10-29.jpg (rear on the left, front on the right). Becomes the live preview in #8. -->
+    <!-- Case sketch from media/case-2026-10-29.jpg (rear on the left, front on the right).
+         The fans are drawn from GET /api/state, so devices.toml decides what is here and where. -->
     <div class="flex items-baseline gap-4 mt-10 mb-5">
       <h2 class="font-display tracking-[0.25em] uppercase text-secondary">Case</h2>
-      <span class="text-xs font-mono opacity-50">sketch · live preview comes with #8 · top radiator unconfirmed</span>
+      <span class="text-xs font-mono opacity-50">click a fan to pick it · click a position for the whole group</span>
     </div>
     <div class="relative rounded-box border border-base-300 bg-base-200/60 p-6 scanlines">
-      <svg id="case" viewBox="0 0 900 520" class="w-full h-auto" role="img" aria-label="Case layout sketch">
+      <svg id="case" viewBox="0 0 900 520" class="w-full h-auto" aria-label="Case layout: pick fans to light">
         <defs>
           <linearGradient id="pal" x1="0" x2="1"><stop offset="0" stop-color="#FFF1E6"/><stop offset=".5" stop-color="#FF9ED8"/><stop offset="1" stop-color="#5CE1E6"/></linearGradient>
           <filter id="glow"><feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
         </defs>
         <rect x="10" y="10" width="880" height="500" rx="18" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="2"/>
         <g fill="none" stroke="url(#pal)" stroke-width="7" filter="url(#glow)">
-          <!-- top radiator (3) -->
-          <circle cx="330" cy="62" r="38" stroke-dasharray="6 4"/><circle cx="430" cy="62" r="38" stroke-dasharray="6 4"/><circle cx="530" cy="62" r="38" stroke-dasharray="6 4"/>
-          <!-- rear LCDG3 (2) -->
-          <circle cx="80" cy="170" r="52"/><circle cx="80" cy="290" r="52"/>
-          <!-- front/side LCDG5 (2) -->
-          <circle cx="820" cy="170" r="52"/><circle cx="820" cy="290" r="52"/>
-          <!-- bottom G4 (3) -->
-          <circle cx="330" cy="455" r="40"/><circle cx="450" cy="455" r="40"/><circle cx="570" cy="455" r="40"/>
           <!-- pump ring -->
           <rect x="300" y="140" width="80" height="80" rx="10"/>
           <!-- 24-pin Strimer -->
@@ -63,12 +56,13 @@
         </g>
         <!-- GPU -->
         <rect x="180" y="330" width="440" height="56" rx="8" fill="currentColor" fill-opacity=".06" stroke="currentColor" stroke-opacity=".25"/>
+        <g id="fans"></g>
         <g font-family="monospace" font-size="13" fill="currentColor" fill-opacity=".55">
-          <text x="380" y="122">TOP RAD (?)</text><text x="40" y="365">REAR · LCDG3</text><text x="760" y="365">FRONT · LCDG5</text>
-          <text x="385" y="510">BOTTOM · G4</text><text x="300" y="240">PUMP</text><text x="590" y="215">24-PIN</text><text x="640" y="440">GPU</text>
+          <text x="300" y="240">PUMP</text><text x="590" y="215">24-PIN</text><text x="640" y="440">GPU</text>
         </g>
       </svg>
     </div>
+    <p class="text-xs font-mono text-warning mt-3 empty:hidden" id="unavailable" role="status"></p>
   </section>
 
   <!-- Live controls -->
@@ -99,6 +93,24 @@
         <label class="ctl"><span>Fans <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="fans"></label>
         <label class="ctl"><span>Strimers <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="strimer"></label>
         <label class="ctl"><span>Pump ring <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="pump"></label>
+      </div>
+
+      <!-- Per-fan holds: POST /api/fans paints the picked fans one colour until they are released. -->
+      <div class="divider my-0 text-xs font-mono opacity-60">fans · picked in the case</div>
+      <div class="grid gap-4">
+        <p class="text-sm" id="fan-picked" role="status">No fan picked.</p>
+        <div class="flex items-end gap-4">
+          <label class="swatch" id="fan-swatch">
+            <input type="color" value="#FF9ED8" aria-label="Colour for the picked fans" disabled>
+            <span class="chip"></span><span class="name">colour</span>
+          </label>
+          <label class="ctl grow">
+            <span>Fan brightness <output></output></span>
+            <input type="range" class="range range-secondary range-xs" min="0" max="100" value="100" data-unit="%" id="fan-brightness" disabled>
+          </label>
+        </div>
+        <button class="btn btn-sm btn-outline" id="fan-release" disabled>Release</button>
+        <p class="text-xs font-mono text-error empty:hidden" id="fan-error" role="alert"></p>
       </div>
 
       <div class="divider my-0 text-xs font-mono opacity-60" id="palette-divider" hidden>colours · click a swatch</div>
@@ -160,6 +172,123 @@
   }
 
   let catalog = null, activeProfile = null, paletteKeys = null, liveColors = {};
+  // Fans: what the case holds (from the server), and which of them are picked (this browser only).
+  let fanCatalog = null, fanCatalogKey = null, held = {};
+  const picked = new Set();
+
+  // Where each position sits in the sketch. A group is laid out along (dx, dy) around (x, y),
+  // so two fans and three fans both come out centred and evenly spaced.
+  const PLACES = {
+    rear: { x: 80, y: 230, dx: 0, dy: 124, r: 50, lx: 80, ly: 370 },
+    side: { x: 820, y: 230, dx: 0, dy: 124, r: 50, lx: 820, ly: 370 },
+    bottom: { x: 450, y: 438, dx: 124, dy: 0, r: 44, lx: 450, ly: 500 },
+    top: { x: 430, y: 62, dx: 100, dy: 0, r: 38, lx: 430, ly: 122 },
+  };
+  // A position devices.toml names that the sketch has no place for still has to be clickable.
+  const spare = (i) => ({ x: 450, y: 250 + i * 70, dx: 110, dy: 0, r: 34, lx: 450, ly: 310 + i * 70 });
+
+  function svg(tag, attrs, parent) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    parent.append(el);
+    return el;
+  }
+
+  // Build the fans in the sketch. Only when the catalogue itself changes, so a click never
+  // lands on an element that a poll replaced underneath it.
+  function buildFans(groups) {
+    const box = $("fans");
+    box.replaceChildren();
+    let spares = 0;
+    for (const group of groups) {
+      const place = PLACES[group.position] || spare(spares++);
+      const n = group.fans.length;
+      const off = (i) => i - (n - 1) / 2;
+      const prefix = new RegExp("^" + group.position + "\\s*", "i");
+      for (const [i, fan] of group.fans.entries()) {
+        const cx = place.x + place.dx * off(i), cy = place.y + place.dy * off(i);
+        const g = svg("g", { class: "fan", "data-fan": fan.id }, box);
+        svg("title", {}, g).textContent = group.unavailable ? `${fan.label} - ${group.unavailable}` : fan.label;
+        svg("circle", { class: "ring", cx, cy, r: place.r + 11 }, g);
+        svg("circle", { class: "body", cx, cy, r: place.r, filter: "url(#glow)" }, g);
+        // The ring is drawn with no fill, so without this the middle of a fan is a dead spot.
+        svg("circle", { class: "hit", cx, cy, r: place.r }, g);
+        const short = svg("text", { class: "tag", x: cx, y: cy + 5, "text-anchor": "middle" }, g);
+        short.textContent = fan.label.replace(prefix, "") || String(i + 1);
+        if (group.unavailable) {
+          g.classList.add("off");
+          continue;
+        }
+        g.setAttribute("tabindex", "0");
+        g.setAttribute("role", "button");
+        g.setAttribute("aria-label", fan.label);
+        g.addEventListener("click", () => pick([fan.id], !picked.has(fan.id)));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === " " || e.key === "Enter") { e.preventDefault(); pick([fan.id], !picked.has(fan.id)); }
+        });
+      }
+      const ids = group.fans.map((f) => f.id);
+      const label = svg("text", {
+        class: "place" + (group.unavailable ? " off" : ""),
+        x: place.lx, y: place.ly, "text-anchor": "middle",
+      }, box);
+      label.textContent = group.unavailable ? `${group.position} · unbound` : group.position;
+      if (group.unavailable) continue;
+      label.setAttribute("tabindex", "0");
+      label.setAttribute("role", "button");
+      label.addEventListener("click", () => pick(ids, !ids.every((id) => picked.has(id))));
+      label.addEventListener("keydown", (e) => {
+        if (e.key === " " || e.key === "Enter") { e.preventDefault(); pick(ids, !ids.every((id) => picked.has(id))); }
+      });
+    }
+  }
+
+  // What a hold really puts on the LEDs: the colour at that brightness, as the engine paints it.
+  function dim(color, brightness) {
+    const rgb = [1, 3, 5].map((i) => Math.round(parseInt(color.slice(i, i + 2), 16) * brightness));
+    return "#" + rgb.map((c) => c.toString(16).padStart(2, "0")).join("");
+  }
+
+  function pick(ids, on) {
+    for (const id of ids) on ? picked.add(id) : picked.delete(id);
+    showFans();
+  }
+
+  // Paint the sketch from what the server says is held, and the panel from what is picked.
+  function showFans() {
+    const labels = new Map();
+    for (const group of fanCatalog || []) for (const fan of group.fans) labels.set(fan.id, fan.label);
+    for (const id of [...picked]) if (!labels.has(id)) picked.delete(id);
+    for (const g of document.querySelectorAll(".fan")) {
+      const id = g.dataset.fan, hold = held[id];
+      g.classList.toggle("picked", picked.has(id));
+      g.classList.toggle("held", !!hold);
+      g.style.setProperty("--fan-color", hold ? dim(hold.color, hold.brightness) : "");
+    }
+    const ids = [...picked];
+    const holds = ids.map((id) => held[id]).filter(Boolean);
+    const one = (key) => holds.length === ids.length && holds.length
+      && holds.every((h) => h[key] === holds[0][key]) ? holds[0][key] : null;
+    $("fan-picked").textContent = ids.length
+      ? `${ids.length === 1 ? "1 fan" : ids.length + " fans"}: ${ids.map((id) => labels.get(id)).join(", ")}`
+      : Object.keys(held).length ? "No fan picked. Release gives every held fan back to the profile."
+      : "No fan picked.";
+    const swatch = $("fan-swatch"), color = swatch.querySelector("input"), bright = $("fan-brightness");
+    color.disabled = bright.disabled = !ids.length;
+    if (color !== document.activeElement) {
+      const value = one("color") || color.value;
+      color.value = value;
+    }
+    swatch.style.setProperty("--swatch-color", ids.length ? color.value : "");
+    if (bright !== document.activeElement) {
+      const b = one("brightness");
+      bright.value = Math.round((b === null ? 1 : b) * 100);
+    }
+    readout(bright);
+    const release = $("fan-release");
+    release.disabled = ids.length ? !holds.length : !Object.keys(held).length;
+    release.textContent = ids.length ? "Release" : "Release all";
+  }
 
   // Every tile's band shows that profile's own palette. The active one carries the live edits
   // on top, and the sketch shows the same thing it does.
@@ -258,7 +387,20 @@
       input.value = Math.round(v * 100);
       readout(input);
     }
+    const fans = state.fans || { groups: [], held: {} };
+    const key = JSON.stringify(fans.groups);
+    if (key !== fanCatalogKey) {
+      fanCatalog = fans.groups;
+      fanCatalogKey = key;
+      buildFans(fans.groups);
+    }
+    held = fans.held;
+    showFans();
     const w = state.wireless;
+    const out = Object.keys((w && w.unavailable) || {});
+    $("unavailable").textContent = out.length
+      ? `Not bound in L-Connect: ${out.join(", ")}. Bind them there and they come back here.`
+      : "";
     $("hw").textContent = !w ? "hardware off" : w.sending ? `hardware · ${w.uploads} uploads` : "hardware dry run";
     $("hw").className = "join-item btn btn-xs pointer-events-none " + (w && w.sending ? "btn-primary" : "btn-outline");
     $("note").textContent = w && w.sending ? "On the PC, changes show after the next loop upload." : "";
@@ -300,8 +442,8 @@
   // Changes go out one request at a time, newest wins, so quick clicks and drags can't land out of order.
   // Profile clicks, the power switch and Save send immediately; sliders and swatches send at most every 80 ms while dragging.
   // Save is queued last, so a colour still waiting here is on the server before the file is written.
-  const want = { profile: null, power: null, masters: null, palette: null, save: null };
-  const pending = () => want.profile || want.power !== null || want.masters || want.palette || want.save;
+  const want = { profile: null, power: null, masters: null, fans: null, palette: null, save: null };
+  const pending = () => want.profile || want.power !== null || want.masters || want.fans || want.palette || want.save;
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
@@ -316,11 +458,13 @@
     if (want.profile) { [path, body] = ["/api/profile", { slug: want.profile }]; want.profile = null; }
     else if (want.power !== null) { [path, body] = ["/api/power", { on: want.power }]; want.power = null; }
     else if (want.masters) { [path, body] = ["/api/masters", want.masters]; want.masters = null; }
+    else if (want.fans) { [path, body] = ["/api/fans", want.fans]; want.fans = null; }
     else if (want.palette) { [path, body] = ["/api/palette", want.palette]; want.palette = null; }
     else if (want.save) { [path, body] = ["/api/save", { slug: want.save }]; want.save = null; }
     if (!path) return;
     inflight = true;
     if (path === "/api/profile") $("profile-error").textContent = "";
+    if (path === "/api/fans") $("fan-error").textContent = "";
     if (path === "/api/palette" || path === "/api/save") $("palette-error").textContent = "";
     try {
       const state = await api(path, body);
@@ -336,6 +480,7 @@
       if (path === "/api/profile" && !want.profile) {
         $("profile-error").textContent = `Could not switch to "${body.slug}": ${e.message}`;
       }
+      if (path === "/api/fans") $("fan-error").textContent = e.message;
       if (path === "/api/palette") want.save = null;  // never write a colour the server refused
       if (path === "/api/palette" || path === "/api/save") {
         $("save-note").textContent = "";
@@ -374,6 +519,38 @@
       changed(80, false);
     });
   }
+
+  // A picked fan is held as soon as a colour or brightness is touched, and the sketch shows it at
+  // once; the next confirmed state replaces that with what the server really holds.
+  const fanColor = $("fan-swatch").querySelector("input");
+  function hold(change) {
+    if (!picked.size) return;
+    const edit = want.fans = want.fans && !want.fans.release ? want.fans : {};
+    Object.assign(edit, { fans: [...picked] }, change);
+    for (const id of picked) {
+      held[id] = {
+        color: edit.color || (held[id] || {}).color || fanColor.value.toUpperCase(),
+        brightness: edit.brightness ?? (held[id] ? held[id].brightness : 1),
+      };
+    }
+    showFans();
+    changed(80, false);
+  }
+  fanColor.addEventListener("input", () => {
+    $("fan-swatch").style.setProperty("--swatch-color", fanColor.value.toUpperCase());
+    hold({ color: fanColor.value.toUpperCase() });
+  });
+  $("fan-brightness").addEventListener("input", () => {
+    readout($("fan-brightness"));
+    hold({ brightness: $("fan-brightness").value / 100 });
+  });
+  $("fan-release").addEventListener("click", () => {
+    const ids = [...picked];
+    want.fans = ids.length ? { fans: ids, release: true } : { release: true };
+    for (const id of ids.length ? ids : Object.keys(held)) delete held[id];
+    showFans();
+    changed(0, true);
+  });
 
   $("save").addEventListener("click", () => {
     $("save-note").textContent = "Saving…";
