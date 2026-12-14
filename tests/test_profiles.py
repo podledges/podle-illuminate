@@ -60,25 +60,46 @@ def test_every_fan_has_its_own_label_and_slice(devices):
     assert all(not d.fan_labels() for d in devices if d.kind != "fans")
 
 
+def write_devices(path, **entry):
+    device = {"name": "x", "mac": "aa", "kind": "fans", "led_count": 52, "segments": 2,
+              "position": "rear", "fans": ["one", "two"], **entry}
+    body = "[[device]]\n" + "\n".join(f"{k} = {json.dumps(v)}" for k, v in device.items() if v is not None) + "\n"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
 @pytest.mark.parametrize("entry, message", [
-    ({"segments": 2, "fans": ["only one"]}, "fan labels"),
-    ({"kind": "strimer", "fans": ["a", "b"]}, "fan labels"),
+    ({"fans": ["only one"]}, "fan labels"),
+    ({"kind": "strimer", "position": None, "fans": ["a", "b"]}, "fan labels"),
 ])
 def test_bad_fan_labels_are_refused(entry, message, tmp_path):
-    device = {"name": "x", "mac": "aa", "kind": "fans", "led_count": 52, "segments": 2, **entry}
-    body = "[[device]]\n" + "\n".join(f"{k} = {json.dumps(v)}" for k, v in device.items()) + "\n"
-    path = tmp_path / "devices.toml"
-    path.write_text(body, encoding="utf-8")
     with pytest.raises(ValueError, match=message):
+        load_devices(write_devices(tmp_path / "devices.toml", **entry))
+
+
+@pytest.mark.parametrize("position", [None, "", "top", "Rear"])
+def test_a_fan_group_must_sit_at_a_position_the_case_drawing_has(position, tmp_path):
+    """The site draws rear, side and bottom and nothing else, so a fourth position cannot be
+    accepted here only to break the page that has to place it."""
+    path = write_devices(tmp_path / "devices.toml", position=position)
+    with pytest.raises(ValueError) as refused:
         load_devices(path)
+    said = str(refused.value)
+    assert str(path) in said and "'x'" in said and "rear, side, bottom" in said
+
+
+def test_a_fan_group_must_name_every_one_of_its_fans(tmp_path):
+    path = write_devices(tmp_path / "devices.toml", fans=[])
+    with pytest.raises(ValueError, match="must name every one of its fans"):
+        load_devices(path)
+    # The devices that are not fans carry neither field and stay valid.
+    other = tmp_path / "other.toml"
+    other.write_text('[[device]]\nname = "p"\nkind = "pump"\nled_count = 24\n', encoding="utf-8")
+    assert [d.fan_labels() for d in load_devices(other)] == [[]]
 
 
 def test_two_fans_may_not_share_an_id(tmp_path):
-    path = tmp_path / "devices.toml"
-    path.write_text(
-        '[[device]]\nname = "a"\nkind = "fans"\nled_count = 52\nsegments = 2\nfans = ["Rear LCD", "rear lcd"]\n',
-        encoding="utf-8",
-    )
+    path = write_devices(tmp_path / "devices.toml", fans=["Rear LCD", "rear lcd"])
     with pytest.raises(ValueError, match="share an id"):
         load_devices(path)
 

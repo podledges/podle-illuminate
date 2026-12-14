@@ -147,8 +147,14 @@
   const $ = (id) => document.getElementById(id);
 
   async function api(path, body) {
-    const r = await fetch(path, body === undefined ? {} :
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    let r;
+    try {
+      r = await fetch(path, body === undefined ? {} :
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    } catch (e) {
+      e.unreachable = true;  // the server never answered, as against an answer we couldn't use
+      throw e;
+    }
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
     return data;
@@ -513,8 +519,9 @@
       await loadProfiles();
       const state = await api("/api/state");
       if (v === version && !inflight && !timer) show(state);
-    } catch {
-      online(false, "offline: run illuminate serve");
+    } catch (e) {
+      // A page that could not draw what the server sent is not a server that isn't there.
+      online(false, e.unreachable ? "offline: run illuminate serve" : `the site could not show this: ${e.message}`);
       if (catalog === null) $("profile-status").textContent = "Unable to load profiles. Retrying…";
     } finally {
       polling = false;
@@ -558,9 +565,11 @@
     if (!picked.size) return;
     const edit = want.fans = want.fans && !want.fans.release ? want.fans : {};
     Object.assign(edit, { fans: [...picked] }, change);
+    // A fan with no hold yet takes the colour the picker is showing, here and on the server alike.
+    if (!edit.color && [...picked].some((id) => !held[id])) edit.color = fanColor.value.toUpperCase();
     for (const id of picked) {
       held[id] = {
-        color: edit.color || (held[id] || {}).color || fanColor.value.toUpperCase(),
+        color: edit.color || held[id].color,
         brightness: edit.brightness ?? (held[id] ? held[id].brightness : 1),
       };
     }

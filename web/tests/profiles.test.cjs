@@ -196,6 +196,22 @@ test("an initial network failure recovers on the next poll", async () => {
   active(p, "first");
 });
 
+test("a state the page cannot draw is not reported as a server that isn't there", async () => {
+  // The remedies differ: restarting `illuminate serve` fixes nothing when the server answered.
+  const p = await page();
+  assert.match(p.elements.conn.textContent, /30 fps/);
+  const groups = [{ name: "top fans", position: "top", unavailable: null,
+                    fans: [{ id: "top-1", label: "top 1", lcd: null }] }];
+  p.server.state = { ...p.server.state, fans: { groups, held: {} } };
+  await p.poll();
+  assert.doesNotMatch(p.elements.conn.textContent, /offline/);
+  assert.match(p.elements.conn.textContent, /could not show/);
+
+  p.server.offline = true;  // and a server that really is gone still says so
+  await p.poll();
+  assert.match(p.elements.conn.textContent, /offline: run illuminate serve/);
+});
+
 test("catalog refresh preserves keyboard focus when a new profile arrives", async () => {
   const p = await page();
   p.document.activeElement = p.tile("second");
@@ -594,6 +610,28 @@ test("a colour and a brightness debounce into one /api/fans hold", async () => {
   // The drawing answers at once, at the brightness the engine will really paint.
   assert.equal(p.fan("rear-lcd").classes.has("held"), true);
   assert.equal(p.fan("rear-lcd").style["--fan-color"], "#663f56");
+});
+
+test("a brightness-only hold carries the colour the picker is showing", async () => {
+  // Without it the server seeds a new hold at its own white while the sketch paints the picker's
+  // colour, so the fan in the case goes white and the page says otherwise.
+  const p = await withFans();
+  p.elements["fan-swatch"].querySelector("input").value = "#ff9ed8";  // what the markup starts at
+  p.fan("rear-lcd").listeners.click();
+  p.elements["fan-brightness"].value = "40";
+  p.elements["fan-brightness"].listeners.input();
+  for (const t of p.timers.values()) t.fn();
+  assert.deepEqual(p.posts.at(-1).body, { fans: ["rear-lcd"], brightness: 0.4, color: "#FF9ED8" });
+  assert.equal(p.fan("rear-lcd").style["--fan-color"], "#663f56");
+
+  // A fan that is already held keeps its own colour: that hold is not being recoloured.
+  const q = await withFans(fanState({ "rear-lcd": { color: "#5CE1E6", brightness: 1 } }));
+  q.fan("rear-lcd").listeners.click();
+  q.elements["fan-brightness"].value = "20";
+  q.elements["fan-brightness"].listeners.input();
+  for (const t of q.timers.values()) t.fn();
+  assert.deepEqual(q.posts.at(-1).body, { fans: ["rear-lcd"], brightness: 0.2 });
+  assert.equal(q.fan("rear-lcd").style["--fan-color"], "#122d2e");
 });
 
 test("a position label takes its whole group, and takes it back", async () => {

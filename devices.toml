@@ -3,8 +3,10 @@
 # kind      pump | fans | strimer
 # segments  fans: number of fans in the group; strimer: number of LED rows; pump: 1
 # role      free-form tag themes can use ("gpu", "atx", ...)
-# position  where the group sits in the case, in the words the lights are asked for by
-# fans      one label per fan, in segment order; the control site addresses these one at a time
+# position  where the group sits in the case: rear, side or bottom. Required on a fans device,
+#           and those three are all the control site's case drawing has a place for.
+# fans      one label per fan, in segment order; the control site addresses these one at a time.
+#           Required on a fans device: a fan is named here or it has no name at all.
 #
 # Reconciled on 2026-12-14 against L-Connect's live registry (`slv3/config/savedDevices.config`)
 # and its log: `data/fan-inventory-2026-12-14/report.md` has the evidence.

@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 KINDS = ("pump", "fans", "strimer")
+POSITIONS = ("rear", "side", "bottom")  # where a fan group sits; the control site draws exactly these
 _HEX = re.compile(r"^#([0-9a-fA-F]{6})\Z")  # the one colour form the palette rewriter can write back
 _COLOR_LINE = re.compile(r'^(\s*)([A-Za-z0-9_-]+)(\s*=\s*)(["\'])#([0-9A-Fa-f]{6})\4(.*)$')  # TOML bare key
 
@@ -177,10 +178,8 @@ class Device:
         return self.led_count // self.segments
 
     def fan_labels(self) -> list[str]:
-        """One label per segment: what `devices.toml` says, or a numbered fallback."""
-        if self.kind != "fans":
-            return []
-        return list(self.fans) or [f"{self.position or self.name} {i + 1}" for i in range(self.segments)]
+        """One label per segment, exactly as `devices.toml` names them. Only a fan group has any."""
+        return list(self.fans) if self.kind == "fans" else []
 
     def fan_slice(self, segment: int) -> slice:
         """The LEDs of one fan. Segment-major, so each fan's LEDs are contiguous."""
@@ -200,6 +199,17 @@ def load_devices(path: Path | None = None) -> list[Device]:
         data = tomllib.load(f)
     devices = []
     for i, d in enumerate(data.get("device", [])):
+        if d["kind"] == "fans":
+            if d.get("position") not in POSITIONS:
+                raise ValueError(
+                    f"{path}: fan device {d['name']!r} has position {d.get('position')!r}; "
+                    f"a fan group must sit at one of: {', '.join(POSITIONS)}"
+                )
+            if not d.get("fans"):
+                raise ValueError(
+                    f"{path}: fan device {d['name']!r} must name every one of its fans in `fans`, "
+                    "one label per segment"
+                )
         devices.append(
             Device(
                 name=d["name"],

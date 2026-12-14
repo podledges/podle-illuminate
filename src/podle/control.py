@@ -466,7 +466,7 @@ class Controller:
             lcd = (rf.get(d.mac.lower()).lcd if rf.get(d.mac.lower()) else ()) or ()
             out.append({
                 "name": d.name,
-                "position": d.position or d.name,
+                "position": d.position,
                 "unavailable": unavailable.get(d.name),
                 "fans": [
                     {"id": fan_id(label), "label": label, "lcd": bool(lcd[i]) if i < len(lcd) else None}

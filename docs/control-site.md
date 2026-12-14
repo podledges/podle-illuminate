@@ -42,6 +42,9 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   profile can be edited here.
   Which fans exist, where they sit and what each is called all come from `devices.toml`, so the
   drawing follows the hardware rather than the other way round.
+  A fan group there must name every one of its fans and sit at `rear`, `side` or `bottom` - the three
+  places this drawing has - and `illuminate` refuses to start on anything else rather than draw a
+  case it cannot place.
   A group L-Connect no longer has bound is drawn dashed and cannot be picked, with the reason on the
   fan itself, because there is nothing we could send it.
 - **Refresh devices**: devices are bound in L-Connect, so **Refresh** re-reads its registry while the

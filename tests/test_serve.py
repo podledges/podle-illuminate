@@ -1335,6 +1335,7 @@ def test_serve_drives_the_home_pointed_at_by_podle_home(tmp_path, monkeypatch, c
     (tmp_path / "devices.toml").write_text(
         '[[device]]\nname = "Only Fan"\nmac = "aa:bb:cc:dd:ee:01"\n'
         'kind = "fans"\nrole = "front"\nled_count = 8\nsegments = 1\n'
+        'position = "rear"\nfans = ["Only Fan"]\n'
     )
     (tmp_path / "profiles").mkdir()
     (tmp_path / "profiles" / "only-here.toml").write_text(
