@@ -413,11 +413,32 @@ class Controller:
                 self.holds.release(ids)
                 self._retarget_wireless()
 
-            self._apply(change)
-            if plan is not None:
-                # The freed fans play the profile again before the loop stops driving them.
-                self.wireless.upload_current()
-                self._swap_loop_targets(plan, lambda: None)
+            if plan is None:
+                self._apply(change)
+                return
+            w = self.wireless
+            upload = w.prepare_retarget(
+                self.theme,
+                self.loop_render,
+                self.wireless_params(),
+                targets=w.targets,
+                lcd=self.profile.lcd if self.lcd else None,
+            )
+            was_suspended = w.suspended
+            w.pause_for_retarget()
+            try:
+                self._apply(change)
+                values = dict(self.engine.signal_values)
+                w.wait_for_retarget_upload(upload)
+                rendered = self._apply(
+                    lambda: w.render_retarget(upload, values), timeout=None, require_running=self._running
+                )
+                w.upload_retarget(upload, rendered)
+                self._apply(lambda: w.apply_retarget(plan), timeout=None, require_running=self._running)
+            except BaseException as error:
+                if not was_suspended and not isinstance(error, WirelessPartialUploadError):
+                    w.resume()
+                raise
 
     def set_palette(self, slug: str, colors: dict) -> None:
         """Preview a colour change on the running profile's palette. Applies live, writes nothing.
