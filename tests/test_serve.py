@@ -289,6 +289,29 @@ def test_a_hold_outside_the_profile_targets_is_driven_until_released(devices):
         ctl.close()
 
 
+def test_a_hold_on_a_group_the_targets_reach_by_kind_leaves_the_loop_alone(devices):
+    """`--targets fans` already reaches every fan group, so holding and releasing never retargets."""
+    ctl, _ = make_controller(devices)
+    ctl.switch("sakura-music")
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params(), targets=["fans"])
+    ctl.attach_wireless(w, ["fans"])
+    paused = []
+    pause = w.pause_for_retarget
+    w.pause_for_retarget = lambda: (paused.append(1), pause())[1]
+    w.open()
+    try:
+        ctl.switch("sakura-music")
+        paused.clear()
+        ctl.hold_fans(["rear-lcd"], "#FF0000", 1.0)
+        assert w.targets == ["fans"]
+        ctl.release_fans(["rear-lcd"])
+        assert w.targets == ["fans"]
+        assert paused == []
+    finally:
+        w.close()
+        ctl.close()
+
+
 def test_refresh_without_a_wireless_output_says_so(devices):
     ctl, _ = make_controller(devices)
     ctl.switch("sakura-frost")

@@ -648,10 +648,12 @@ class Controller:
         return self._wireless_targets if self._wireless_targets is not None else cfg.get("targets")
 
     def _loop_targets(self, base: list[str] | None, held) -> list[str] | None:
-        """The profile's own targets plus the groups of the fans held now, so a hold always plays."""
+        """The profile's own targets plus the groups of held fans those targets do not already reach."""
         if base is None:
             return None
-        return list(dict.fromkeys([*base, *sorted(self.holds.groups(held))]))
+        wanted = set(base)
+        covered = {d.name for d in self.devices if not wanted or d.selectors() & wanted}
+        return [*base, *sorted(self.holds.groups(held) - covered)]
 
     def _loop_plan(self, held, release: frozenset[str] = frozenset()):
         """The wireless retarget a change of holds needs, or None when the loop already covers it."""
