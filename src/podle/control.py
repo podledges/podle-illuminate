@@ -1,14 +1,18 @@
-"""Live control behind `illuminate serve`: switch profiles and set master brightness/speed while running.
+"""Live control behind `illuminate serve`: switch profiles, hold single fans, and set master brightness/speed while running.
 
 Changes are prepared on the caller's thread (load the profile, start any new signals), then installed on
 the engine thread between ticks via `Engine.call_soon`, so render never sees a half-swapped state.
 Profile requests queued behind the switch lock are newest-wins: stale requests are skipped before preparation.
 
-Masters apply on top of any profile:
-- brightness (and per-group brightness) scales each rendered frame in place, using preallocated
-  uint16 scratch buffers;
-- speed scales the clock the theme sees in the live render. Wireless loops can't change their clock, so
-  there speed scales the theme's `LOOP_SPEEDS` params instead (see `podle.loop`).
+Two layers apply on top of any profile, in this order:
+- fan holds paint one fan, or any chosen handful, a flat colour, overwriting what the theme drew there;
+- masters then scale the whole frame: brightness (and per-group brightness) in place, using
+  preallocated uint16 scratch buffers, and speed, which scales the clock the theme sees in the live
+  render. Wireless loops can't change their clock, so there speed scales the theme's `LOOP_SPEEDS`
+  params instead (see `podle.loop`).
+
+Masters last means a held fan still dims with the master brightness and still goes out with the power
+switch, so no hold can leave one fan lit when everything else is off.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from typing import Callable
 
 import numpy as np
 
-from podle.config import Device, Profile, hex_to_rgb, load_profile, rgb_to_hex, save_profile_palette
+from podle.config import Device, Profile, fan_id, hex_to_rgb, load_profile, rgb_to_hex, save_profile_palette
 from podle.engine import Engine
 from podle.outputs.wireless import WirelessPartialUploadError
 from podle.reactions import compose, make_reaction
@@ -102,6 +106,97 @@ def _clamp(x: float, lo: float, hi: float) -> float:
     return min(max(x, lo), hi)
 
 
+class FanHolds:
+    """Per-fan colour holds, painted over the rendered frame in place (no allocation).
+
+    A hold is one fan's LEDs set to one colour at one brightness, which is what "make that fan
+    pink" means on hardware that only ever plays a loop. Everything not held keeps rendering the
+    profile, so holding a fan never stops the rest of the case.
+    """
+
+    def __init__(self, devices: list[Device]):
+        self.fans: dict[str, tuple[str, slice]] = {}
+        self.labels: dict[str, str] = {}
+        for d in devices:
+            for i, label in enumerate(d.fan_labels()):
+                self.fans[fan_id(label)] = (d.name, d.fan_slice(i))
+                self.labels[fan_id(label)] = label
+        self.held: dict[str, dict] = {}
+        self._painting: list[tuple[str, slice, np.ndarray]] = []
+
+    def check(self, ids, color=None, brightness=None) -> None:
+        """Raise ValueError for input `set` would reject (lets callers validate off the engine thread)."""
+        for fan in self.ids(ids):
+            if fan not in self.fans:
+                raise ValueError(f"unknown fan {fan!r}; known: {', '.join(sorted(self.fans))}")
+        if color is not None:
+            hex_to_rgb(color)
+        if brightness is not None and float(brightness) != float(brightness):
+            raise ValueError("brightness is not a number")
+
+    @staticmethod
+    def ids(ids) -> list[str]:
+        if isinstance(ids, str) or not isinstance(ids, (list, tuple)):
+            raise ValueError("fans must be a list of fan ids")
+        return [str(i) for i in ids]
+
+    def set(self, ids, color: str | None = None, brightness: float | None = None) -> None:
+        """Hold these fans. A colour or brightness left out keeps what that fan already holds.
+
+        The engine thread writes this while a request thread reads it in `as_dict`, so every change
+        replaces the dict (and the one hold it touches) instead of editing what a reader may hold.
+        """
+        self.check(ids, color, brightness)
+        holds = dict(self.held)
+        for fan in self.ids(ids):
+            held = dict(holds.get(fan, {"color": "#FFFFFF", "brightness": 1.0}))
+            if color is not None:
+                held["color"] = rgb_to_hex(hex_to_rgb(color))
+            if brightness is not None:
+                held["brightness"] = _clamp(float(brightness), 0.0, 1.0)
+            holds[fan] = held
+        self.held = holds
+        self._update()
+
+    def groups(self, ids) -> set[str]:
+        """The device each of these fans belongs to."""
+        return {self.fans[fan][0] for fan in ids}
+
+    def release(self, ids=None) -> None:
+        """Give these fans (or every fan) back to the profile."""
+        dropped = set(self.fans) if ids is None else set(self.ids(ids))
+        self.held = {fan: held for fan, held in self.held.items() if fan not in dropped}
+        self._update()
+
+    def _update(self) -> None:
+        self._painting = [
+            (
+                *self.fans[fan],
+                (hex_to_rgb(held["color"]) * held["brightness"]).astype(np.uint8),
+            )
+            for fan, held in self.held.items()
+        ]
+
+    def apply(self, frames: dict[str, np.ndarray]) -> None:
+        # The preview frame set has every device, but a wireless loop frame set can lack one the
+        # profile and holds do not drive; there is nothing to paint on it there.
+        for name, leds, rgb in self._painting:
+            frame = frames.get(name)
+            if frame is not None:
+                frame[leds] = rgb
+
+    def copy(self) -> "FanHolds":
+        """A snapshot that keeps painting what is held now, for a loop render being prepared."""
+        clone = FanHolds.__new__(FanHolds)
+        clone.fans, clone.labels = self.fans, self.labels
+        clone.held = {fan: dict(held) for fan, held in self.held.items()}
+        clone._painting = list(self._painting)
+        return clone
+
+    def as_dict(self) -> dict:
+        return {fan: dict(held) for fan, held in self.held.items()}
+
+
 @dataclass
 class _Prepared:
     profile: Profile
@@ -126,6 +221,7 @@ class Controller:
     ):
         self.devices = devices
         self.masters = Masters(devices)
+        self.holds = FanHolds(devices)
         self.engine = Engine(devices, self.render, {}, (), (), fps=fps)
         self.wireless = None
         self._wireless_targets: list[str] | None = None
@@ -152,11 +248,13 @@ class Controller:
             self._vt += (t - last) * self.masters.speed
         self._last_t = t
         self._render(self._vt, values, params, frames)
+        self.holds.apply(frames)
         self.masters.apply(frames)
 
     def loop_render(self, t: float, values: dict, params: dict, frames: dict) -> None:
-        """Render used by the wireless output's loop buffer: no clock scaling, masters applied."""
+        """Render used by the wireless output's loop buffer: no clock scaling, holds and masters applied."""
         self._loop_render(t, values, params, frames)
+        self.holds.apply(frames)
         self.masters.apply(frames)
 
     # -- control (any thread) -----------------------------------------------------------
@@ -235,6 +333,36 @@ class Controller:
             for s in stale:
                 s.stop()
 
+    def refresh_devices(self) -> dict:
+        """Re-read L-Connect's registry: drive whatever is bound now, and say what changed.
+
+        Devices are bound and fans are swapped in L-Connect, not here, so this is the way that
+        reaches a running server. It reconciles availability and identity only: `devices.toml` keeps
+        the names and positions, and nothing here writes to it.
+        """
+        with self._lock:
+            w = self.wireless
+            if w is None:
+                raise ValueError("no wireless output is attached, so there is no registry to re-read")
+            plan, report = w.prepare_refresh()
+            was_suspended = w.suspended
+            # The devices that just came back are playing whatever L-Connect last gave them, so the
+            # whole target set is re-uploaded, exactly as a profile switch does it.
+            try:
+                values = dict(self.engine.signal_values)
+                w.pause_for_retarget()
+                w.wait_for_retarget_upload(plan)
+                rendered = self._apply(
+                    lambda: w.render_retarget(plan, values), timeout=None, require_running=self._running
+                )
+                w.upload_retarget(plan, rendered)
+                self._apply(lambda: w.apply_retarget(plan), timeout=None, require_running=self._running)
+            except BaseException as error:
+                if not was_suspended and not isinstance(error, WirelessPartialUploadError):
+                    w.resume()
+                raise
+            return report
+
     def set_masters(self, **kw) -> None:
         with self._lock:
             Masters.check(**kw)
@@ -253,6 +381,64 @@ class Controller:
                 self._retarget_wireless()
 
             self._apply(change)
+
+    def hold_fans(self, ids, color: str | None = None, brightness: float | None = None) -> None:
+        """Paint these fans one colour until they are released."""
+        with self._lock:
+            self.holds.check(ids, color, brightness)
+            plan = self._loop_plan({*self.holds.held, *self.holds.ids(ids)})
+
+            def change():
+                self.holds.set(ids, color, brightness)
+
+            if plan is None:
+
+                def change_in_place():
+                    change()
+                    self._retarget_wireless()
+
+                self._apply(change_in_place)
+            else:
+                self._swap_loop_targets(plan, change)
+
+    def release_fans(self, ids=None) -> None:
+        """Give these fans (or every held fan) back to the running profile."""
+        with self._lock:
+            if ids is not None:
+                self.holds.check(ids)
+            freed = set(self.holds.held) if ids is None else set(self.holds.held) & set(self.holds.ids(ids))
+            plan = self._loop_plan(set(self.holds.held) - freed, release=frozenset(self.holds.groups(freed)))
+
+            def change():
+                self.holds.release(ids)
+                self._retarget_wireless()
+
+            if plan is None:
+                self._apply(change)
+                return
+            w = self.wireless
+            upload = w.prepare_retarget(
+                self.theme,
+                self.loop_render,
+                self.wireless_params(),
+                targets=w.targets,
+                lcd=self.profile.lcd if self.lcd else None,
+            )
+            was_suspended = w.suspended
+            w.pause_for_retarget()
+            try:
+                self._apply(change)
+                values = dict(self.engine.signal_values)
+                w.wait_for_retarget_upload(upload)
+                rendered = self._apply(
+                    lambda: w.render_retarget(upload, values), timeout=None, require_running=self._running
+                )
+                w.upload_retarget(upload, rendered)
+                self._apply(lambda: w.apply_retarget(plan), timeout=None, require_running=self._running)
+            except BaseException as error:
+                if not was_suspended and not isinstance(error, WirelessPartialUploadError):
+                    w.resume()
+                raise
 
     def set_palette(self, slug: str, colors: dict) -> None:
         """Preview a colour change on the running profile's palette. Applies live, writes nothing.
@@ -304,6 +490,30 @@ class Controller:
         finally:
             self._running = False
 
+    def fan_groups(self) -> list[dict]:
+        """Every fan in the case, by position, with why a group can't be driven when it can't.
+
+        `lcd` is what L-Connect's registry says about that fan, not what its label claims, so a fan
+        swapped for one with a screen shows up here even though the label still says otherwise.
+        """
+        unavailable = getattr(self.wireless, "unavailable", {})
+        rf = getattr(self.wireless, "_rf_devices", {})
+        out = []
+        for d in self.devices:
+            if d.kind != "fans":
+                continue
+            lcd = (rf.get(d.mac.lower()).lcd if rf.get(d.mac.lower()) else ()) or ()
+            out.append({
+                "name": d.name,
+                "position": d.position,
+                "unavailable": unavailable.get(d.name),
+                "fans": [
+                    {"id": fan_id(label), "label": label, "lcd": bool(lcd[i]) if i < len(lcd) else None}
+                    for i, label in enumerate(d.fan_labels())
+                ],
+            })
+        return out
+
     def state(self) -> dict:
         p = self.profile
         w = self.wireless
@@ -312,6 +522,7 @@ class Controller:
             pal = self.params.get("palette", {})
             colors = {key: rgb_to_hex(pal[key]) for key in p.palette if key in pal}
         return {
+            "fans": {"groups": self.fan_groups(), "held": self.holds.as_dict()},
             "profile": p.slug if p else None,
             "name": p.name if p else None,
             "theme": p.theme if p else None,
@@ -323,6 +534,7 @@ class Controller:
             "wireless": None if w is None else {
                 "sending": bool(w.send_for_real),
                 "devices": [d.name for d in w.devices],
+                "unavailable": dict(w.unavailable),
                 "uploads": w.stats.uploads,
                 "last_upload_ms": round(w.stats.last_upload_ms),
                 "last_bpm": w.stats.last_bpm,
@@ -392,7 +604,7 @@ class Controller:
         wireless = None
         if self.wireless is not None:
             cfg = p.wireless
-            targets = self._wireless_targets if self._wireless_targets is not None else cfg.get("targets")
+            targets = self._loop_targets(self._base_targets(cfg), self.holds.held)
 
             loop_masters = Masters(self.devices)
             loop_masters.set(
@@ -401,9 +613,11 @@ class Controller:
                 groups=dict(self.masters.groups),
             )
             loop_masters.set_power(self.masters.on)
+            loop_holds = self.holds.copy()
 
             def wireless_render(t, values, loop_params, frames):
                 loop_render(t, values, loop_params, frames)
+                loop_holds.apply(frames)
                 loop_masters.apply(frames)
 
             wireless = self.wireless.prepare_retarget(
@@ -450,6 +664,51 @@ class Controller:
         if prep.wireless is not None:
             self.wireless.apply_retarget(prep.wireless)
         return stale
+
+    def _base_targets(self, cfg: dict) -> list[str] | None:
+        return self._wireless_targets if self._wireless_targets is not None else cfg.get("targets")
+
+    def _loop_targets(self, base: list[str] | None, held) -> list[str] | None:
+        """The profile's own targets plus the groups of held fans those targets do not already reach."""
+        if base is None:
+            return None
+        wanted = set(base)
+        covered = {d.name for d in self.devices if not wanted or d.selectors() & wanted}
+        return [*base, *sorted(self.holds.groups(held) - covered)]
+
+    def _loop_plan(self, held, release: frozenset[str] = frozenset()):
+        """The wireless retarget a change of holds needs, or None when the loop already covers it."""
+        w = self.wireless
+        if w is None or self.profile is None:
+            return None
+        targets = self._loop_targets(self._base_targets(self.profile.wireless), held)
+        if targets is None or (w.targets is not None and set(targets) == set(w.targets)):
+            return None
+        return w.prepare_retarget(
+            self.theme,
+            self.loop_render,
+            self.wireless_params(),
+            targets=targets,
+            lcd=self.profile.lcd if self.lcd else None,
+            release=release,
+        )
+
+    def _swap_loop_targets(self, plan, change: Callable) -> None:
+        """Run `change` and install `plan` together on the engine thread."""
+        w = self.wireless
+        was_suspended = w.suspended
+        w.pause_for_retarget()
+        try:
+
+            def swap():
+                change()
+                w.apply_retarget(plan)
+
+            self._apply(swap)
+        except BaseException:
+            if not was_suspended:
+                w.resume()
+            raise
 
     def _retarget_wireless(self) -> None:
         w = self.wireless

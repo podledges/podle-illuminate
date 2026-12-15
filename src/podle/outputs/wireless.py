@@ -39,6 +39,12 @@ from podle.wireless.transport import DryRunTransport, UsbTransport, execute
 LCD_SLOTS = ("cpu_temp", "cpu_load", "gpu_temp", "gpu_load")
 
 
+def _lcd_fans(flags: tuple[bool, ...]) -> str:
+    """'fans 1, 2' - which fans of a group L-Connect has a screen bound on."""
+    fans = [str(i + 1) for i, on in enumerate(flags) if on]
+    return "fans " + ", ".join(fans) if fans else "none"
+
+
 def _refresh_interval(value: float) -> float:
     interval = float(value)
     if not math.isfinite(interval) or interval <= 0:
@@ -86,6 +92,10 @@ class _Retarget:
     pump: Device | None
     lcd: AioSettings | None
     lcd_slots: dict
+    lcd_cfg: dict | None
+    targets: list[str] | None
+    rf_devices: dict
+    unavailable: dict[str, str]
     refresh_s: float
     beats: int
     frames_per_beat: int
@@ -129,7 +139,11 @@ class WirelessOutput:
     ):
         self._all_devices = list(devices)
         self._rf_devices = rf_devices if rf_devices is not None else registry.load()
-        self.devices, self.rf, self.master_mac, self.channel = self._resolve_targets(targets)
+        self.unavailable = self._unavailable(self._rf_devices)
+        self.targets = list(targets) if targets is not None else None
+        self.devices, self.rf, self.master_mac, self.channel = self._resolve_targets(
+            targets, self._rf_devices, self.unavailable
+        )
 
         self.theme, self.params, self.send_for_real = theme, params, send
         self._looper = SimpleNamespace(render=render)  # theme + reactions, as LoopBuffer expects
@@ -140,6 +154,7 @@ class WirelessOutput:
         self._fake = FakeAudio()
 
         self.pump = next((d for d in self.devices if d.kind == "pump"), None)
+        self.lcd_cfg = lcd
         self.lcd = self._lcd_settings(lcd) if lcd and self.pump else None
         self.lcd_slots = {k: (lcd or {}).get(k) for k in LCD_SLOTS}
         self.lcd_interval = lcd_interval
@@ -184,10 +199,21 @@ class WirelessOutput:
         refresh_s: float | None = None,
         beats: int | None = None,
         frames_per_beat: int | None = None,
+        rf_devices: dict | None = None,
+        unavailable: dict[str, str] | None = None,
+        release: frozenset[str] = frozenset(),
     ) -> _Retarget:
-        devices, rf, master_mac, channel = self._resolve_targets(targets)
+        rf_devices = self._rf_devices if rf_devices is None else rf_devices
+        unavailable = self.unavailable if unavailable is None else unavailable
+        devices, rf, master_mac, channel = self._resolve_targets(targets, rf_devices, unavailable)
         next_names = {d.name for d in devices}
-        removed = sorted(d.name for d in self.devices if d.name not in next_names)
+        # A device that has gone out of L-Connect's registry cannot be left playing anything:
+        # it is unreachable either way, so only a device we could still drive counts as dropped.
+        removed = sorted(
+            d.name
+            for d in self.devices
+            if d.name not in next_names and d.name not in unavailable and d.name not in release
+        )
         if removed:
             raise WirelessCoverageError(
                 f"wireless retarget would leave devices on the previous profile: {', '.join(removed)}"
@@ -210,6 +236,10 @@ class WirelessOutput:
             pump=pump,
             lcd=self._lcd_settings(lcd) if lcd and pump else None,
             lcd_slots={k: (lcd or {}).get(k) for k in LCD_SLOTS},
+            lcd_cfg=lcd,
+            targets=list(targets) if targets is not None else None,
+            rf_devices=rf_devices,
+            unavailable=unavailable,
             refresh_s=next_refresh,
             beats=next_beats,
             frames_per_beat=next_frames,
@@ -236,7 +266,9 @@ class WirelessOutput:
         self.devices, self.rf = plan.devices, plan.rf
         self.master_mac, self.channel = plan.master_mac, plan.channel
         self.buf, self.pump = plan.buf, plan.pump
-        self.lcd, self.lcd_slots = plan.lcd, plan.lcd_slots
+        self.lcd, self.lcd_slots, self.lcd_cfg = plan.lcd, plan.lcd_slots, plan.lcd_cfg
+        self.targets = plan.targets
+        self._rf_devices, self.unavailable = plan.rf_devices, plan.unavailable
         self.refresh_s, self.beats = plan.refresh_s, plan.beats
         self.frames_per_beat = plan.frames_per_beat
         self._tempo_key = plan.tempo_key
@@ -248,6 +280,52 @@ class WirelessOutput:
 
     def resume(self) -> None:
         self._suspended.clear()
+
+    def prepare_refresh(self, rf_devices: dict | None = None) -> tuple[_Retarget, dict]:
+        """Re-read L-Connect's registry and plan what can be driven now, plus what changed.
+
+        Binding a device in L-Connect, or swapping a fan for one with a screen, happens over there
+        while we are running; this is how that reaches us without a restart. Nothing is installed
+        until `apply_retarget`, so a registry that can't be resolved leaves the run as it was.
+        """
+        now = registry.load() if rf_devices is None else rf_devices
+        unavailable = self._unavailable(now)
+        plan = self.prepare_retarget(
+            self.theme,
+            self._looper.render,
+            self.params,
+            targets=self.targets,
+            lcd=self.lcd_cfg,
+            rf_devices=now,
+            unavailable=unavailable,
+        )
+        return plan, self._changes(now, unavailable)
+
+    def _changes(self, now: dict, unavailable: dict[str, str]) -> dict:
+        """What this registry says that the one we are running on did not."""
+        known = {d.mac.lower(): d for d in self._all_devices}
+        restored = sorted(name for name in self.unavailable if name not in unavailable)
+        lost = {name: why for name, why in unavailable.items() if name not in self.unavailable}
+        changed = {}
+        for mac, device in known.items():
+            before, after = self._rf_devices.get(mac), now.get(mac)
+            if before is None or after is None:
+                continue
+            said = []
+            for field, label in (("fans", "fan count"), ("led_num", "LED count"), ("rx_type", "rx_type")):
+                if getattr(before, field) != getattr(after, field):
+                    said.append(f"{label} {getattr(before, field)} -> {getattr(after, field)}")
+            if before.lcd != after.lcd:
+                said.append(f"LCD screens {_lcd_fans(before.lcd)} -> {_lcd_fans(after.lcd)}")
+            if said:
+                changed[device.name] = ", ".join(said)
+        return {
+            "restored": restored,
+            "lost": lost,
+            "changed": changed,
+            # Bound in L-Connect, named nowhere in devices.toml: a swapped group needs a line there.
+            "unknown": sorted(mac for mac, r in now.items() if r.bound and mac not in known),
+        }
 
     def retarget(self, theme, render: Callable, params: dict, **kw) -> None:
         """Validate and install a different target set, theme, params, and loop buffer."""
@@ -338,6 +416,7 @@ class WirelessOutput:
         """Refresh rendering settings without changing the selected devices or loop buffer."""
         self.theme, self.params = theme, params
         self._looper.render = render
+        self.lcd_cfg = lcd
         self.lcd = self._lcd_settings(lcd) if lcd and self.pump else None
         self.lcd_slots = {k: (lcd or {}).get(k) for k in LCD_SLOTS}
         self._tempo_key = None
@@ -426,23 +505,43 @@ class WirelessOutput:
         data = buf.render(SimpleNamespace(render=render), fitted, signals_at=at)
         return buf.interval, {name: arr.copy() for name, arr in data.items()}, bpm
 
-    def _resolve_targets(self, targets: list[str] | None) -> tuple[list[Device], dict, str, int]:
+    def _resolve_targets(
+        self, targets: list[str] | None, rf_devices: dict, unavailable: dict[str, str]
+    ) -> tuple[list[Device], dict, str, int]:
+        """The targets we can really drive, plus why each of the others is out.
+
+        A device L-Connect no longer has bound cannot be driven at all, so leaving it out is the
+        only thing that can be done with it. Refusing the whole run instead would take the rest of
+        the case down with it, which is worse and harder to see; `self.unavailable` carries the
+        reason so the control site can name it on the fan it belongs to.
+        """
         wanted = set(targets or ())
         devices = [d for d in self._all_devices if not wanted or d.selectors() & wanted]
         if not devices:
             raise ValueError(f"wireless targets {targets} match no device")
-        selected = {}
-        for d in devices:
-            r = self._rf_devices.get(d.mac.lower())
-            if r is None or not r.bound:
-                raise ValueError(f"{d.name} ({d.mac}) is not bound in L-Connect")
-            if r.led_num != d.led_count:
-                raise ValueError(f"{d.name}: devices.toml has {d.led_count} LEDs, L-Connect has {r.led_num}")
-            selected[d.name] = r
+        selected = {d.name: rf_devices[d.mac.lower()] for d in devices if d.name not in unavailable}
+        if not selected:
+            raise ValueError(
+                "no wireless device can be driven: "
+                + "; ".join(f"{name}: {why}" for name, why in unavailable.items())
+            )
         masters = {r.master_mac for r in selected.values()}
         if len(masters) != 1:
             raise ValueError(f"targets span several masters: {masters}")
-        return devices, selected, masters.pop(), next(iter(selected.values())).channel
+        return [d for d in devices if d.name in selected], selected, masters.pop(), next(iter(selected.values())).channel
+
+    def _unavailable(self, rf_devices: dict) -> dict[str, str]:
+        """Device name -> why L-Connect's registry says we can't drive it."""
+        out = {}
+        for d in self._all_devices:
+            r = rf_devices.get(d.mac.lower())
+            if r is None:
+                out[d.name] = f"gone from L-Connect's registry ({d.mac})"
+            elif not r.bound:
+                out[d.name] = f"not bound in L-Connect ({d.mac})"
+            elif r.led_num != d.led_count:
+                out[d.name] = f"devices.toml has {d.led_count} LEDs, L-Connect has {r.led_num}"
+        return out
 
     def _lcd_settings(self, cfg: dict) -> AioSettings:
         def rgb(key, default):

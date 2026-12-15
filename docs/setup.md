@@ -36,6 +36,7 @@ These only drive the browser preview.
 `-o wireless` uploads tempo-synced loops to the devices in the profile's `[wireless] targets`.
 It is a dry run unless you add `--send`, and `--send` needs L-Connect and its services stopped.
 Follow `data/hardware-test-2/report.md` the first time.
+A target L-Connect no longer has bound (or whose LED count no longer matches `devices.toml`) is left dark rather than stopping the run: the start prints a `not driven` line naming each one and why.
 
 ```bash
 illuminate run sakura-hydroshift -o wireless                  # dry run: validates packets, sends nothing

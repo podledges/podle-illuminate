@@ -6,10 +6,14 @@ the static site from `podle.web` and a small API.
     GET  /                 the site (podle/web/index.html)
     GET  /site.css         built styles (see web/)
     GET  /api/profiles     every profile with its rendered palette ({name: "#RRGGBB"}), for the tiles
-    GET  /api/state        active profile, live colours, power, masters, wireless status, selectable profile slugs
+    GET  /api/state        active profile, live colours, power, masters, fans, wireless status, selectable profile slugs
     POST /api/profile      {"slug": "sakura-frost"}
     POST /api/power        {"on": false}  black out / restore, keeping masters as they are
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
+    POST /api/fans         {"fans": ["rear-lcd"], "color": "#FF0000", "brightness": 0.5}  hold those fans
+                           {"fans": ["rear-lcd"], "release": true}  or {"release": true} for all of them
+    POST /api/refresh      {}  re-read L-Connect's registry; answers with the state plus a "refresh"
+                           report of what came back, what went, and what changed identity
     POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
     POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)
     GET  /layout, /stream  device layout and live frames (as in the preview)
@@ -167,6 +171,7 @@ class _SiteHandler(_Handler):
             return
         path = self.path.split("?", 1)[0]
         ctl = self.server.controller
+        refresh = None
         try:
             body = self._body()
             if path == "/api/profile":
@@ -180,6 +185,18 @@ class _SiteHandler(_Handler):
                 if "groups" in kw and not isinstance(kw["groups"], dict):
                     raise ValueError("groups must be an object")
                 ctl.set_masters(**kw)
+            elif path == "/api/refresh":
+                refresh = ctl.refresh_devices()
+            elif path == "/api/fans":
+                fans = body.get("fans")
+                if fans is not None and not isinstance(fans, list):
+                    raise ValueError("fans must be a list of fan ids")
+                if body.get("release"):
+                    ctl.release_fans(fans)
+                elif fans:
+                    ctl.hold_fans(fans, body.get("color"), body.get("brightness"))
+                else:
+                    raise ValueError("name the fans to hold, or pass release")
             elif path == "/api/palette":
                 slug = body.get("slug")
                 colors = body.get("colors")
@@ -199,7 +216,8 @@ class _SiteHandler(_Handler):
             return self._json(400, {"error": str(e)})
         except Exception as e:  # e.g. a signal failed to start
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
-        self._json(200, ctl.state())
+        state = ctl.state()
+        self._json(200, state if refresh is None else {**state, "refresh": refresh})
 
     def _trusted(self) -> bool:
         """Only hosts we answer as, and only pages from that same host (blocks DNS rebinding and cross-site POSTs)."""

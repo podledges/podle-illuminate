@@ -19,19 +19,30 @@ class Element {
     this.textContent = "";
     this.listeners = {};
     this.classes = new Set();
-    this.classList = { toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name) };
+    this.classList = {
+      toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name),
+      add: (name) => this.classes.add(name),
+      contains: (name) => this.classes.has(name),
+    };
   }
   set innerHTML(_) {
     for (const selector of [".band", "b", "small", ".profile-state", "input", ".name", ".chip"]) {
       this.parts[selector] = new Element();
     }
   }
-  querySelector(selector) { return this.parts[selector]; }
-  setAttribute(name, value) { this.attrs[name] = String(value); }
+  // Markup the page reaches into without building it first (a swatch's input, a slider's output)
+  // answers the same way as one it built, so a part is made on first ask either way.
+  querySelector(selector) { return this.parts[selector] ||= new Element(); }
+  get parentElement() { return this._parent ||= new Element(); }
+  setAttribute(name, value) {
+    this.attrs[name] = String(value);
+    // A data- attribute shows up under dataset, as it does in the DOM.
+    if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(value);
+  }
   addEventListener(name, fn) { this.listeners[name] = fn; }
   click() { if (!this.disabled) this.listeners.click(); }
   replaceChildren() { this.children = []; }
-  append(child) { this.children.push(child); }
+  append(child) { this.children.push(child); child._parent = this; }
   focus() { this.focused = true; }
 }
 
@@ -52,12 +63,17 @@ async function page(list = [profile("first"), profile("second")], offline = fals
   const posts = [], timers = new Map(), intervals = [];
   // The three gradient stops of the case sketch's <linearGradient id="pal">, as in index.html.
   const stops = [new Element(), new Element(), new Element()];
+  // The fans in the case drawing are built by the page out of SVG elements, and are found again
+  // by class, exactly as the browser finds them.
+  const fanGroups = () => elements.fans.children.filter((el) => (el.attrs.class || "").split(" ").includes("fan"));
   const document = {
     activeElement: null,
     getElementById: (id) => elements[id],
     createElement: () => new Element(),
+    createElementNS: (_ns, tag) => Object.assign(new Element(), { tagName: tag }),
     querySelectorAll: (selector) => selector === ".profile" ? elements.profiles.children
-      : selector === "#pal stop" ? stops : [],
+      : selector === "#pal stop" ? stops
+      : selector === ".fan" ? fanGroups() : [],
   };
   const response = (data, ok = true) => ({ ok, json: async () => data });
   vm.runInNewContext(script, {
@@ -67,7 +83,9 @@ async function page(list = [profile("first"), profile("second")], offline = fals
         return new Promise((resolve) => posts.push({ path, body: JSON.parse(options.body), resolve }));
       }
       if (server.offline) throw new Error("network unavailable");
-      return response(path === "/api/profiles" ? server.list : server.state);
+      // A copy every time, as JSON off the wire is: what the page does with a response of its own
+      // cannot reach back into the server's state.
+      return response(structuredClone(path === "/api/profiles" ? server.list : server.state));
     },
     setTimeout: (fn, delay) => { const id = timers.size + 1; timers.set(id, { fn, delay }); return id; },
     clearTimeout: (id) => timers.delete(id),
@@ -78,6 +96,9 @@ async function page(list = [profile("first"), profile("second")], offline = fals
   return {
     elements, server, posts, timers, document,
     sketch: () => stops.map((s) => s.attrs["stop-color"]),
+    fans: fanGroups,
+    fan: (id) => fanGroups().find((el) => el.dataset.fan === id),
+    places: () => elements.fans.children.filter((el) => (el.attrs.class || "").startsWith("place")),
     tile: (slug) => elements.profiles.children.find((t) => t.dataset.slug === slug),
     poll: async () => { for (const fn of intervals) await fn(); await settle(); },
     reply: async (index, slug, error) => {
@@ -173,6 +194,22 @@ test("an initial network failure recovers on the next poll", async () => {
   await p.poll();
   assert.equal(p.elements["profile-status"].textContent, "");
   active(p, "first");
+});
+
+test("a state the page cannot draw is not reported as a server that isn't there", async () => {
+  // The remedies differ: restarting `illuminate serve` fixes nothing when the server answered.
+  const p = await page();
+  assert.match(p.elements.conn.textContent, /30 fps/);
+  const groups = [{ name: "top fans", position: "top", unavailable: null,
+                    fans: [{ id: "top-1", label: "top 1", lcd: null }] }];
+  p.server.state = { ...p.server.state, fans: { groups, held: {} } };
+  await p.poll();
+  assert.doesNotMatch(p.elements.conn.textContent, /offline/);
+  assert.match(p.elements.conn.textContent, /could not show/);
+
+  p.server.offline = true;  // and a server that really is gone still says so
+  await p.poll();
+  assert.match(p.elements.conn.textContent, /offline: run illuminate serve/);
 });
 
 test("catalog refresh preserves keyboard focus when a new profile arrives", async () => {
@@ -505,4 +542,257 @@ test("a Save refusal reports the error and leaves the active profile untouched",
   p.server.state = { ...p.server.state, profile: "second", name: "second", colors: { white: "#FFFFFF" } };
   await p.poll();  // whoever switched, one profile's refusal must not sit under another's swatches
   assert.equal(p.elements["palette-error"].textContent, "");
+});
+
+// --- fans ----------------------------------------------------------------------
+// The server's fan catalogue, as GET /api/state reports it. A fresh one per test: the page owns
+// what a response hands it, and holds what it is shown.
+const fanState = (held = {}, lcd = [true, false]) => ({
+  groups: [
+    { name: "rear fans", position: "rear", unavailable: null,
+      fans: [{ id: "rear-lcd", label: "rear LCD", lcd: lcd[0] },
+             { id: "rear-plain", label: "rear plain", lcd: lcd[1] }] },
+    { name: "bottom fans", position: "bottom", unavailable: "not bound in L-Connect (c2:a7:d8:e5:66:e1)",
+      fans: [{ id: "bottom-1", label: "bottom 1", lcd: null }, { id: "bottom-2", label: "bottom 2", lcd: null }] },
+  ],
+  held,
+});
+
+async function withFans(fans = fanState(), wireless = null) {
+  const p = await page();
+  p.server.state = { ...p.server.state, fans, wireless };
+  await p.poll();
+  return p;
+}
+
+test("the case draws a fan per fan, and a position label per group", async () => {
+  const p = await withFans();
+  assert.deepEqual(p.fans().map((g) => g.dataset.fan), ["rear-lcd", "rear-plain", "bottom-1", "bottom-2"]);
+  assert.deepEqual(p.places().map((t) => t.textContent), ["rear", "bottom · unbound"]);
+  assert.deepEqual(p.fans().map((g) => g.attrs["aria-label"]), ["rear LCD", "rear plain", undefined, undefined]);
+  // The short tag inside each fan drops the position it is already standing at.
+  const tag = (g) => g.children.find((c) => c.attrs.class === "tag").textContent;
+  assert.deepEqual(p.fans().map(tag), ["LCD", "plain", "1", "2"]);
+});
+
+test("picking a fan sends nothing until it is given a colour", async () => {
+  const p = await withFans();
+  assert.equal(p.elements["fan-picked"].textContent, "No fan picked.");
+  assert.equal(p.elements["fan-swatch"].querySelector("input").disabled, true);
+
+  p.fan("rear-lcd").listeners.click();
+  assert.equal(p.posts.length, 0, "picking is this browser's own state, not the server's");
+  assert.equal(p.elements["fan-picked"].textContent, "1 fan: rear LCD");
+  assert.equal(p.fan("rear-lcd").classes.has("picked"), true);
+  assert.equal(p.elements["fan-swatch"].querySelector("input").disabled, false);
+  assert.equal(p.elements["fan-brightness"].disabled, false);
+  assert.equal(p.elements["fan-release"].disabled, true, "nothing is held yet, so there is nothing to release");
+
+  p.fan("rear-lcd").listeners.click();
+  assert.equal(p.elements["fan-picked"].textContent, "No fan picked.");
+  assert.equal(p.fan("rear-lcd").classes.has("picked"), false);
+});
+
+test("a colour and a brightness debounce into one /api/fans hold", async () => {
+  const p = await withFans();
+  p.fan("rear-lcd").listeners.click();
+  const color = p.elements["fan-swatch"].querySelector("input");
+  color.value = "#ff9ed8";
+  color.listeners.input();
+  p.elements["fan-brightness"].value = "40";
+  p.elements["fan-brightness"].listeners.input();
+  assert.equal(p.posts.length, 0, "a drag does not post per step");
+
+  for (const t of p.timers.values()) t.fn();
+  assert.equal(p.posts.length, 1);
+  assert.equal(p.posts[0].path, "/api/fans");
+  assert.deepEqual(p.posts[0].body, { fans: ["rear-lcd"], color: "#FF9ED8", brightness: 0.4 });
+  // The drawing answers at once, at the brightness the engine will really paint.
+  assert.equal(p.fan("rear-lcd").classes.has("held"), true);
+  assert.equal(p.fan("rear-lcd").style["--fan-color"], "#663f56");
+});
+
+test("a brightness-only hold carries the colour the picker is showing", async () => {
+  // Without it the server seeds a new hold at its own white while the sketch paints the picker's
+  // colour, so the fan in the case goes white and the page says otherwise.
+  const p = await withFans();
+  p.elements["fan-swatch"].querySelector("input").value = "#ff9ed8";  // what the markup starts at
+  p.fan("rear-lcd").listeners.click();
+  p.elements["fan-brightness"].value = "40";
+  p.elements["fan-brightness"].listeners.input();
+  for (const t of p.timers.values()) t.fn();
+  assert.deepEqual(p.posts.at(-1).body, { fans: ["rear-lcd"], brightness: 0.4, color: "#FF9ED8" });
+  assert.equal(p.fan("rear-lcd").style["--fan-color"], "#663f56");
+
+  // A fan that is already held keeps its own colour: that hold is not being recoloured.
+  const q = await withFans(fanState({ "rear-lcd": { color: "#5CE1E6", brightness: 1 } }));
+  q.fan("rear-lcd").listeners.click();
+  q.elements["fan-brightness"].value = "20";
+  q.elements["fan-brightness"].listeners.input();
+  for (const t of q.timers.values()) t.fn();
+  assert.deepEqual(q.posts.at(-1).body, { fans: ["rear-lcd"], brightness: 0.2 });
+  assert.equal(q.fan("rear-lcd").style["--fan-color"], "#122d2e");
+});
+
+test("a position label takes its whole group, and takes it back", async () => {
+  const p = await withFans();
+  p.places()[0].listeners.click();
+  assert.equal(p.elements["fan-picked"].textContent, "2 fans: rear LCD, rear plain");
+  p.places()[0].listeners.click();
+  assert.equal(p.elements["fan-picked"].textContent, "No fan picked.");
+
+  p.fan("rear-lcd").listeners.click();
+  p.places()[0].listeners.click();  // a part-picked group goes to fully picked, not empty
+  assert.equal(p.elements["fan-picked"].textContent, "2 fans: rear LCD, rear plain");
+});
+
+test("a group L-Connect does not have bound cannot be picked", async () => {
+  const p = await withFans(fanState(), { sending: true, unavailable: { "bottom fans": "not bound in L-Connect" } });
+  assert.equal(p.fan("bottom-1").classes.has("off"), true);
+  assert.equal(p.fan("bottom-1").listeners.click, undefined, "an unbound fan has nothing to click");
+  assert.equal(p.fan("bottom-1").attrs.tabindex, undefined);
+  assert.equal(p.places()[1].listeners.click, undefined);
+  assert.match(p.elements.unavailable.textContent, /bottom fans/);
+});
+
+test("the banner says why each device is out, not one guessed reason", async () => {
+  // The server has three distinct reasons and only one of them is fixed by binding in L-Connect:
+  // an LED count devices.toml disagrees with is fixed there instead, so the reason must survive.
+  const unavailable = {
+    "bottom fans": "devices.toml has 52 LEDs, L-Connect has 78",
+    "HS II S1": "gone from L-Connect's registry (12:0e:e4:e5:66:e1)",
+  };
+  const p = await withFans(fanState(), { sending: true, unavailable });
+  const said = p.elements.unavailable.textContent;
+  for (const [name, why] of Object.entries(unavailable)) {
+    assert.match(said, new RegExp(name + " - " + why.replace(/[().]/g, "\\$&")));
+  }
+});
+
+test("Release gives back the picked fans, or every held fan when none are picked", async () => {
+  const p = await withFans(fanState({ "rear-lcd": { color: "#FF9ED8", brightness: 1 } }));
+  assert.equal(p.fan("rear-lcd").classes.has("held"), true);
+  assert.equal(p.elements["fan-release"].textContent, "Release all");
+  assert.equal(p.elements["fan-release"].disabled, false);
+  p.elements["fan-release"].click();
+  assert.deepEqual(p.posts.at(-1).body, { release: true });
+  assert.equal(p.fan("rear-lcd").classes.has("held"), false, "the drawing lets go at once");
+
+  const q = await withFans(fanState({ "rear-lcd": { color: "#FF9ED8", brightness: 1 } }));
+  q.fan("rear-plain").listeners.click();
+  assert.equal(q.elements["fan-release"].textContent, "Release");
+  assert.equal(q.elements["fan-release"].disabled, true, "that fan is not held");
+  q.fan("rear-lcd").listeners.click();
+  assert.equal(q.elements["fan-release"].disabled, false);
+  q.elements["fan-release"].click();
+  assert.deepEqual(q.posts.at(-1).body, { fans: ["rear-plain", "rear-lcd"], release: true });
+});
+
+test("the swatch shows what the picked fans hold, and the server's answer wins", async () => {
+  const held = { "rear-lcd": { color: "#5CE1E6", brightness: 0.5 }, "rear-plain": { color: "#FF0000", brightness: 1 } };
+  const p = await withFans(fanState(held));
+  p.fan("rear-lcd").listeners.click();
+  assert.equal(p.elements["fan-swatch"].querySelector("input").value, "#5CE1E6");
+  assert.equal(p.elements["fan-brightness"].value, 50);
+
+  p.places()[0].listeners.click();  // two fans holding different colours agree on neither
+  assert.equal(p.elements["fan-brightness"].value, 100);
+});
+
+test("a refused hold is reported and the server's state stands", async () => {
+  const p = await withFans();
+  p.fan("rear-lcd").listeners.click();
+  const color = p.elements["fan-swatch"].querySelector("input");
+  color.value = "#ff0000";
+  color.listeners.input();
+  for (const t of p.timers.values()) t.fn();
+  p.posts.at(-1).resolve({ ok: false, json: async () => ({ error: "unknown fan 'rear-lcd'" }) });
+  await settle();
+  assert.match(p.elements["fan-error"].textContent, /unknown fan/);
+
+  await p.poll();  // the poll brings back what is really held: nothing
+  assert.equal(p.fan("rear-lcd").classes.has("held"), false);
+  assert.match(p.elements["fan-error"].textContent, /unknown fan/, "the refusal stands until something new is tried");
+
+  color.value = "#00ff00";  // and the next attempt starts clean, as a profile click does
+  color.listeners.input();
+  for (const t of p.timers.values()) t.fn();
+  assert.equal(p.elements["fan-error"].textContent, "");
+});
+
+test("a fan L-Connect reports a screen on is marked, whatever its label says", async () => {
+  const p = await withFans(fanState({}, [true, false]));
+  const screen = (g) => g.children.some((c) => c.attrs.class === "screen");
+  assert.deepEqual(p.fans().map(screen), [true, false, false, false]);
+
+  // He swaps the plain rear fan for one with a screen: the mark moves, the label does not.
+  p.server.state = { ...p.server.state, fans: fanState({}, [true, true]) };
+  await p.poll();
+  assert.deepEqual(p.fans().map(screen), [true, true, false, false]);
+  assert.deepEqual(p.fans().map((g) => g.attrs["aria-label"]), ["rear LCD", "rear plain", undefined, undefined]);
+});
+
+test("Refresh re-reads L-Connect and says what came back", async () => {
+  const p = await withFans(fanState(), { sending: true, unavailable: { "bottom fans": "not bound in L-Connect" } });
+  assert.equal(p.elements.refresh.hidden, false);
+  assert.match(p.elements.unavailable.textContent, /bottom fans/);
+
+  p.elements.refresh.click();
+  assert.equal(p.posts.length, 1, "a click goes out at once, with no debounce");
+  assert.equal(p.posts.at(-1).path, "/api/refresh");
+  assert.match(p.elements["refresh-note"].textContent, /Re-reading/);
+
+  // L-Connect now has the bottom fans bound, so the server answers with them drivable.
+  const groups = fanState().groups.map((g) => ({ ...g, unavailable: null }));
+  p.server.state = { ...p.server.state, fans: { groups, held: {} }, wireless: { sending: true, unavailable: {} } };
+  p.posts.at(-1).resolve({ ok: true, json: async () => ({
+    ...p.server.state, refresh: { restored: ["bottom fans"], lost: {}, changed: {}, unknown: [] },
+  }) });
+  await settle();
+  assert.equal(p.elements["refresh-note"].textContent, "back: bottom fans");
+
+  await p.poll();
+  assert.equal(p.elements.unavailable.textContent, "");
+  assert.equal(p.fan("bottom-1").classes.has("off"), false, "and it can be picked now");
+  p.fan("bottom-1").listeners.click();
+  assert.equal(p.elements["fan-picked"].textContent, "1 fan: bottom 1");
+});
+
+test("Refresh reports a device that went, one whose identity moved, and one it does not know", async () => {
+  const p = await withFans(fanState(), { sending: true, unavailable: {} });
+  p.elements.refresh.click();
+  p.posts.at(-1).resolve({ ok: true, json: async () => ({
+    ...p.server.state,
+    refresh: {
+      restored: [],
+      lost: { "side fans": "gone from L-Connect's registry (b1:10:dc:62:32:e1)" },
+      changed: { "rear fans": "LCD screens fans 1 -> fans 1, 2" },
+      unknown: ["aa:bb:cc:dd:ee:ff"],
+    },
+  }) });
+  await settle();
+  const note = p.elements["refresh-note"].textContent;
+  assert.match(note, /gone: side fans \(gone from L-Connect's registry/);
+  assert.match(note, /rear fans: LCD screens fans 1 -> fans 1, 2/);
+  assert.match(note, /bound but not in devices\.toml: aa:bb:cc:dd:ee:ff/);
+});
+
+test("Refresh says so when nothing changed, and when it could not read at all", async () => {
+  const p = await withFans(fanState(), { sending: true, unavailable: {} });
+  p.elements.refresh.click();
+  p.posts.at(-1).resolve({ ok: true, json: async () => ({
+    ...p.server.state, refresh: { restored: [], lost: {}, changed: {}, unknown: [] },
+  }) });
+  await settle();
+  assert.equal(p.elements["refresh-note"].textContent, "Nothing changed.");
+
+  p.elements.refresh.click();
+  p.posts.at(-1).resolve({ ok: false, json: async () => ({ error: "savedDevices.config is not there" }) });
+  await settle();
+  assert.match(p.elements["refresh-note"].textContent, /Could not re-read L-Connect: savedDevices/);
+});
+
+test("with no wireless output there is no registry to re-read, so no button", async () => {
+  const p = await withFans();
+  assert.equal(p.elements.refresh.hidden, true);
 });

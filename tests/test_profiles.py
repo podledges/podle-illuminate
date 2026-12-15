@@ -1,3 +1,4 @@
+import json
 import tomllib
 from pathlib import Path
 
@@ -6,8 +7,10 @@ import pytest
 
 from podle.config import (
     PaletteRewriteError,
+    fan_id,
     hex_to_rgb,
     list_profiles,
+    load_devices,
     load_profile,
     rgb_to_hex,
     save_profile_palette,
@@ -17,25 +20,88 @@ from podle.signals import SIGNALS
 from podle.themes import build_params, list_themes, load_theme
 
 EXPECTED_DEVICES = {
+    "rear fans": "c5:94:53:62:32:e1",
+    "side fans": "32:d6:ee:72:ab:3c",
+    "GPU strimer": "4c:48:ef:72:ab:e1",
+    "bottom fans": "c2:a7:d8:e5:66:e1",
+    "24-pin strimer": "81:fc:13:50:6c:e1",
     "HS II S1": "12:0e:e4:e5:66:e1",
-    "StrimerW_2": "4c:48:ef:72:ab:e1",
-    "StrimerW_7": "81:fc:13:50:6c:e1",
-    "TL W_LCDG3": "c5:94:53:62:32:e1",
-    "TL W_G4": "c2:a7:d8:e5:66:e1",
-    "TL W_LCDG5": "b1:10:dc:62:32:e1",
-    "TL W_LCDG6": "32:d6:ee:72:ab:3c",
 }
 
 
 def test_device_map(devices):
     assert {d.name: d.mac for d in devices} == EXPECTED_DEVICES
     fans = {d.name: d.segments for d in devices if d.kind == "fans"}
-    assert fans == {"TL W_LCDG3": 2, "TL W_G4": 3, "TL W_LCDG5": 2, "TL W_LCDG6": 3}
+    assert fans == {"rear fans": 2, "side fans": 2, "bottom fans": 3}
+    # Seven fans, at the three positions they are asked for by.
+    assert sum(fans.values()) == 7
+    assert {d.position for d in devices if d.kind == "fans"} == {"rear", "side", "bottom"}
     roles = {d.role for d in devices if d.kind == "strimer"}
     assert roles == {"gpu", "atx"}
     for d in devices:
         assert d.pos.shape == d.seg.shape == (d.led_count,)
         assert 0.0 <= d.pos.min() and d.pos.max() <= 1.0
+
+
+def test_every_fan_has_its_own_label_and_slice(devices):
+    fans = [d for d in devices if d.kind == "fans"]
+    assert [d.fan_labels() for d in fans] == [
+        ["rear LCD", "rear plain"],
+        ["side 1", "side 2"],
+        ["bottom 1", "bottom 2", "bottom 3"],
+    ]
+    ids = [fan_id(label) for d in fans for label in d.fan_labels()]
+    assert ids == ["rear-lcd", "rear-plain", "side-1", "side-2", "bottom-1", "bottom-2", "bottom-3"]
+    for d in fans:  # the slices tile the device exactly once, in segment order
+        covered = [i for seg in range(d.segments) for i in range(d.led_count)[d.fan_slice(seg)]]
+        assert covered == list(range(d.led_count))
+        with pytest.raises(ValueError):
+            d.fan_slice(d.segments)
+    assert all(not d.fan_labels() for d in devices if d.kind != "fans")
+
+
+def write_devices(path, **entry):
+    device = {"name": "x", "mac": "aa", "kind": "fans", "led_count": 52, "segments": 2,
+              "position": "rear", "fans": ["one", "two"], **entry}
+    body = "[[device]]\n" + "\n".join(f"{k} = {json.dumps(v)}" for k, v in device.items() if v is not None) + "\n"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("entry, message", [
+    ({"fans": ["only one"]}, "fan labels"),
+    ({"kind": "strimer", "position": None, "fans": ["a", "b"]}, "fan labels"),
+])
+def test_bad_fan_labels_are_refused(entry, message, tmp_path):
+    with pytest.raises(ValueError, match=message):
+        load_devices(write_devices(tmp_path / "devices.toml", **entry))
+
+
+@pytest.mark.parametrize("position", [None, "", "top", "Rear"])
+def test_a_fan_group_must_sit_at_a_position_the_case_drawing_has(position, tmp_path):
+    """The site draws rear, side and bottom and nothing else, so a fourth position cannot be
+    accepted here only to break the page that has to place it."""
+    path = write_devices(tmp_path / "devices.toml", position=position)
+    with pytest.raises(ValueError) as refused:
+        load_devices(path)
+    said = str(refused.value)
+    assert str(path) in said and "'x'" in said and "rear, side, bottom" in said
+
+
+def test_a_fan_group_must_name_every_one_of_its_fans(tmp_path):
+    path = write_devices(tmp_path / "devices.toml", fans=[])
+    with pytest.raises(ValueError, match="must name every one of its fans"):
+        load_devices(path)
+    # The devices that are not fans carry neither field and stay valid.
+    other = tmp_path / "other.toml"
+    other.write_text('[[device]]\nname = "p"\nkind = "pump"\nled_count = 24\n', encoding="utf-8")
+    assert [d.fan_labels() for d in load_devices(other)] == [[]]
+
+
+def test_two_fans_may_not_share_an_id(tmp_path):
+    path = write_devices(tmp_path / "devices.toml", fans=["Rear LCD", "rear lcd"])
+    with pytest.raises(ValueError, match="share an id"):
+        load_devices(path)
 
 
 def test_shipped_profiles_exist():

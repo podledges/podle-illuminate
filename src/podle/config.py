@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 KINDS = ("pump", "fans", "strimer")
+POSITIONS = ("rear", "side", "bottom")  # where a fan group sits; the control site draws exactly these
 _HEX = re.compile(r"^#([0-9a-fA-F]{6})\Z")  # the one colour form the palette rewriter can write back
 _COLOR_LINE = re.compile(r'^(\s*)([A-Za-z0-9_-]+)(\s*=\s*)(["\'])#([0-9A-Fa-f]{6})\4(.*)$')  # TOML bare key
 
@@ -121,6 +122,14 @@ def save_profile_palette(slug: str, colors: dict[str, str]) -> None:
         raise
 
 
+def fan_id(label: str) -> str:
+    """'rear LCD' -> 'rear-lcd'. The id the control site and the API address one fan by."""
+    slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+    if not slug:
+        raise ValueError(f"fan label {label!r} has no letters or digits to make an id from")
+    return slug
+
+
 @dataclass(eq=False)
 class Device:
     """One wireless device. LEDs are split into equal segments (fans or strimer rows).
@@ -128,6 +137,9 @@ class Device:
     `pos[i]` is LED i's place within its segment in [0, 1): the angle around a ring (pump, fan),
     or the distance along a strimer (0 at one end, 1 at the other). `seg[i]` is the segment index.
     Themes use these instead of knowing each device's geometry.
+
+    A fan group also carries `position` (where it sits in the case) and one `fans` label per
+    segment, so a single fan can be named and lit on its own.
     """
 
     name: str
@@ -136,6 +148,8 @@ class Device:
     led_count: int
     role: str = ""
     segments: int = 1
+    position: str = ""
+    fans: list[str] = field(default_factory=list)
     order: int = 0
     pos: np.ndarray = field(init=False, repr=False)
     seg: np.ndarray = field(init=False, repr=False)
@@ -146,6 +160,10 @@ class Device:
         n, groups = self.led_count, self.segments
         if groups < 1 or n < 1 or n % groups:
             raise ValueError(f"{self.name}: led_count {n} must be a positive multiple of {groups}")
+        if self.fans and len(self.fans) != groups:
+            raise ValueError(f"{self.name}: {len(self.fans)} fan labels for {groups} segments")
+        if self.fans and self.kind != "fans":
+            raise ValueError(f"{self.name}: only a 'fans' device can have fan labels")
         per = n // groups
         i = np.arange(n)
         local = i % per
@@ -159,6 +177,17 @@ class Device:
     def per_segment(self) -> int:
         return self.led_count // self.segments
 
+    def fan_labels(self) -> list[str]:
+        """One label per segment, exactly as `devices.toml` names them. Only a fan group has any."""
+        return list(self.fans) if self.kind == "fans" else []
+
+    def fan_slice(self, segment: int) -> slice:
+        """The LEDs of one fan. Segment-major, so each fan's LEDs are contiguous."""
+        if not 0 <= segment < self.segments:
+            raise ValueError(f"{self.name}: no segment {segment} (it has {self.segments})")
+        per = self.per_segment
+        return slice(segment * per, (segment + 1) * per)
+
     def selectors(self) -> set[str]:
         """Tokens a target or exclusion list may name this device by. An unset role is not one."""
         return {self.name, self.kind, self.role} - {""}
@@ -170,6 +199,17 @@ def load_devices(path: Path | None = None) -> list[Device]:
         data = tomllib.load(f)
     devices = []
     for i, d in enumerate(data.get("device", [])):
+        if d["kind"] == "fans":
+            if d.get("position") not in POSITIONS:
+                raise ValueError(
+                    f"{path}: fan device {d['name']!r} has position {d.get('position')!r}; "
+                    f"a fan group must sit at one of: {', '.join(POSITIONS)}"
+                )
+            if not d.get("fans"):
+                raise ValueError(
+                    f"{path}: fan device {d['name']!r} must name every one of its fans in `fans`, "
+                    "one label per segment"
+                )
         devices.append(
             Device(
                 name=d["name"],
@@ -178,12 +218,17 @@ def load_devices(path: Path | None = None) -> list[Device]:
                 led_count=int(d["led_count"]),
                 role=d.get("role", ""),
                 segments=int(d.get("segments", 1)),
+                position=d.get("position", ""),
+                fans=[str(f) for f in d.get("fans", [])],
                 order=i,
             )
         )
     names = [d.name for d in devices]
     if len(set(names)) != len(names):
         raise ValueError(f"{path}: duplicate device names")
+    ids = [fan_id(label) for d in devices for label in d.fan_labels()]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{path}: two fans share an id; give every fan its own label")
     if not devices:
         raise ValueError(f"{path}: no [[device]] entries")
     return devices

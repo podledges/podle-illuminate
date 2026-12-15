@@ -15,6 +15,11 @@ from podle.signals import SIGNALS, make_signal
 from podle.themes import build_params, list_themes, load_theme
 
 
+def _unavailable_line(unavailable: dict[str, str]) -> str:
+    """What a degraded start leaves dark, and why. A start that drops devices must say so."""
+    return "; ".join(f"{name}: {why}" for name, why in unavailable.items())
+
+
 def cmd_list(args) -> int:
     print("profiles:", ", ".join(list_profiles()) or "(none)")
     print("themes:  ", ", ".join(list_themes()))
@@ -78,6 +83,8 @@ def cmd_run(args) -> int:
             names = ", ".join(d.name for d in wireless.devices)
             lcd = " + LCD" if wireless.lcd is not None else ""
             print(f"  wireless -> {names}{lcd}   {mode}")
+            if wireless.unavailable:
+                print(f"  not driven -> {_unavailable_line(wireless.unavailable)}")
 
     try:
         engine.run(duration=args.duration, on_ready=ready)
@@ -153,6 +160,8 @@ def cmd_serve(args) -> int:
             if ctl.wireless is not None:
                 mode = "SENDING to hardware" if send else "dry run (packets validated, nothing sent)"
                 print(f"  wireless -> {', '.join(d.name for d in ctl.wireless.devices)}   {mode}")
+                if ctl.wireless.unavailable:
+                    print(f"  not driven -> {_unavailable_line(ctl.wireless.unavailable)}")
             if args.open:
                 webbrowser.open(site.url)
 

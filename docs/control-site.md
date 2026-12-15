@@ -2,7 +2,7 @@
 
 A local website for switching and tweaking lighting profiles across every L-Connect device in the case.
 Decided in a grilling session on 2026-10-29.
-Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palette editing (#6), and the LAN bind with its `Origin`/`Host` checks (part of #10, see `docs/home-assistant.md`) are built; the PIN half of #10 and later issues remain planned.
+Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palette editing (#6), per-fan holds, and the LAN bind with its `Origin`/`Host` checks (part of #10, see `docs/home-assistant.md`) are built; the PIN half of #10 and later issues remain planned.
 
 ## Goal
 - One place to switch profiles, adjust their colours, and see the case light up.
@@ -33,6 +33,28 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   write a `[palette]` section that isn't there.
 - **Case preview**: a small drawing of the case with each fan group, the pump, and both Strimers in their real positions, lit by live frames.
   Replaces the full LED grid in `src/podle/outputs/preview.html` as the site's centrepiece.
+- **Per-fan holds**: the fans in the case drawing are the picker.
+  Click one fan, click several, or click a position's name to take that whole group, then give the
+  picked fans a colour and a brightness; **Release** gives them back to the running profile.
+  A hold is a flat colour painted over whatever the theme drew on those LEDs, applied before the
+  masters, so a held fan still dims with the master brightness and still goes out with the power switch.
+  A hold on a fan the profile's wireless `targets` leave out still plays: while held, that fan's group joins the loop, and releasing it returns the loop to the profile's own targets.
+  Holds are live state, like the masters: nothing is written to a profile, and nothing about a
+  profile can be edited here.
+  Which fans exist, where they sit and what each is called all come from `devices.toml`, so the
+  drawing follows the hardware rather than the other way round.
+  A fan group there must name every one of its fans and sit at `rear`, `side` or `bottom` - the three
+  places this drawing has - and `illuminate` refuses to start on anything else rather than draw a
+  case it cannot place.
+  A group L-Connect no longer has bound is drawn dashed and cannot be picked, with the reason on the
+  fan itself, because there is nothing we could send it.
+- **Refresh devices**: devices are bound in L-Connect, so **Refresh** re-reads its registry while the
+  server runs, drives whatever is bound now, and says what changed: what came back, what has gone,
+  what changed identity, and any bound device `devices.toml` does not name.
+  A fan swapped for one with a screen keeps its label and its place; the screen marker in the drawing
+  is read from the registry, so it moves to the fan that really has the screen.
+  Refresh reconciles availability and identity only: it never writes to `devices.toml`, which is
+  where the names and positions live.
 - **Behaviour controls**: one switch that turns audio reactivity on and off, plus live sliders for how the lights move.
   - Master **Brightness** and **Speed** for the whole case, applied by the engine on top of any profile (themes name their own brightness/speed params differently, so the masters must not depend on them).
   - Per-group brightness: fans, Strimers, pump ring.
@@ -71,6 +93,8 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
 - Small JSON API, roughly:
   - `GET /api/profiles`: the profiles.
   - `POST /api/profile`: switch profile.
+  - `POST /api/fans`: hold the named fans at a colour and brightness, or release them.
+  - `POST /api/refresh`: re-read L-Connect's registry, with a report of what changed.
   - `POST /api/palette`: live colour tweak (preview only, writes nothing).
   - `POST /api/save`: write the active profile's live palette to its file.
   - `POST /api/output`: preview or wireless.
@@ -94,22 +118,26 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
 ## Case layout
 Reference photo: `media/case-2026-10-29.jpg`, taken through the main side glass, so the left of the photo is the rear of the case and the right is the front.
 Case: white Lian Li O11 Vision family, "Vision-M Digital" as the user entered it.
-Positions combine the round 2 form with the photo.
+Seven fans sit at three positions, which are the names the lights are asked for by.
+The inventory below was re-derived from L-Connect on 2026-12-14; the evidence and what changed since 2026-10-29 are in `data/fan-inventory-2026-12-14/report.md`.
 
-| Device | Position | Seen in photo |
+| Device | Position | Bound in L-Connect |
 |---|---|---|
-| TL W_LCDG3 (2 fans, LCD) | Rear, stacked vertically | Yes, left edge |
-| TL W_LCDG5 (2 fans, LCD) | Side, front end, stacked vertically | Yes, right edge |
-| TL W_G4 (3 fans) | Bottom, under the GPU | 3 bottom fans are visible, but not which group they belong to |
-| TL W_LCDG6 (3 fans, LCD) | Entered as bottom | No; probably the top radiator (see below) |
-| HS II S1 (pump) | CPU block, square LCD | Yes; it showed "WATER 34 °C, PUMP 3180 RPM", matching `data/lcd-pictures-cooling/report.md` |
-| 24-pin Strimer | Motherboard 24-pin, right of the RAM | Yes, the wide cable with a loop |
-| GPU Strimer | From the bottom right up to the horizontal MSI RTX card | Yes, the thinner cable snaking up from below |
+| rear fans (2: one with an LCD, one without) | Rear, stacked vertically | Yes |
+| side fans (2, both with an LCD) | Side, front end, stacked vertically | Yes |
+| bottom fans (3) | Bottom, under the GPU | **No**, since 2026-12-11 |
+| GPU strimer | From the bottom right up to the horizontal MSI RTX card | Yes |
+| 24-pin strimer | Motherboard 24-pin, right of the RAM | **No**, since 2026-12-11 |
+| HS II S1 (pump) | CPU block, square LCD | **No**, since 2026-12-11 |
 
-- The bottom only has room for 3 fans, and the pump hoses run upward, so a 360 radiator with 3 fans is probably on the top, hidden behind the top strip.
-  So one of G4 / LCDG6 is likely the top radiator; confirm it.
-- The form put StrimerW_2 on the 24-pin and StrimerW_7 on the GPU, the reverse of `CLAUDE.md`, and the photo can't show which MAC is which.
-  Test with no packets from us: in L-Connect, set StrimerW_2 to solid red and see which cable turns red.
+- Which group is rear and which is side, and which fan inside a group each label names, is a deduction
+  from L-Connect's per-fan LCD flags, not something anyone has watched happen.
+  Confirm it by picking one fan in the site, colouring it, and seeing which fan in the case answers;
+  correct the labels in `devices.toml` when it is not the one named.
+- The earlier guess of a 3-fan top radiator is dropped: the case has seven fans, and rear, side and
+  bottom account for all of them.
+- The form put `4c:48:ef:72:ab:e1` on the 24-pin and `81:fc:13:50:6c:e1` on the GPU, the reverse of `CLAUDE.md`, and the photo can't show which MAC is which.
+  Test with no packets from us: in L-Connect, set the 174-LED Strimer to solid red and see which cable turns red.
 - Lit things in the photo that are **not** L-Connect wireless devices, so they are out of v1 scope:
   - The wide LCD strip along the top (cyberpunk art).
   - The rainbow accent strips on the case edges.
