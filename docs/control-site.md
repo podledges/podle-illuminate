@@ -38,6 +38,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   picked fans a colour and a brightness; **Release** gives them back to the running profile.
   A hold is a flat colour painted over whatever the theme drew on those LEDs, applied before the
   masters, so a held fan still dims with the master brightness and still goes out with the power switch.
+  A hold on a fan the profile's wireless `targets` leave out still plays: while held, that fan's group joins the loop, and releasing it returns the loop to the profile's own targets.
   Holds are live state, like the masters: nothing is written to a profile, and nothing about a
   profile can be edited here.
   Which fans exist, where they sit and what each is called all come from `devices.toml`, so the

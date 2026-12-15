@@ -158,6 +158,10 @@ class FanHolds:
         self.held = holds
         self._update()
 
+    def groups(self, ids) -> set[str]:
+        """The device each of these fans belongs to."""
+        return {self.fans[fan][0] for fan in ids}
+
     def release(self, ids=None) -> None:
         """Give these fans (or every fan) back to the profile."""
         dropped = set(self.fans) if ids is None else set(self.ids(ids))
@@ -174,8 +178,8 @@ class FanHolds:
         ]
 
     def apply(self, frames: dict[str, np.ndarray]) -> None:
-        # A wireless loop renders only the devices that profile drives, so a hold on a fan outside
-        # this frame set has nothing to paint here. It keeps holding: the live frame still has it.
+        # The preview frame set has every device, but a wireless loop frame set can lack one the
+        # profile and holds do not drive; there is nothing to paint on it there.
         for name, leds, rgb in self._painting:
             frame = frames.get(name)
             if frame is not None:
@@ -382,24 +386,38 @@ class Controller:
         """Paint these fans one colour until they are released."""
         with self._lock:
             self.holds.check(ids, color, brightness)
+            plan = self._loop_plan({*self.holds.held, *self.holds.ids(ids)})
 
             def change():
                 self.holds.set(ids, color, brightness)
-                self._retarget_wireless()
 
-            self._apply(change)
+            if plan is None:
+
+                def change_in_place():
+                    change()
+                    self._retarget_wireless()
+
+                self._apply(change_in_place)
+            else:
+                self._swap_loop_targets(plan, change)
 
     def release_fans(self, ids=None) -> None:
         """Give these fans (or every held fan) back to the running profile."""
         with self._lock:
             if ids is not None:
                 self.holds.check(ids)
+            freed = set(self.holds.held) if ids is None else set(self.holds.held) & set(self.holds.ids(ids))
+            plan = self._loop_plan(set(self.holds.held) - freed, release=frozenset(self.holds.groups(freed)))
 
             def change():
                 self.holds.release(ids)
                 self._retarget_wireless()
 
             self._apply(change)
+            if plan is not None:
+                # The freed fans play the profile again before the loop stops driving them.
+                self.wireless.upload_current()
+                self._swap_loop_targets(plan, lambda: None)
 
     def set_palette(self, slug: str, colors: dict) -> None:
         """Preview a colour change on the running profile's palette. Applies live, writes nothing.
@@ -565,7 +583,7 @@ class Controller:
         wireless = None
         if self.wireless is not None:
             cfg = p.wireless
-            targets = self._wireless_targets if self._wireless_targets is not None else cfg.get("targets")
+            targets = self._loop_targets(self._base_targets(cfg), self.holds.held)
 
             loop_masters = Masters(self.devices)
             loop_masters.set(
@@ -625,6 +643,49 @@ class Controller:
         if prep.wireless is not None:
             self.wireless.apply_retarget(prep.wireless)
         return stale
+
+    def _base_targets(self, cfg: dict) -> list[str] | None:
+        return self._wireless_targets if self._wireless_targets is not None else cfg.get("targets")
+
+    def _loop_targets(self, base: list[str] | None, held) -> list[str] | None:
+        """The profile's own targets plus the groups of the fans held now, so a hold always plays."""
+        if base is None:
+            return None
+        return list(dict.fromkeys([*base, *sorted(self.holds.groups(held))]))
+
+    def _loop_plan(self, held, release: frozenset[str] = frozenset()):
+        """The wireless retarget a change of holds needs, or None when the loop already covers it."""
+        w = self.wireless
+        if w is None or self.profile is None:
+            return None
+        targets = self._loop_targets(self._base_targets(self.profile.wireless), held)
+        if targets is None or (w.targets is not None and set(targets) == set(w.targets)):
+            return None
+        return w.prepare_retarget(
+            self.theme,
+            self.loop_render,
+            self.wireless_params(),
+            targets=targets,
+            lcd=self.profile.lcd if self.lcd else None,
+            release=release,
+        )
+
+    def _swap_loop_targets(self, plan, change: Callable) -> None:
+        """Run `change` and install `plan` together on the engine thread."""
+        w = self.wireless
+        was_suspended = w.suspended
+        w.pause_for_retarget()
+        try:
+
+            def swap():
+                change()
+                w.apply_retarget(plan)
+
+            self._apply(swap)
+        except BaseException:
+            if not was_suspended:
+                w.resume()
+            raise
 
     def _retarget_wireless(self) -> None:
         w = self.wireless

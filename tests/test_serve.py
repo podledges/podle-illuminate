@@ -252,23 +252,38 @@ def test_refresh_drives_devices_bound_in_l_connect_while_the_server_runs(devices
         ctl.close()
 
 
-def test_a_hold_on_a_device_the_loop_does_not_cover_is_left_alone(devices):
-    """A profile that drives part of the case, or a device that drops out, must not break the loop."""
+def test_a_hold_outside_the_profile_targets_is_driven_until_released(devices):
+    """Holding a fan the profile leaves out plays on that fan's group; releasing hands it back."""
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-hydroshift")  # targets the pump and Strimers: the loop has no fan frames
+    ctl.switch("sakura-hydroshift")  # targets the pump and Strimers only
     cfg = ctl.profile.wireless
+    profile_targets = {d.name for d in devices if d.kind in {"pump", "strimer"}}
     w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params(), targets=cfg["targets"])
     ctl.attach_wireless(w)
-    uploaded = []
-    w._upload_device = lambda device, rf, interval, loop: uploaded.append(device.name)
+    uploads = {}
+    w._upload_device = lambda device, rf, interval, loop: uploads.__setitem__(device.name, loop.copy())
     w.open()
     try:
+        w.upload_current()
+        assert set(uploads) == profile_targets
+
+        uploads.clear()
         ctl.hold_fans(["rear-lcd"], "#FF0000", 1.0)
         w.upload_current()
-        assert set(uploaded) == {d.name for d in devices if d.kind in {"pump", "strimer"}}
         rear = next(d for d in devices if d.name == "rear fans")
-        ctl.engine.tick(0.1)  # and the live frame still holds that fan
+        assert set(uploads) == profile_targets | {"rear fans"}
+        assert (uploads["rear fans"][:, rear.fan_slice(0)] == [252, 0, 0]).all()
+        assert not (uploads["rear fans"][:, rear.fan_slice(1)] == [252, 0, 0]).all()
+        ctl.engine.tick(0.1)
         assert (ctl.engine.frames["rear fans"][rear.fan_slice(0)] == [255, 0, 0]).all()
+
+        uploads.clear()
+        ctl.release_fans(["rear-lcd"])
+        assert not (uploads["rear fans"][:, rear.fan_slice(0)] == [252, 0, 0]).all()
+        assert {d.name for d in w.devices} == profile_targets
+        uploads.clear()
+        w.upload_current()
+        assert set(uploads) == profile_targets
     finally:
         w.close()
         ctl.close()

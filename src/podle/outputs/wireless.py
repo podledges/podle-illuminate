@@ -201,6 +201,7 @@ class WirelessOutput:
         frames_per_beat: int | None = None,
         rf_devices: dict | None = None,
         unavailable: dict[str, str] | None = None,
+        release: frozenset[str] = frozenset(),
     ) -> _Retarget:
         rf_devices = self._rf_devices if rf_devices is None else rf_devices
         unavailable = self.unavailable if unavailable is None else unavailable
@@ -208,7 +209,11 @@ class WirelessOutput:
         next_names = {d.name for d in devices}
         # A device that has gone out of L-Connect's registry cannot be left playing anything:
         # it is unreachable either way, so only a device we could still drive counts as dropped.
-        removed = sorted(d.name for d in self.devices if d.name not in next_names and d.name not in unavailable)
+        removed = sorted(
+            d.name
+            for d in self.devices
+            if d.name not in next_names and d.name not in unavailable and d.name not in release
+        )
         if removed:
             raise WirelessCoverageError(
                 f"wireless retarget would leave devices on the previous profile: {', '.join(removed)}"
