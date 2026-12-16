@@ -101,7 +101,7 @@ def _replay(trace: dict) -> list[Frame]:
     if len(rows) > MAX_SAMPLES:
         raise ValueError(f"a trace holds at most {MAX_SAMPLES} samples")
     policy = CoolingPolicy(config)
-    feed = FakeCpuFeed(source="replay")
+    feed = FakeCpuFeed(source="replay", silent=True)
     adapter = CpuTempAdapter(feed)
     water: Timestamped | None = None
     tach: dict[str, tuple[Timestamped, ...]] = {}
@@ -109,6 +109,7 @@ def _replay(trace: dict) -> list[Frame]:
     for row in rows:
         at = float(row["t"])
         if row.get("cpu") is not None:
+            feed.silent = False
             feed.publish(float(row["cpu"]))
         cpu = adapter.poll(at)
         if row.get("water") is not None:

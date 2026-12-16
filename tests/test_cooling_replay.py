@@ -118,6 +118,14 @@ def test_nonfinite_trace_values_serialize_as_null(tmp_path):
     assert [t for t in got["targets"] if t["name"] == "rear fans"][0]["rpm"] == [None, None]
 
 
+def test_a_cpu_the_trace_never_supplied_is_missing_not_invented():
+    rows = [row(0, cpu=None), row(1, cpu=None), row(2, cpu=50.0), row(3, cpu=None)]
+    frames = replay(trace(rows))
+    assert [f.cpu_fault for f in frames[:2]] == ["missing:cpu", "missing:cpu"]
+    assert all(f.sample.cpu is None for f in frames[:2])
+    assert frames[2].cpu_fault is None and frames[2].sample.cpu.value == 50.0
+
+
 def test_the_view_loops_over_the_frames_by_elapsed_time():
     now = [100.0]
     view = ReplayView(trace([row(t) for t in range(10)]), clock=lambda: now[0])
