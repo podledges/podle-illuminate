@@ -44,6 +44,11 @@ illuminate run sakura-hydroshift -o wireless -o preview --send # real lights + b
 illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump screen and pump speed alone
 ```
 
+## Check the PC and the device inventory
+`illuminate doctor` is a read-only health check, safe while L-Connect is running: which devices L-Connect has bound, the slot and speed-limit evidence, `devices.toml` drift, the DLLs the wireless output needs, and who owns the devices right now.
+`illuminate inventory import` saves our own snapshot of L-Connect's bindings, and `--registry snapshot` on `run` or `serve` drives from it.
+Details: `docs/inventory.md`.
+
 ## Drive the LED DMX light (Bluetooth)
 `illuminate-leddmx` renders the same profiles to the Bluetooth LE light and can leave unplugged hardware out of the colour.
 Commands and flags: `docs/leddmx.md`.
