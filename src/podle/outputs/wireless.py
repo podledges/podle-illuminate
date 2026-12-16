@@ -628,7 +628,7 @@ class WirelessOutput:
         confirmed_switch: bool = False,
     ) -> None:
         start = time.perf_counter()
-        effects = self._encode_loops(devices, interval_s, loops)
+        effects, bits = self._encode_loops(devices, interval_s, loops)
         completed = []
         touched = []
         for i, d in enumerate(devices):
@@ -659,6 +659,7 @@ class WirelessOutput:
                     ) from e
                 raise WirelessUploadError(f"wireless upload failed for devices: {', '.join(missing)}") from e
         self.stats.uploads += 1
+        self.stats.colour_bits = bits
         self.stats.last_upload_ms = (time.perf_counter() - start) * 1000.0
 
     def _write_lcd(self, pump: Device, rf: dict, payload: bytes) -> None:
@@ -669,7 +670,7 @@ class WirelessOutput:
 
     def _encode_loops(
         self, devices: list[Device], interval_s: float, loops: dict[str, np.ndarray]
-    ) -> dict[str, Effect]:
+    ) -> tuple[dict[str, Effect], dict[str, int]]:
         """Compress every device's loop before the first byte of any of them goes out.
 
         Compressed size is not known until it is compressed, and the devices have no atomic
@@ -681,19 +682,23 @@ class WirelessOutput:
         effects, bits = {}, {}
         for d in devices:
             loop = loops[d.name]
+            names = ", ".join(item.name for item in devices)
             try:
                 data, used = fit_loop(loop)
             except ValueError as e:
-                names = ", ".join(item.name for item in devices)
                 raise WirelessUploadError(
                     f"wireless loop was not sent to any of {names}: {d.name}'s loop "
                     f"({loop.shape[0]} frames x {loop.shape[1]} LEDs) does not fit: {e}"
                 ) from e
+            except Exception as e:
+                raise WirelessUploadError(
+                    f"wireless loop was not sent to any of {names}: encoding {d.name}'s loop failed: "
+                    f"{type(e).__name__}: {e}"
+                ) from e
             frames, leds, _ = loop.shape
             effects[d.name] = Effect(new_effect_index(), frames, leds, interval_s * 1000.0, data)
             bits[d.name] = used
-        self.stats.colour_bits = bits
-        return effects
+        return effects, bits
 
     def _upload_device(self, device: Device, rf, eff: Effect) -> None:
         transmission_started = False

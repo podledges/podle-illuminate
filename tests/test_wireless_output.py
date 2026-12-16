@@ -192,6 +192,53 @@ def test_pre_transmission_device_failure_remains_clean(monkeypatch):
     assert transport.count == 0, "a loop that cannot be encoded must not send anything"
 
 
+def test_a_codec_failure_is_a_wireless_upload_error_and_sends_nothing(monkeypatch):
+    out, transport, _ = make_output()
+    device = out.devices[0]
+
+    def missing_codec(*args, **kw):
+        raise FileNotFoundError("yuz.dll")
+
+    monkeypatch.setattr("podle.outputs.wireless.fit_loop", missing_codec)
+    out.open()
+    try:
+        with pytest.raises(WirelessUploadError, match="yuz.dll"):
+            out._upload_devices(
+                [device],
+                {device.name: out.rf[device.name]},
+                0.1,
+                {device.name: np.zeros((1, device.led_count, 3), np.uint8)},
+            )
+    finally:
+        out.close()
+
+    assert transport.count == 0
+    assert out.stats.colour_bits == {}
+
+
+def test_colour_depth_is_published_only_after_the_upload_completes(monkeypatch):
+    out, _, _ = make_output()
+    device = out.devices[0]
+    loops = {device.name: np.zeros((1, device.led_count, 3), np.uint8)}
+    monkeypatch.setattr("podle.outputs.wireless.fit_loop", lambda loop, *a, **kw: (b"effect", 4))
+
+    def fail(*args, **kw):
+        raise OSError("usb gone")
+
+    out.open()
+    try:
+        monkeypatch.setattr(out, "_upload_device", fail)
+        with pytest.raises(WirelessUploadError):
+            out._upload_devices([device], {device.name: out.rf[device.name]}, 0.1, loops)
+        assert out.stats.colour_bits == {}
+
+        monkeypatch.setattr(out, "_upload_device", lambda *a, **kw: None)
+        out._upload_devices([device], {device.name: out.rf[device.name]}, 0.1, loops)
+        assert out.stats.colour_bits == {device.name: 4}
+    finally:
+        out.close()
+
+
 def test_an_oversized_loop_refuses_the_whole_switch_before_anything_is_sent(monkeypatch):
     """The last device decides. Encoding as we upload would switch the earlier ones first and then
     fail, leaving the case split between two profiles with no way to tell by looking."""

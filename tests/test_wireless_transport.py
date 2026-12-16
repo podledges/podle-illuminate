@@ -165,7 +165,7 @@ def test_profile_loop_fits_device_cap(slug, bpm):
 
     The authoritative check: L-Connect's own codec, so it needs yuz.dll (Windows).
     `fit_loop` may buy the fit with colour depth, so this asserts a profile is uploadable at all,
-    not that it keeps full depth; `test_profile_loop_keeps_full_colour_depth` is the softer check.
+    not that it keeps full depth.
     """
     from podle.wireless.effect import fit_loop
 
@@ -176,24 +176,6 @@ def test_profile_loop_fits_device_cap(slug, bpm):
             fit_loop(arr)
         except ValueError as e:
             pytest.fail(f"{slug} on {name} ({frames} frames x {arr.shape[1]} LEDs): {e}")
-
-
-@pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
-@pytest.mark.parametrize("bpm", TEMPOS, ids=TEMPO_IDS)
-@pytest.mark.parametrize("slug", list_profiles())
-def test_profile_loop_colour_depth_on_every_device(slug, bpm):
-    """What each profile costs in colour depth, recorded rather than enforced.
-
-    Only the 174-LED GPU Strimer is tight enough to lose depth today, and only for the two busiest
-    themes. The floor is what matters: a loop that needs below MIN_QUANTIZE_BITS does not go out at
-    all, and the test above is the one that fails then.
-    """
-    from podle.wireless.effect import MIN_QUANTIZE_BITS, fit_loop
-
-    _, data = profile_loop(slug, bpm)
-    for name, arr in data.items():
-        _, bits = fit_loop(arr)
-        assert bits >= MIN_QUANTIZE_BITS, name
 
 
 @pytest.mark.parametrize("bpm", TEMPOS, ids=TEMPO_IDS)

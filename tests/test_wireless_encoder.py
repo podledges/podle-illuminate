@@ -108,8 +108,13 @@ def test_fit_loop_trades_colour_depth_for_size_and_says_so():
     with pytest.raises(ValueError, match="limit"):
         compress_loop(loop.copy())  # 8-bit does not fit there
 
+    raw = loop.copy()
     data, bits = fit_loop(loop, bits=8)
-    assert 8 > bits >= MIN_QUANTIZE_BITS, "it stops at the first depth that fits, not at the floor"
+    assert 8 > bits >= MIN_QUANTIZE_BITS
+    assert len(yuz.encode(quantize_(raw.copy(), bits).tobytes())) <= packets.MAX_COMPRESSED_LEN
+    assert len(yuz.encode(quantize_(raw.copy(), bits + 1).tobytes())) > packets.MAX_COMPRESSED_LEN, (
+        "it stops at the highest depth that fits, not below it"
+    )
     assert len(data) <= packets.MAX_COMPRESSED_LEN
     assert (loop & ((1 << (8 - bits)) - 1) == 0).all(), "quantised in place to the depth it reports"
     assert loop.shape == (300, 174, 3)
@@ -123,9 +128,22 @@ def test_fit_loop_refuses_what_does_not_fit_even_at_the_lowest_depth():
         fit_loop(noise)
 
 
-def test_fit_loop_rejects_a_floor_above_the_starting_depth():
+@pytest.mark.parametrize("bits,min_bits", [(4, 6), (6, 0), (9, 4)])
+def test_fit_loop_rejects_a_bad_depth_range_without_touching_the_loop(bits, min_bits):
+    loop = np.full((2, 4, 3), 0xFF, np.uint8)
     with pytest.raises(ValueError, match="min_bits"):
-        fit_loop(np.zeros((2, 4, 3), np.uint8), bits=4, min_bits=6)
+        fit_loop(loop, bits=bits, min_bits=min_bits)
+    assert (loop == 0xFF).all()
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [np.zeros((4, 3), np.uint8), np.zeros((2, 4, 3), np.float32), np.zeros((2, 4, 4), np.uint8)],
+    ids=["2d", "float", "four-channel"],
+)
+def test_fit_loop_rejects_a_malformed_loop(loop):
+    with pytest.raises(ValueError, match="uint8"):
+        fit_loop(loop)
 
 
 # --- packets -----------------------------------------------------------------

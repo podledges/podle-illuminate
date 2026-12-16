@@ -18,7 +18,7 @@ def stub_encode(out, record=None):
     def encode(devices, interval_s, loops):
         if record is not None:
             record.update({d.name: loops[d.name].copy() for d in devices})
-        return {d.name: None for d in devices}
+        return {d.name: None for d in devices}, {}
 
     out._encode_loops = encode
     return out

@@ -53,7 +53,7 @@ Fewer frames does not rescue the GPU Strimer: 32 frames instead of 48 still peak
 
 So `effect.fit_loop` drops 6 -> 5 -> 4 for the one device that needs it and reports the depth used;
 below 4-bit the whole switch is refused before anything is sent. The floor has real headroom: at
-4-bit the worst any shipped profile reaches on any device is 7939 B.
+4-bit the worst measured is neon-runner's GPU Strimer at 8160 B, 4128 B under the cap.
 
 ## What Neon Runner costs now
 

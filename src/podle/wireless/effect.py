@@ -67,8 +67,10 @@ def fit_loop(
 
     This re-applies `bits` itself, so the result does not depend on what the loop buffer quantised to.
     """
-    if min_bits > bits:
-        raise ValueError("min_bits must not exceed bits")
+    if loop.dtype != np.uint8 or loop.ndim != 3 or loop.shape[2] != 3:
+        raise ValueError("loop must be uint8 [frames, leds, 3]")
+    if not 1 <= min_bits <= bits <= 8:
+        raise ValueError("bits must satisfy 1 <= min_bits <= bits <= 8")
     data = b""
     for b in range(bits, min_bits - 1, -1):
         quantize_(loop, b)
