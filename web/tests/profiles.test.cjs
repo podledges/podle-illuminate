@@ -837,6 +837,16 @@ test("a replayed cooling frame shows what each target is asked and what it reads
   assert.equal(p.posts.length, 0);
 });
 
+test("a non-finite tach reads n/a, never 0 rpm", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: coolingReplay({
+    targets: [{ name: "rear fans", kind: "fans", duty: 230, rpm: [null, 1500], age_s: null }],
+  }) };
+  await p.poll();
+  const card = p.elements["cooling-targets"].children[0].children.map((l) => l.textContent);
+  assert.deepEqual(card, ["rear fans", "asks 90% · 230/255", "reads n/a / 1500 rpm"]);
+});
+
 test("a latched cooling fault is named, and an unwritable target says so", async () => {
   const p = await page();
   p.server.state = { ...p.server.state, cooling: coolingReplay({

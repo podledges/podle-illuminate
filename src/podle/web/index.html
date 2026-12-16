@@ -477,7 +477,7 @@
       line(card, value === null ? "not written: unverified"
         : t.kind === "pump" ? `asks code ${value} · ${PUMP_RPM[value]} rpm`
         : `asks ${Math.round(value / 2.55)}% · ${value}/255`);
-      line(card, t.rpm.length ? `reads ${t.rpm.map(Math.round).join(" / ")} rpm${ageText(t.age_s)}` : "no tach", "opacity-70");
+      line(card, t.rpm.length ? `reads ${t.rpm.map((r) => (r === null ? "n/a" : Math.round(r))).join(" / ")} rpm${ageText(t.age_s)}` : "no tach", "opacity-70");
       $("cooling-targets").append(card);
     }
     $("cooling-faults").textContent = c.faults.length
