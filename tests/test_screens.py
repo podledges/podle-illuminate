@@ -393,7 +393,10 @@ def test_a_stuck_screen_holds_one_latest_frame_and_does_not_slow_the_others():
         gate.set()
         assert stuck.wait_idle(5)
         assert sum(t.count for t in f.made["69F1BC42741E1666"]) == 2  # the one in flight + the latest
-        assert sum(t.count for t in f.made["B4835AD3CB160DA6"]) >= 2
+        # Latest-only slots may coalesce the 20 submits on a free screen, so what is certain is that
+        # each free screen went idle with a frame sent while the stuck one was still blocked.
+        assert sum(t.count for t in f.made["B4835AD3CB160DA6"]) >= 1
+        assert sum(t.count for t in f.made["E6920940141F0866"]) >= 1
     finally:
         gate.set()
         m.close()
