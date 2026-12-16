@@ -269,8 +269,9 @@ class ScreenWorker:
             with self._lock:
                 jpeg, self._job = self._job, None
                 gen = self._gen
+                if jpeg is None:
+                    self._idle.set()
             if jpeg is None:
-                self._idle.set()
                 continue
             wait = self._retry_at - self._clock()
             if wait > 0:
@@ -447,13 +448,13 @@ class ScreenManager:
 
     def _run(self) -> None:
         while not self._stop.wait(self.stats_interval):
-            try:
-                with self._lock:
+            with self._lock:
+                try:
                     self.tick()
-            except Exception as e:  # a renderer bug must not take the stats loop down silently
-                for w in self.workers.values():
-                    if w.status.mode == "stats":
-                        w.status.error = f"stats: {type(e).__name__}: {e}"
+                except Exception as e:  # a renderer bug must not take the stats loop down silently
+                    for w in self.workers.values():
+                        if w.status.mode == "stats":
+                            w.status.error = f"stats: {type(e).__name__}: {e}"
 
     def state(self) -> dict:
         now = self._clock()
