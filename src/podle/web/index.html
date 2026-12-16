@@ -474,7 +474,7 @@
       card.className = "rounded-box bg-base-300/50 px-3 py-2 font-mono text-xs grid gap-1";
       line(card, t.name, "text-secondary");
       const value = t.kind === "pump" ? t.code : t.duty;
-      line(card, value === null ? "not written: unverified"
+      line(card, value === null ? `not written: ${c.state === "disabled" ? "disabled" : "unverified"}`
         : t.kind === "pump" ? `asks code ${value} · ${PUMP_RPM[value]} rpm`
         : `asks ${Math.round(value / 2.55)}% · ${value}/255`);
       line(card, t.rpm.length ? `reads ${t.rpm.map((r) => (r === null ? "n/a" : Math.round(r))).join(" / ")} rpm${ageText(t.age_s)}` : "no tach", "opacity-70");

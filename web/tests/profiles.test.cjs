@@ -847,6 +847,20 @@ test("a non-finite tach reads n/a, never 0 rpm", async () => {
   assert.deepEqual(card, ["rear fans", "asks 90% · 230/255", "reads n/a / 1500 rpm"]);
 });
 
+test("a disabled replay says targets are disabled, not unverified", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: coolingReplay({
+    state: "disabled",
+    targets: [
+      { name: "rear fans", kind: "fans", duty: null, rpm: [1500], age_s: 0 },
+      { name: "HS II S1", kind: "pump", code: null, rpm: [3100], age_s: 0 },
+    ],
+  }) };
+  await p.poll();
+  const cards = p.elements["cooling-targets"].children.map((c) => c.children[1].textContent);
+  assert.deepEqual(cards, ["not written: disabled", "not written: disabled"]);
+});
+
 test("a latched cooling fault is named, and an unwritable target says so", async () => {
   const p = await page();
   p.server.state = { ...p.server.state, cooling: coolingReplay({
