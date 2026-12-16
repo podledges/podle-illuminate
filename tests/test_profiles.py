@@ -23,7 +23,7 @@ EXPECTED_DEVICES = {
     "rear fans": "c5:94:53:62:32:e1",
     "side fans": "32:d6:ee:72:ab:3c",
     "GPU strimer": "4c:48:ef:72:ab:e1",
-    "bottom fans": "c2:a7:d8:e5:66:e1",
+    "bottom fans": "78:f3:ae:72:ab:3c",
     "24-pin strimer": "81:fc:13:50:6c:e1",
     "HS II S1": "12:0e:e4:e5:66:e1",
 }

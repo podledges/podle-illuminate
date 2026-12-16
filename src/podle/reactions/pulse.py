@@ -31,7 +31,10 @@ class Pulse(Reaction):
         if m <= 1e-4:
             return
         for d in self.devices:
-            buf, f = frames[d.name], self._scratch[d.name]
+            buf = frames.get(d.name)
+            if buf is None:  # not in this frame set: a wireless loop leaves out what it can't drive
+                continue
+            f = self._scratch[d.name]
             # f = buf + (color - buf) * m
             np.subtract(self._color, buf, out=f)
             f *= m

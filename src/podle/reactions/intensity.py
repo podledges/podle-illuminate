@@ -29,7 +29,10 @@ class Intensity(Reaction):
         x = min(max(self.value(t, signals), 0.0), 1.0) ** o["curve"]
         gain = o["floor"] + (o["ceiling"] - o["floor"]) * x
         for d in self.devices:
-            buf, f = frames[d.name], self._scratch[d.name]
+            buf = frames.get(d.name)
+            if buf is None:  # not in this frame set: a wireless loop leaves out what it can't drive
+                continue
+            f = self._scratch[d.name]
             np.multiply(buf, gain, out=f)
             np.minimum(f, 255.0, out=f)  # gain >= 0, so only the top needs clamping
             np.copyto(buf, f, casting="unsafe")

@@ -47,6 +47,21 @@ def test_pulse_pulls_toward_colour_on_beat(devices):
     assert f[devices[0].name][0].tolist() == [255, 0, 0]
 
 
+@pytest.mark.parametrize("cfg", [
+    {"type": "intensity", "source": "level", "floor": 0.0},
+    {"type": "pulse", "color": "#FF0000", "amount": 1.0, "sharpness": 1.0},
+])
+def test_reaction_skips_a_device_missing_from_the_frame_set(devices, cfg):
+    """A wireless loop only holds the devices L-Connect has bound; the rest are simply not in it."""
+    r = make_reaction(cfg, devices)
+    bound = [d for d in devices if d.name != "bottom fans"]
+    f = frames_for(bound, 0 if cfg["type"] == "pulse" else 200)
+    r.apply(0.0, {"level": 0.0, "beat": 1.0}, f)
+    assert "bottom fans" not in f
+    expected = [255, 0, 0] if cfg["type"] == "pulse" else [0, 0, 0]
+    assert all(f[d.name][0].tolist() == expected for d in bound), "every device it does hold still reacts"
+
+
 def test_smoothing_softens_jumps(devices):
     r = make_reaction({"type": "intensity", "source": "level", "smooth": 0.2}, devices)
     r.value(0.0, {"level": 0.0})
