@@ -182,7 +182,7 @@ def cmd_screens_show(args) -> int:
     print(f"{args.mode} -> {', '.join(f'{s.label} ({s.serial})' for s in screens)}   {mode}")
     try:
         mgr.start()
-        mgr.set_mode(args.mode)
+        mgr.set_mode(args.mode, [s.serial for s in screens])
         end = time.monotonic() + (args.duration if args.mode == "stats" else 0.0)
         for w in mgr.workers.values():
             w.wait_idle(5.0)

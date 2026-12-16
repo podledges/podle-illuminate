@@ -29,6 +29,7 @@ illuminate serve --screens                                   # control site with
 ```
 
 `--send` takes exactly one `--serial`, so a first write reaches one known screen.
+The site holds to the same rule: when it really sends, Photo, Identify and Stats name the one screen picked in its screen list (the API refuses a live write with no serial or with several), and Off reaches every screen.
 `illuminate serve --screens` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
 In the site the screens start **Off** (nothing sent; each keeps whatever it last showed) until **Photo**, **Identify** or **Stats** is clicked.
 
@@ -55,10 +56,10 @@ Each frame is one `PushJpg` (command 101) bulk transfer on endpoint `0x01`, as L
 Header: command at 0, magic `1a 6d` at 2..3, low 32 bits of a millisecond clock (little-endian) at 4..7, JPEG length (big-endian) at 8..11, zeros after.
 `tests/fixtures/screens/cyan-400.frame.gz` is a reference transfer built independently with pycryptodome, and the tests compare our frame with it byte for byte.
 The screen's reply is read and discarded, as L-Connect does; a successful write is not proof the screen showed the picture.
-The transport refuses anything that is not a whole 102400-byte frame with a JPEG at byte 512, so no other command (firmware, boot image, files, reset, frame rate) can be sent through it.
+The transport decrypts the header and refuses anything that is not a whole 102400-byte frame with command 101, the magic, a JPEG length matching the JPEG at byte 512, and zeros after it, so no other command (firmware, boot image, files, reset, frame rate) can be sent through it.
 
 ## Failure isolation
 
 Each screen has its own worker thread and a latest-only slot: a newer card replaces one not yet sent, so a slow or unplugged screen holds at most one waiting frame.
-A failed open or write is shown on that screen's line in the site, closes its USB handle, and is retried after 5 s; the other screens, the lights and the engine are not involved.
+A failed open or write is shown on that screen's line in the site, closes its USB handle, and is retried after 5 s (a photo or identify frame is held for that retry, unless a newer card replaces it or Off drops it); the other screens, the lights and the engine are not involved.
 Rendering and framing reuse one canvas, one JPEG buffer and one 100 KB transfer buffer per screen.

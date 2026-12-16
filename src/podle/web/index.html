@@ -128,6 +128,10 @@
             <button class="join-item btn btn-sm" data-screens="identify">Identify</button>
             <button class="join-item btn btn-sm" data-screens="stats">Stats</button>
           </div>
+          <label class="flex items-center gap-2 text-xs font-mono">
+            <span class="opacity-60">screen</span>
+            <select class="select select-sm select-bordered" id="screens-pick" aria-label="Screen the buttons act on"></select>
+          </label>
           <ul class="grid gap-1 text-xs font-mono" id="screens-list"></ul>
           <p class="text-xs font-mono text-error empty:hidden" id="screens-error" role="alert"></p>
         </div>
@@ -439,7 +443,9 @@
            state.on ? null : "status-warning");
   }
 
+  // The buttons act on the screen picked here (Off on all of them): a real write always names one screen.
   // One line per screen: its label, what it shows, and the last error if the last frame failed.
+  let screenKey = "";
   function showScreens(sc) {
     $("screens-box").hidden = !sc;
     if (!sc) return;
@@ -448,6 +454,20 @@
     for (const b of document.querySelectorAll("[data-screens]")) {
       b.classList.toggle("btn-primary", b.dataset.screens === mode);
       b.setAttribute("aria-pressed", String(b.dataset.screens === mode));
+    }
+    const pick = $("screens-pick");
+    const serials = sc.screens.map((s) => s.serial);
+    if (serials.join() !== screenKey) {
+      screenKey = serials.join();
+      const keep = serials.includes(pick.value) ? pick.value : serials[0];
+      pick.replaceChildren();
+      for (const s of sc.screens) {
+        const o = document.createElement("option");
+        o.value = s.serial;
+        o.textContent = `${s.index}. ${s.label}`;
+        pick.append(o);
+      }
+      pick.value = keep;
     }
     const list = $("screens-list");
     list.replaceChildren();
@@ -519,7 +539,7 @@
     else if (want.power !== null) { [path, body] = ["/api/power", { on: want.power }]; want.power = null; }
     else if (want.masters) { [path, body] = ["/api/masters", want.masters]; want.masters = null; }
     else if (want.fans) { [path, body] = ["/api/fans", want.fans]; want.fans = null; }
-    else if (want.screens) { [path, body] = ["/api/screens", { mode: want.screens }]; want.screens = null; }
+    else if (want.screens) { [path, body] = ["/api/screens", want.screens]; want.screens = null; }
     else if (want.palette) { [path, body] = ["/api/palette", want.palette]; want.palette = null; }
     else if (want.save) { [path, body] = ["/api/save", { slug: want.save }]; want.save = null; }
     if (!path) return;
@@ -605,7 +625,8 @@
   });
   for (const b of document.querySelectorAll("[data-screens]")) {
     b.addEventListener("click", () => {
-      want.screens = b.dataset.screens;
+      const mode = b.dataset.screens;
+      want.screens = mode === "off" ? { mode } : { mode, serials: [$("screens-pick").value] };
       changed(0, true);
     });
   }

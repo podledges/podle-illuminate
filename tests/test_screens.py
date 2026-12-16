@@ -99,6 +99,43 @@ def test_the_transport_check_refuses_anything_but_a_push_jpg_frame(bad):
         frame.check_frame(bad)
 
 
+def _forged(command=101, magic=b"\x1a\x6d", length=len(JPEG), tail=0):
+    header = bytearray(frame.HEADER_LEN)
+    header[0] = command
+    header[2:4] = magic
+    header[8:12] = length.to_bytes(4, "big")
+    header[frame.HEADER_LEN - 1] = tail
+    out = bytearray(frame.TRANSFER_LEN)
+    out[:512] = des.DesCbc(frame.KEY, frame.KEY).encrypt(bytes(header))
+    out[512:512 + len(JPEG)] = JPEG
+    return out
+
+
+def test_the_transport_check_accepts_a_header_made_independently_of_the_builder():
+    frame.check_frame(_forged())
+
+
+@pytest.mark.parametrize("bad", [
+    {"command": 1},
+    {"command": 0x66},
+    {"magic": b"\x00\x00"},
+    {"length": len(JPEG) - 1},
+    {"length": 0},
+    {"length": frame.MAX_JPEG + 1},
+    {"tail": 7},
+])
+def test_the_transport_check_refuses_another_command_or_a_header_that_lies_about_the_jpeg(bad):
+    with pytest.raises(PermissionError):
+        frame.check_frame(_forged(**bad))
+
+
+def test_the_transport_check_refuses_bytes_after_the_jpeg():
+    f = _forged()
+    f[-1] = 1
+    with pytest.raises(PermissionError):
+        frame.check_frame(f)
+
+
 def test_the_dry_run_transport_records_frames_and_refuses_others():
     t = DryRunScreenTransport("69F1BC42741E1666")
     with pytest.raises(RuntimeError):
@@ -373,6 +410,114 @@ def test_a_failed_screen_retries_after_a_back_off(monkeypatch):
     w._send(JPEG)
     assert w.status.error is None and w.status.frames == 1
     w.stop()
+
+
+def test_a_failed_one_shot_frame_is_retried_after_the_back_off_without_another_click():
+    clock = FakeClock()
+    serial = "69F1BC42741E1666"
+    f = Factory(**{serial: {"fail_open": True}})
+    w = ScreenWorker(ScreenStatus(serial, "side 1", 1), f, clock)
+    w.start()
+    try:
+        w.submit(JPEG)
+        deadline = time.monotonic() + 5
+        while not w.status.error and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert w.status.error and w.status.frames == 0
+        assert w.wait_idle(5)  # held for the retry, not work in flight
+        f.per_serial = {}
+        clock.t += 5.0
+        w._wake.set()
+        deadline = time.monotonic() + 5
+        while not w.status.frames and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert w.status.frames == 1 and w.status.error is None
+    finally:
+        w.stop()
+
+
+def test_a_newer_card_replaces_one_held_for_a_retry():
+    clock = FakeClock()
+    serial = "69F1BC42741E1666"
+    f = Factory(**{serial: {"fail_open": True}})
+    w = ScreenWorker(ScreenStatus(serial, "side 1", 1), f, clock)
+    w.start()
+    newer = JPEG + b"\x00"
+    try:
+        w.submit(JPEG)
+        deadline = time.monotonic() + 5
+        while not w.status.error and time.monotonic() < deadline:
+            time.sleep(0.01)
+        w.submit(newer)
+        f.per_serial = {}
+        clock.t += 5.0
+        w._wake.set()
+        deadline = time.monotonic() + 5
+        while not w.status.frames and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert w.status.frames == 1
+        assert f.made[serial][-1].frames[-1][512:512 + len(newer)] == newer
+    finally:
+        w.stop()
+
+
+def test_off_drops_a_frame_held_for_a_retry_and_one_not_yet_sent():
+    clock = FakeClock()
+    serial = "69F1BC42741E1666"
+    f = Factory(**{serial: {"fail_open": True}})
+    m = ScreenManager([Screen(serial, "side 1")], transport_factory=f, card_factory=FakeCard, clock=clock)
+    m.start()
+    try:
+        m.set_mode("identify")
+        w = m.workers[serial]
+        deadline = time.monotonic() + 5
+        while not w.status.error and time.monotonic() < deadline:
+            time.sleep(0.01)
+        m.set_mode("off")
+        f.per_serial = {}
+        clock.t += 5.0
+        w._wake.set()
+        time.sleep(0.8)
+        assert w.status.frames == 0 and w._job is None
+        assert not any(t.count for t in f.made[serial])
+        assert m.state()["screens"][0]["mode"] == "off"
+    finally:
+        m.close()
+
+
+def test_off_straight_after_a_click_sends_nothing():
+    f = Factory()
+    m = manager(f)
+    try:  # workers not started: the frame is still waiting when Off arrives
+        m.set_mode("identify")
+        m.set_mode("off")
+        assert all(w._job is None for w in m.workers.values())
+        m.start()
+        time.sleep(0.8)
+        assert not any(t.count for ts in f.made.values() for t in ts)
+    finally:
+        m.close()
+
+
+def test_a_live_manager_writes_only_to_one_named_screen():
+    f = Factory()
+    m = manager(f, send=True)
+    m.start()
+    try:
+        for serials in (None, [], [s.serial for s in SCREENS], [SCREENS[0].serial, SCREENS[1].serial]):
+            with pytest.raises(ValueError, match="exactly one screen"):
+                m.set_mode("identify", serials)
+        with pytest.raises(ValueError, match="no screen with serial"):
+            m.set_mode("identify", ["DEADBEEF00000000"])
+        assert not f.made and all(s["mode"] == "off" for s in m.state()["screens"])
+        m.set_mode("identify", [SCREENS[2].serial])
+        for w in m.workers.values():
+            assert w.wait_idle(5)
+        assert list(f.made) == [SCREENS[2].serial]
+        m.set_mode("off")  # off reaches every screen: it only stops sending
+        assert all(s["mode"] == "off" for s in m.state()["screens"])
+    finally:
+        m.close()
 
 
 def test_stats_refresh_is_bounded_to_once_a_second():

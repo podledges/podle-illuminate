@@ -823,7 +823,7 @@ test("the fan screens block stays hidden when the server drives no screens", asy
   assert.equal(p.elements["screens-box"].hidden, true);
 });
 
-test("a screen mode button posts that mode for every screen and lights up once confirmed", async () => {
+test("a screen mode button posts that mode for the picked screen and lights up once confirmed", async () => {
   const p = await page();
   p.server.state = { ...p.server.state, screens: screensState() };
   await p.poll();
@@ -833,7 +833,7 @@ test("a screen mode button posts that mode for every screen and lights up once c
   p.screen("identify").click();
   assert.equal(p.posts.length, 1);
   assert.equal(p.posts[0].path, "/api/screens");
-  assert.deepEqual(p.posts[0].body, { mode: "identify" });
+  assert.deepEqual(p.posts[0].body, { mode: "identify", serials: ["69F1BC42741E1666"] });
   const after = screensState();
   for (const s of after.screens) Object.assign(s, { mode: "identify", frames: 1, age_s: 0.2 });
   p.server.state = { ...p.server.state, screens: after };
@@ -870,17 +870,26 @@ test("a refused screen change shows the server's reason", async () => {
   p.server.state = { ...p.server.state, screens: screensState() };
   await p.poll();
   p.screen("stats").click();
-  p.posts[0].resolve({ ok: false, json: async () => ({ error: "screen mode must be one of off, identify, stats" }) });
+  p.posts[0].resolve({ ok: false, json: async () => ({ error: "screen mode must be one of off, photo, identify, stats" }) });
   await settle();
-  assert.equal(p.elements["screens-error"].textContent, "screen mode must be one of off, identify, stats");
+  assert.equal(p.elements["screens-error"].textContent, "screen mode must be one of off, photo, identify, stats");
 });
 
-test("Photo puts every screen on its default picture", async () => {
+test("Photo names the picked screen, and Off names none so it reaches every screen", async () => {
   const p = await page();
   p.server.state = { ...p.server.state, screens: screensState() };
   await p.poll();
   assert.ok(p.screen("photo"), "the Photo button is there");
   p.screen("photo").click();
   assert.equal(p.posts[0].path, "/api/screens");
-  assert.deepEqual(p.posts[0].body, { mode: "photo" });
+  assert.deepEqual(p.posts[0].body, { mode: "photo", serials: ["69F1BC42741E1666"] });
+  p.elements["screens-pick"].value = "E6920940141F0866";
+  p.posts[0].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  p.screen("stats").click();
+  assert.deepEqual(p.posts[1].body, { mode: "stats", serials: ["E6920940141F0866"] });
+  p.posts[1].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  p.screen("off").click();
+  assert.deepEqual(p.posts[2].body, { mode: "off" });
 });

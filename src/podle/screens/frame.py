@@ -63,9 +63,24 @@ class FrameBuilder:
         return memoryview(self.buffer)
 
 
+_ZEROS = memoryview(bytes(TRANSFER_LEN))
+_CHECKER = DesCbc(KEY, KEY)
+_HEADER_TAIL = bytes(HEADER_LEN - 12) + bytes([ENCRYPTED_HEADER_LEN - HEADER_LEN]) * (ENCRYPTED_HEADER_LEN - HEADER_LEN)
+
+
 def check_frame(frame: bytes | bytearray | memoryview) -> None:
-    """Raise unless `frame` is exactly a PushJpg transfer: the transport's last check before writing."""
+    """Raise unless `frame` is exactly a PushJpg transfer: the transport's last check before writing.
+
+    The encrypted header is decrypted and must be command 101, the magic, a JPEG length that
+    matches the JPEG at byte 512 and nothing else, so no other screen command can go out.
+    """
     if len(frame) != TRANSFER_LEN:
         raise ValueError(f"a screen frame is {TRANSFER_LEN} bytes, not {len(frame)}")
     if bytes(frame[ENCRYPTED_HEADER_LEN:ENCRYPTED_HEADER_LEN + 3]) != b"\xff\xd8\xff":
         raise PermissionError("refusing a screen transfer that does not carry a JPEG at byte 512")
+    head = _CHECKER.decrypt_prefix(frame, ENCRYPTED_HEADER_LEN // 8)
+    n = int.from_bytes(head[8:12], "big")
+    if head[0] != CMD_PUSH_JPG or head[1] != 0 or head[2:4] != MAGIC or head[12:] != _HEADER_TAIL or not 0 < n <= MAX_JPEG:
+        raise PermissionError("refusing a screen transfer whose header is not a PushJpg command")
+    if memoryview(frame)[ENCRYPTED_HEADER_LEN + n:] != _ZEROS[:TRANSFER_LEN - ENCRYPTED_HEADER_LEN - n]:
+        raise PermissionError("refusing a screen transfer whose JPEG length does not match its header")

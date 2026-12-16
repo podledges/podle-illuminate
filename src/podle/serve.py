@@ -14,7 +14,7 @@ the static site from `podle.web` and a small API.
                            {"fans": ["rear-lcd"], "release": true}  or {"release": true} for all of them
     POST /api/refresh      {}  re-read the run's registry source (`--registry`); answers with the state plus a "refresh"
                            report of what came back, what went, and what changed identity
-    POST /api/screens      {"mode": "identify"|"stats"|"off", "serials": ["69F1BC42741E1666"]}  (serials optional:
+    POST /api/screens      {"mode": "photo"|"identify"|"stats"|"off", "serials": ["69F1BC42741E1666"]}  (serials optional:
                            all screens); answers with the state, whose "screens" says what each one last did
     POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
     POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)

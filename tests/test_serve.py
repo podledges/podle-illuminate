@@ -1728,6 +1728,36 @@ def test_api_screens_sets_the_mode_and_reports_each_screen(devices):
     assert all(w._thread is None for w in ctl.screens.workers.values())
 
 
+def test_api_screens_live_writes_need_one_named_screen(devices):
+    pytest.importorskip("PIL")
+    from podle.config import load_screens
+    from podle.outputs.tl_lcd import DryRunScreenTransport, ScreenManager
+
+    made = []
+
+    def factory(serial):
+        t = DryRunScreenTransport(serial)
+        made.append(t)
+        return t
+
+    ctl, preview = make_controller(devices)
+    ctl.screens = ScreenManager(load_screens(), send=True, transport_factory=factory)
+    ctl.screens.start()
+    srv = SiteServer(ctl, preview, port=0)
+    srv.open()
+    try:
+        status, body = request(srv, "POST", "/api/screens", {"mode": "photo"})
+        assert status == 400 and "exactly one screen" in json.loads(body)["error"]
+        status, body = request(srv, "POST", "/api/screens", {"mode": "identify", "serials": []})
+        assert status == 400
+        status, body = request(srv, "POST", "/api/screens", {"mode": "off"})
+        assert status == 200
+        assert not made
+    finally:
+        srv.close()
+        ctl.close()
+
+
 @pytest.mark.parametrize(("extra", "sending"), [([], True), (["--dry-run"], False)])
 def test_serve_screens_send_exactly_when_the_lights_do(extra, sending, monkeypatch, capsys):
     pytest.importorskip("PIL")

@@ -169,7 +169,6 @@ def _file_name(path) -> str | None:
 MODES = ("off", "photo", "identify", "stats")
 MIN_STATS_INTERVAL = 1.0
 RETRY_S = 5.0
-MAX_ERRORS = 8
 
 
 @dataclass
@@ -183,7 +182,6 @@ class ScreenStatus:
     last_ms: float = 0.0
     last_sent_at: float | None = None
     error: str | None = None
-    errors: list[str] = field(default_factory=list)
 
     def as_dict(self, now: float) -> dict:
         return {
@@ -209,6 +207,7 @@ class ScreenWorker:
         self._builder = FrameBuilder()
         self._lock = threading.Lock()
         self._job: bytes | None = None
+        self._gen = 0  # bumped by every submit and cancel: a frame held across one of them is stale
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._idle = threading.Event()
@@ -227,8 +226,16 @@ class ScreenWorker:
         """Replace whatever this screen has waiting with `jpeg`."""
         with self._lock:
             self._job = jpeg
+            self._gen += 1
             self._idle.clear()
         self._wake.set()
+
+    def cancel(self) -> None:
+        """Drop whatever this screen has waiting, including a frame held for a retry."""
+        with self._lock:
+            self._job = None
+            self._gen += 1
+            self._idle.set()
 
     def wait_idle(self, timeout: float) -> bool:
         return self._idle.wait(timeout)
@@ -252,8 +259,6 @@ class ScreenWorker:
 
     def _fail(self, message: str) -> None:
         self.status.error = message
-        self.status.errors.append(message)
-        del self.status.errors[:-MAX_ERRORS]
         self._close()
         self._retry_at = self._clock() + RETRY_S
 
@@ -265,23 +270,26 @@ class ScreenWorker:
                 break
             with self._lock:
                 jpeg, self._job = self._job, None
+                gen = self._gen
             if jpeg is None:
                 self._idle.set()
                 continue
             wait = self._retry_at - self._clock()
             if wait > 0:
-                with self._lock:  # keep it, unless something newer has arrived meanwhile
-                    if self._job is None:
+                with self._lock:  # keep it, unless a newer frame or an off has arrived meanwhile
+                    if self._gen == gen:
                         self._job = jpeg
                 self._stop.wait(min(wait, 0.5))
                 self._wake.set()
                 continue
-            self._send(jpeg)
+            ok = self._send(jpeg)
             with self._lock:
-                if self._job is None:
+                if not ok and self._gen == gen:  # retried after the back-off, unless replaced or cancelled
+                    self._job = jpeg
+                if self._job is None or (not ok and self._gen == gen):  # a held retry is not work in flight
                     self._idle.set()
 
-    def _send(self, jpeg: bytes) -> None:
+    def _send(self, jpeg: bytes) -> bool:
         start = time.perf_counter()
         try:
             if self._transport is None:
@@ -296,11 +304,12 @@ class ScreenWorker:
             self._transport.write(frame)
         except Exception as e:
             self._fail(f"{type(e).__name__}: {e}")
-            return
+            return False
         self.status.frames += 1
         self.status.last_ms = (time.perf_counter() - start) * 1000
         self.status.last_sent_at = self._clock()
         self.status.error = None
+        return True
 
 
 class ScreenManager:
@@ -374,9 +383,14 @@ class ScreenManager:
 
     # -- control ---------------------------------------------------------------------
     def set_mode(self, mode: str, serials: list[str] | None = None) -> None:
-        """Show `mode` on the named screens (all when None). `off` stops sending; the screen keeps its last picture."""
+        """Show `mode` on the named screens (all when None). `off` drops what is waiting and stops sending; the screen keeps its last picture.
+
+        A real send names exactly one screen, so nothing is written to a screen that was not picked.
+        """
         if mode not in MODES:
             raise ValueError(f"screen mode must be one of {', '.join(MODES)}")
+        if self.send_for_real and mode != "off" and (serials is None or len(serials) != 1):
+            raise ValueError("a live screen write names exactly one screen (serials: [one serial])")
         targets = self._pick(serials)
         with self._lock:  # one renderer at a time: the stats thread draws on the same canvases
             readings = self._readings() if mode == "stats" else None
@@ -388,7 +402,9 @@ class ScreenManager:
                 pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
             for w in targets:
                 w.status.mode = mode
-                if mode == "photo":
+                if mode == "off":
+                    w.cancel()
+                elif mode == "photo":
                     w.submit(self._card(w).photo(pictures[w.status.serial]))
                 elif mode == "identify":
                     w.submit(self._card(w).identify(w.status.label, w.status.serial, w.status.index))
