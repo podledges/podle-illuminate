@@ -1344,6 +1344,12 @@ def test_serve_starts_every_profile_with_a_device_l_connect_has_dropped(profile,
         return out
 
     monkeypatch.setattr("podle.cli.WirelessOutput", wireless)
+    # The profiles' audio, app_audio and focus signals stand in for the real ones: this test is about
+    # the wireless start, and a CI runner or Linux box has no audio device to open.
+    from podle.signals import SIGNALS
+
+    for name in [n for n in SIGNALS if n != "clock"]:
+        monkeypatch.setitem(SIGNALS, name, lambda name=name: StubSignal(name))
     assert main(["serve", profile, "--dry-run", "--duration", "0.01", "--port", "0"]) == 0
     output = capsys.readouterr()
     assert "Traceback" not in output.err
