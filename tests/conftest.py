@@ -6,3 +6,19 @@ from podle.config import load_devices
 @pytest.fixture
 def devices():
     return load_devices()
+
+
+def stub_encode(out, record=None):
+    """Stand in for a WirelessOutput's compress step, which needs L-Connect's yuz.dll (Windows).
+
+    A test about which devices were driven, or about what was rendered for them, should not need
+    that DLL. `record` is filled with a copy of each device's loop - the frames it would play - as
+    the upload is prepared. Returns `out`.
+    """
+    def encode(devices, interval_s, loops):
+        if record is not None:
+            record.update({d.name: loops[d.name].copy() for d in devices})
+        return {d.name: None for d in devices}
+
+    out._encode_loops = encode
+    return out

@@ -7,6 +7,7 @@ import pytest
 
 from podle.config import list_profiles, load_devices
 from podle.loop import LoopBuffer
+from podle.signals.analysis import BPM_MAX, BPM_MIN
 from podle.wireless import packets, yuz
 from podle.wireless.transport import DryRunTransport, UsbTransport, check_effect_packet, execute
 
@@ -121,54 +122,95 @@ def test_usb_transport_write_requires_open():
 PROXY_BUDGET = int(packets.MAX_COMPRESSED_LEN * 0.9)  # 10% margin, since zlib is not the device codec
 
 
-def profile_loop(slug):
-    """A profile's free-running loop: its own [wireless] geometry, the theme alone at 0.1 s per frame.
+def profile_loop(slug, bpm=None):
+    """A profile's loop as WirelessOutput would upload it: its own [wireless] geometry, the theme alone.
 
-    That is what WirelessOutput uploads for a profile with no tempo and no reactions. A tempo loop
-    stretches the interval (beats * 60 / bpm / frames) and `[[reaction]]` blocks compose on top of
-    the theme; neither is covered here.
+    `bpm=None` is the free-running loop, 0.1 s per frame on one fixed signal snapshot. A number is
+    the tempo loop the output uploads instead once audio has a confident beat: the interval becomes
+    `beats * 60 / bpm / frames` and `FakeAudio(bpm)` drives the theme frame by frame. That second
+    loop is the busier of the two - every frame sits at a different point in the bar, so it
+    compresses worse - and it is the one most of the case actually plays while music is on.
+
+    `[[reaction]]` blocks compose on top of the theme and are not covered here.
     """
     from podle.config import load_profile
     from podle.loop import fit_to_loop
+    from podle.signals.fake_audio import FakeAudio
     from podle.themes import build_params, load_theme
 
     devices = load_devices()
     prof = load_profile(slug)
     theme = load_theme(prof.theme)
-    frames = int(prof.wireless.get("beats", 8)) * int(prof.wireless.get("frames_per_beat", 6))
-    buf = LoopBuffer(devices, frames=frames, interval=0.1)
+    beats = int(prof.wireless.get("beats", 8))
+    frames = beats * int(prof.wireless.get("frames_per_beat", 6))
+    interval = 0.1 if bpm is None else beats * 60.0 / bpm / frames
+    buf = LoopBuffer(devices, frames=frames, interval=interval)
     params = fit_to_loop(theme, build_params(theme, devices, prof.palette, prof.params), buf.period)
-    return frames, buf.render(theme, params)
+    if bpm is None:
+        return frames, buf.render(theme, params)
+    fake = FakeAudio(bpm)
+    return frames, buf.render(theme, params, signals_at=lambda t: dict(fake.at(t)))
+
+
+# Free-running, then both ends and the middle of the tempo range the audio signal can report.
+TEMPOS = [None, BPM_MIN, 0.5 * (BPM_MIN + BPM_MAX), BPM_MAX]
+TEMPO_IDS = ["free"] + [f"bpm{b:g}" for b in TEMPOS[1:]]
 
 
 @pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
+@pytest.mark.parametrize("bpm", TEMPOS, ids=TEMPO_IDS)
 @pytest.mark.parametrize("slug", list_profiles())
-def test_profile_loop_fits_device_cap(slug):
-    """Every checked-in profile's free-running loop must fit the devices' 12288-byte cap.
+def test_profile_loop_fits_device_cap(slug, bpm):
+    """Every checked-in profile must reach every device, at any tempo it can be asked to run at.
 
     The authoritative check: L-Connect's own codec, so it needs yuz.dll (Windows).
-    Covers the loop `profile_loop` builds, so reaction-free and at the free-running interval.
+    `fit_loop` may buy the fit with colour depth, so this asserts a profile is uploadable at all,
+    not that it keeps full depth; `test_profile_loop_keeps_full_colour_depth` is the softer check.
     """
-    from podle.wireless.effect import compress_loop
+    from podle.wireless.effect import fit_loop
 
-    frames, data = profile_loop(slug)
+    frames, data = profile_loop(slug, bpm)
     for name, arr in data.items():
         assert (arr & 0b11 == 0).all(), name  # quantised to 6 bits
         try:
-            compress_loop(arr)
+            fit_loop(arr)
         except ValueError as e:
             pytest.fail(f"{slug} on {name} ({frames} frames x {arr.shape[1]} LEDs): {e}")
 
 
+@pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
+@pytest.mark.parametrize("bpm", TEMPOS, ids=TEMPO_IDS)
 @pytest.mark.parametrize("slug", list_profiles())
-def test_profile_loop_stays_within_proxy_size_budget(slug):
+def test_profile_loop_colour_depth_on_every_device(slug, bpm):
+    """What each profile costs in colour depth, recorded rather than enforced.
+
+    Only the 174-LED GPU Strimer is tight enough to lose depth today, and only for the two busiest
+    themes. The floor is what matters: a loop that needs below MIN_QUANTIZE_BITS does not go out at
+    all, and the test above is the one that fails then.
+    """
+    from podle.wireless.effect import MIN_QUANTIZE_BITS, fit_loop
+
+    _, data = profile_loop(slug, bpm)
+    for name, arr in data.items():
+        _, bits = fit_loop(arr)
+        assert bits >= MIN_QUANTIZE_BITS, name
+
+
+@pytest.mark.parametrize("bpm", TEMPOS, ids=TEMPO_IDS)
+@pytest.mark.parametrize("slug", list_profiles())
+def test_profile_loop_stays_within_proxy_size_budget(slug, bpm):
     """A size budget that runs without yuz.dll, so that loop cannot grow out of range unnoticed.
 
+    Measured at MIN_QUANTIZE_BITS, the depth `fit_loop` falls back to: that is the one size a
+    profile cannot talk its way out of, and the busiest profile today sits at about 60% of this
+    budget there (neon-runner's 174-LED GPU strimer on a tempo loop).
     zlib is a different codec, so this does not prove the device cap - only
-    test_profile_loop_fits_device_cap does. It does catch a profile or theme whose loop suddenly
-    costs far more than today's worst case (pink-nebula's 174-LED GPU strimer, ~10.2 KB).
+    test_profile_loop_fits_device_cap does.
     """
-    frames, data = profile_loop(slug)
+    from podle.wireless.effect import MIN_QUANTIZE_BITS, quantize_
+
+    frames, data = profile_loop(slug, bpm)
     for name, arr in data.items():
-        size = len(zlib.compress(np.ascontiguousarray(arr).tobytes(), 9))
+        floor = np.ascontiguousarray(quantize_(arr, MIN_QUANTIZE_BITS)).tobytes()
+        size = len(zlib.compress(floor, 9))
         assert size <= PROXY_BUDGET, f"{slug} on {name} ({frames} frames x {arr.shape[1]} LEDs): {size} B"

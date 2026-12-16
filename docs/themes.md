@@ -58,6 +58,24 @@ data = loop.render(theme, params, signals_snapshot)    # or signals_at=FakeAudio
 speed is in `LOOP_SPEEDS`, the last frame flows into the first. For special cases, a theme can define
 `render_loop(params, signals, out_loop, interval)` and fill the loop arrays itself.
 
+### The size cap, and what a busy theme pays for it
+
+A device accepts at most 12288 compressed bytes per loop, and L-Connect's codec only packs repeats:
+a ring-wide gradient repeats nothing. The 174-LED GPU Strimer therefore holds about half a byte per
+LED per frame, and a detailed theme can overflow there while the same loop fits every smaller device
+with room to spare. The tempo loop is the tight one - every frame sits at a different point in the
+bar, so it compresses worse than the free-running loop a silent room gets.
+
+`effect.fit_loop` pays for the fit in colour depth, one device at a time: 6-bit, then 5, then 4. The
+frames, their order, the frame rate and the seam are never touched, and `illuminate run`/`serve`
+print which devices went out below 6-bit when they stop. Below 4-bit nothing is sent at all - the
+whole switch is refused before the first byte, so the case can never end up split between two
+profiles. `tests/test_wireless_transport.py` renders every profile free-running and across the
+tempo range and fails if any device cannot be fitted.
+
+So a theme is not required to fit at full depth, but it is worth knowing what yours costs. Broad
+shapes, long gradients and few simultaneous moving parts keep the depth; per-LED detail spends it.
+
 ## Helpers (`podle.themes._lib`)
 
 | Helper | Does |

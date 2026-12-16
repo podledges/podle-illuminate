@@ -19,7 +19,7 @@ from typing import Callable
 import numpy as np
 
 from podle.config import Device
-from podle.wireless.effect import quantize_
+from podle.wireless.effect import QUANTIZE_BITS, quantize_
 
 SignalsAt = Callable[[float], dict]
 
@@ -49,9 +49,14 @@ def tempo_loop(bpm: float, beats: int = 4, max_frames: int = 400, min_interval: 
 class LoopBuffer:
     """One preallocated uint8 [frames, led_count, 3] array per device, reused across renders."""
 
-    def __init__(self, devices: list[Device], frames: int, interval: float, quantize_bits: int | None = 6):
+    def __init__(
+        self, devices: list[Device], frames: int, interval: float, quantize_bits: int | None = QUANTIZE_BITS
+    ):
         """`quantize_bits` drops low colour bits after each render so loops stay under the devices'
-        12288-byte compressed cap (a smooth 300-frame loop shrinks ~7x at 6 bits). None disables it."""
+        12288-byte compressed cap (a smooth 300-frame loop shrinks ~7x at 6 bits). None disables it.
+
+        A busy loop on a big device can still overflow at this depth; `effect.fit_loop` drops further
+        at upload time, for that device alone."""
         if frames < 1 or interval <= 0:
             raise ValueError("frames must be ≥ 1 and interval > 0")
         self.frames = frames

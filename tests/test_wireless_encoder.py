@@ -7,7 +7,15 @@ import numpy as np
 import pytest
 
 from podle.wireless import packets, yuz
-from podle.wireless.effect import compress_loop, from_loop, load_effect_file, quantize_
+from podle.wireless.effect import (
+    MIN_QUANTIZE_BITS,
+    QUANTIZE_BITS,
+    compress_loop,
+    fit_loop,
+    from_loop,
+    load_effect_file,
+    quantize_,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SAVED = sorted((ROOT / "tests" / "fixtures" / "effects").glob("*.effect"))  # captured from L-Connect 2026-10-29
@@ -81,6 +89,43 @@ def test_noise_loop_rejected_over_limit():
 def test_compress_loop_rejects_bad_shape():
     with pytest.raises(ValueError):
         compress_loop(np.zeros((10, 5), np.uint8))
+
+
+# --- fit_loop ----------------------------------------------------------------
+
+@needs_yuz
+def test_fit_loop_keeps_full_depth_when_the_loop_already_fits():
+    loop = sakura_loop(300, 52)
+    data, bits = fit_loop(loop)
+    assert bits == QUANTIZE_BITS
+    assert len(data) <= packets.MAX_COMPRESSED_LEN
+
+
+@needs_yuz
+def test_fit_loop_trades_colour_depth_for_size_and_says_so():
+    """Depth is the only thing it may give up: the frames, their order and the seam stay as rendered."""
+    loop = sakura_loop(300, 174)  # biggest device: GPU strimer
+    with pytest.raises(ValueError, match="limit"):
+        compress_loop(loop.copy())  # 8-bit does not fit there
+
+    data, bits = fit_loop(loop, bits=8)
+    assert 8 > bits >= MIN_QUANTIZE_BITS, "it stops at the first depth that fits, not at the floor"
+    assert len(data) <= packets.MAX_COMPRESSED_LEN
+    assert (loop & ((1 << (8 - bits)) - 1) == 0).all(), "quantised in place to the depth it reports"
+    assert loop.shape == (300, 174, 3)
+    assert yuz.decode(data, loop.size) == loop.tobytes(), "the bytes it returns are this loop"
+
+
+@needs_yuz
+def test_fit_loop_refuses_what_does_not_fit_even_at_the_lowest_depth():
+    noise = np.random.default_rng(2).integers(0, 256, (300, 174, 3), dtype=np.uint8)
+    with pytest.raises(ValueError, match=f"{MIN_QUANTIZE_BITS}-bit"):
+        fit_loop(noise)
+
+
+def test_fit_loop_rejects_a_floor_above_the_starting_depth():
+    with pytest.raises(ValueError, match="min_bits"):
+        fit_loop(np.zeros((2, 4, 3), np.uint8), bits=4, min_bits=6)
 
 
 # --- packets -----------------------------------------------------------------

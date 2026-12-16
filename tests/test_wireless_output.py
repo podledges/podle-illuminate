@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from conftest import stub_encode
+
 from podle.config import load_devices, load_profile
 from podle.loop import fit_to_loop
 from podle.outputs.wireless import WirelessOutput, WirelessPartialUploadError, WirelessUploadError
@@ -140,7 +142,8 @@ def test_first_device_mid_write_is_reported_as_partial(monkeypatch):
         compressed=b"effect",
     )
     plan = packets.UploadPlan((packets.Step((b"first", b"second")),))
-    monkeypatch.setattr("podle.outputs.wireless.from_loop", lambda *args: effect)
+    monkeypatch.setattr("podle.outputs.wireless.Effect", lambda *args: effect)
+    monkeypatch.setattr("podle.outputs.wireless.fit_loop", lambda loop, *a, **kw: (effect.compressed, 6))
     monkeypatch.setattr("podle.outputs.wireless.upload_plan", lambda *args: plan)
     out.open()
     try:
@@ -149,7 +152,7 @@ def test_first_device_mid_write_is_reported_as_partial(monkeypatch):
                 [device],
                 {device.name: out.rf[device.name]},
                 0.1,
-                {device.name: np.zeros((device.led_count, 3), np.uint8)},
+                {device.name: np.zeros((1, device.led_count, 3), np.uint8)},
                 confirmed_switch=True,
             )
     finally:
@@ -163,13 +166,13 @@ def test_first_device_mid_write_is_reported_as_partial(monkeypatch):
 
 
 def test_pre_transmission_device_failure_remains_clean(monkeypatch):
-    out, _, _ = make_output()
+    out, transport, _ = make_output()
     device = out.devices[0]
 
-    def fail_prepare(*args):
+    def fail_prepare(*args, **kw):
         raise ValueError("forced preparation failure")
 
-    monkeypatch.setattr("podle.outputs.wireless.from_loop", fail_prepare)
+    monkeypatch.setattr("podle.outputs.wireless.fit_loop", fail_prepare)
     out.open()
     try:
         with pytest.raises(WirelessUploadError) as exc:
@@ -177,14 +180,42 @@ def test_pre_transmission_device_failure_remains_clean(monkeypatch):
                 [device],
                 {device.name: out.rf[device.name]},
                 0.1,
-                {device.name: np.zeros((device.led_count, 3), np.uint8)},
+                {device.name: np.zeros((1, device.led_count, 3), np.uint8)},
                 confirmed_switch=True,
             )
     finally:
         out.close()
 
     assert not isinstance(exc.value, WirelessPartialUploadError)
-    assert "devices that received the new profile: none" in str(exc.value)
+    assert "wireless loop was not sent to any of" in str(exc.value)
+    assert "forced preparation failure" in str(exc.value)
+    assert transport.count == 0, "a loop that cannot be encoded must not send anything"
+
+
+def test_an_oversized_loop_refuses_the_whole_switch_before_anything_is_sent(monkeypatch):
+    """The last device decides. Encoding as we upload would switch the earlier ones first and then
+    fail, leaving the case split between two profiles with no way to tell by looking."""
+    out, transport, _ = make_output()
+    devices = out.devices
+    loops = {d.name: np.zeros((1, d.led_count, 3), np.uint8) for d in devices}
+    too_big = devices[-1].name
+
+    def fit(loop, *a, **kw):
+        if loop is loops[too_big]:
+            raise ValueError("loop still compresses to 99999 bytes at 4-bit colour")
+        return b"effect", 6
+
+    monkeypatch.setattr("podle.outputs.wireless.fit_loop", fit)
+    out.open()
+    try:
+        with pytest.raises(WirelessUploadError) as exc:
+            out._upload_devices(devices, out.rf, 0.1, loops, confirmed_switch=True)
+    finally:
+        out.close()
+
+    assert not isinstance(exc.value, WirelessPartialUploadError)
+    assert too_big in str(exc.value) and "does not fit" in str(exc.value)
+    assert transport.count == 0
 
 
 def test_close_waits_for_confirmed_upload(monkeypatch):
@@ -199,6 +230,7 @@ def test_close_waits_for_confirmed_upload(monkeypatch):
 
     transport = CloseTrackingTransport()
     out, _, _ = make_output(transport=transport)
+    stub_encode(out)  # this test is about the close handshake, not the codec
     plan = out.prepare_retarget(out.theme, out._looper.render, out.params)
     rendered = out.render_retarget(plan, {})
     upload_started = threading.Event()

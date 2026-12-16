@@ -28,6 +28,7 @@ from podle.themes import load_theme
 from podle.wireless import registry
 from podle.wireless.transport import DryRunTransport
 
+from conftest import stub_encode
 from test_wireless_output import fake_registry
 
 
@@ -69,7 +70,7 @@ def dry_wireless(devices, *args, **kwargs):
     kwargs["settle_s"] = 0.0
     out = WirelessOutput(devices, *args, **kwargs)
     out._upload_device = lambda *args: None
-    return out
+    return stub_encode(out)
 
 
 def recording_wireless(calls):
@@ -227,7 +228,7 @@ def test_refresh_drives_devices_bound_in_l_connect_while_the_server_runs(devices
     )
     ctl.attach_wireless(w)
     uploads = {}
-    w._upload_device = lambda device, rf, interval, loop: uploads.__setitem__(device.name, loop.copy())
+    stub_encode(w, uploads)
     monkeypatch.setattr(registry, "load", lambda *a, **kw: full)  # L-Connect, after the binding
     w.open()
     try:
@@ -261,7 +262,7 @@ def test_a_hold_outside_the_profile_targets_is_driven_until_released(devices):
     w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params(), targets=cfg["targets"])
     ctl.attach_wireless(w)
     uploads = {}
-    w._upload_device = lambda device, rf, interval, loop: uploads.__setitem__(device.name, loop.copy())
+    stub_encode(w, uploads)
     w.open()
     try:
         w.upload_current()
@@ -329,7 +330,7 @@ def test_holding_a_fan_reuploads_only_that_fan_to_the_wireless_loop(devices):
     w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
     ctl.attach_wireless(w)
     uploads = {}
-    w._upload_device = lambda device, rf, interval, loop: uploads.__setitem__(device.name, loop.copy())
+    stub_encode(w, uploads)
     w.open()
     try:
         w.upload_current()
@@ -488,7 +489,7 @@ def test_wireless_switch_becomes_active_after_upload(devices, monkeypatch):
     upload_started = threading.Event()
     release_upload = threading.Event()
 
-    def upload_device(device, rf, interval, loop):
+    def upload_device(device, rf, eff):
         upload_started.set()
         assert ctl.profile.slug == "sakura-hydroshift"
         assert release_upload.wait(5)
@@ -605,7 +606,7 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
     failed_index = 1
     applied = []
 
-    def fail_partway(device, rf, interval, loop):
+    def fail_partway(device, rf, eff):
         if device.name == devices[failed_index].name:
             raise OSError("forced upload failure")
         applied.append(device.name)
@@ -641,7 +642,7 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
         assert len(transport.packets) == blocked_packets
         monkeypatch.setattr(w, "_queue", queue)
 
-        def fail_before_first(device, rf, interval, loop):
+        def fail_before_first(device, rf, eff):
             raise OSError("forced clean upload failure")
 
         monkeypatch.setattr(w, "_upload_device", fail_before_first)
@@ -663,7 +664,7 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
         completed = []
         uploaded = threading.Event()
 
-        def succeed(device, rf, interval, loop):
+        def succeed(device, rf, eff):
             completed.append(device.name)
             if len(completed) == len(w.devices):
                 uploaded.set()
@@ -964,7 +965,7 @@ def test_api_reports_wireless_upload_failure_without_advancing_profile(devices, 
 
     uploaded = []
 
-    def fail_upload(device, rf, interval, loop):
+    def fail_upload(device, rf, eff):
         if uploaded:
             raise OSError("failed")
         uploaded.append(device.name)
@@ -1340,7 +1341,9 @@ def test_serve_starts_every_profile_with_a_device_l_connect_has_dropped(profile,
 
     def wireless(devices, *args, **kwargs):
         out = dry_wireless(devices, *args, rf_devices=registry_now, **kwargs)
-        out._upload_device = lambda device, rf, interval, loop: uploads.append((device.name, int(loop.max())))
+        rendered = {}
+        stub_encode(out, rendered)
+        out._upload_device = lambda device, rf, eff: uploads.append((device.name, int(rendered[device.name].max())))
         return out
 
     monkeypatch.setattr("podle.cli.WirelessOutput", wireless)
