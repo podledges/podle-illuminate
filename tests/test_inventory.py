@@ -222,6 +222,33 @@ def test_l_connect_re_saving_its_readings_does_not_stale_the_snapshot(vendor, tm
     assert registry.SnapshotRegistry(path, lconnect=vendor).load()[REAR].led_num == 52
 
 
+def test_an_edit_to_a_fan_curve_or_an_unreadable_settings_file_does_not_stale_the_snapshot(vendor, tmp_path):
+    """No binding moved, so the fan labels still hold: only a binding's identity may stale the snapshot."""
+    import dataclasses
+
+    snap = snapshot(vendor)
+    bindings = tuple(
+        dataclasses.replace(b, max_rpm=1800, settings_type=0) if b.mac == BOTTOM else b for b in snap.bindings
+    )
+    edited = dataclasses.replace(snap, bindings=bindings, digest="")
+    edited = dataclasses.replace(edited, digest=inventory._digest(edited.body()))
+    path = inventory.write_snapshot(edited, tmp_path / "inventory.json")
+    assert registry.SnapshotRegistry(path, lconnect=vendor).load()[BOTTOM].led_num == 78
+    path = inventory.write_snapshot(snap, tmp_path / "inventory.json")
+    (vendor / "device/ctl/fan.0").write_bytes(b"half written")
+    assert snapshot(vendor).bindings != snap.bindings  # the settings really did drop out of the live import
+    assert registry.SnapshotRegistry(path, lconnect=vendor).load()[BOTTOM].led_num == 78
+
+
+def test_a_changed_rx_type_stales_the_snapshot(vendor, tmp_path):
+    path = inventory.write_snapshot(snapshot(vendor), tmp_path / "inventory.json")
+    rows = saved_rows(vendor)
+    rows["$values"][4].update(rx_type=6, target_rx_type=6)
+    write_rows(vendor, rows)
+    with pytest.raises(inventory.InventoryError, match=f"{BOTTOM}: rx_type 10 -> 6"):
+        registry.SnapshotRegistry(path, lconnect=vendor).load()
+
+
 def test_the_snapshot_stands_alone_once_l_connects_files_are_gone(vendor, tmp_path):
     path = inventory.write_snapshot(snapshot(vendor), tmp_path / "inventory.json")
     shutil.rmtree(vendor)

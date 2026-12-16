@@ -227,7 +227,7 @@ def check_snapshot(p: Probes, live: inventory.Snapshot | None) -> list[Finding]:
         return [Finding(FAIL, "snapshot", str(e))]
     out = [Finding(OK, "snapshot", f"snapshot {p.snapshot} imported {snap.imported_at}, {len(snap.bindings)} devices")]
     if live is not None:
-        changes = inventory.diff(snap, live)
+        changes = inventory.diff(snap, live, only=inventory.IDENTITY)
         source_moved = snap.sources.get("savedDevices") != live.sources.get("savedDevices")
         if changes:
             out.append(Finding(WARN, "snapshot", "L-Connect's registry has changed since the import: " + "; ".join(changes)))

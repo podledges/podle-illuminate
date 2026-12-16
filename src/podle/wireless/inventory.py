@@ -403,7 +403,7 @@ def check_current(snap: Snapshot, root: Path | None = None) -> None:
         live = build_snapshot(read_vendor_files(root))
     except FileNotFoundError:
         return
-    changes = diff(snap, live)
+    changes = diff(snap, live, only=IDENTITY)
     if changes:
         raise InventoryError(
             "L-Connect's registry has changed since the inventory import; run `illuminate inventory import` "
@@ -443,8 +443,20 @@ def write_snapshot(snap: Snapshot, path: Path | None = None) -> Path:
 VOLATILE = frozenset({"saved_pwm", "saved_rpm"})
 
 
-def diff(before: Snapshot | None, after: Snapshot) -> list[str]:
-    """What changed between two snapshots' bindings, one line per device. Saved readings are ignored."""
+# What a binding is: re-pairing or re-flagging a device in L-Connect changes these, editing its fan curve does not.
+IDENTITY = frozenset(
+    {
+        "mac", "master_mac", "channel", "rx_type", "target_master_mac", "target_channel", "target_rx_type",
+        "dev_type", "led_num", "bound", "fans", "lcd", "reverse",
+    }
+)  # fmt: skip
+
+
+def diff(before: Snapshot | None, after: Snapshot, only: frozenset[str] | None = None) -> list[str]:
+    """What changed between two snapshots' bindings, one line per device.
+
+    Saved readings are ignored; with `only`, so is every field outside it (and the saved order).
+    """
     if before is None:
         return [f"new snapshot: {len(after.bindings)} devices"]
     old = {b.mac: b for b in before.bindings}
@@ -455,10 +467,10 @@ def diff(before: Snapshot | None, after: Snapshot) -> list[str]:
         if mac not in old:
             continue
         a, b = asdict(old[mac]), asdict(new[mac])
-        changed = [f"{k} {a[k]} -> {b[k]}" for k in b if k not in VOLATILE and a[k] != b[k]]
+        changed = [f"{k} {a[k]} -> {b[k]}" for k in b if k not in VOLATILE and (only is None or k in only) and a[k] != b[k]]
         if changed:
             lines.append(f"changed {mac}: " + "; ".join(changed))
-    if [b.mac for b in before.bindings] != [b.mac for b in after.bindings] and not any(
+    if only is None and [b.mac for b in before.bindings] != [b.mac for b in after.bindings] and not any(
         line.startswith(("added", "removed")) for line in lines
     ):
         lines.append("saved order changed")
