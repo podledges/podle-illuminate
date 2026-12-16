@@ -36,18 +36,17 @@ Protocol findings: `data/wireless-protocol/report.md`.
 - A backup of L-Connect's data is in `backups/lconnect-2026-10-29/`. Restore from it if L-Connect misbehaves.
 
 ## Hardware (all on the Lian Li wireless controller, "LWireless")
-Re-derived from L-Connect on 2026-12-14: `data/fan-inventory-2026-12-14/report.md`.
-Seven fans at three positions. Only the first three rows are bound in L-Connect; the rest need
-binding there before anything can drive them.
+Re-derived from L-Connect on 2026-12-14: `data/fan-inventory-2026-12-14/report.md`; re-checked 2026-12-16: `data/lights-takeover-2026-12-16/report.md`.
+Seven fans at three positions. All six rows are bound in L-Connect.
 
 | Name | MAC | Kind |
 |---|---|---|
 | rear fans | c5:94:53:62:32:e1 | 2 TL fans (one with an LCD) |
 | side fans | 32:d6:ee:72:ab:3c | 2 TL fans (LCD) |
 | GPU strimer | 4c:48:ef:72:ab:e1 | GPU Strimer |
-| bottom fans | c2:a7:d8:e5:66:e1 | 3 TL fans - unbound |
-| 24-pin strimer | 81:fc:13:50:6c:e1 | 24-pin Strimer - unbound |
-| HS II S1 | 12:0e:e4:e5:66:e1 | HydroShift II pump (ring + LCD) - unbound |
+| bottom fans | 78:f3:ae:72:ab:3c | 3 TL fans |
+| 24-pin strimer | 81:fc:13:50:6c:e1 | 24-pin Strimer |
+| HS II S1 | 12:0e:e4:e5:66:e1 | HydroShift II pump (ring + LCD) |
 
 ## Architecture
 `signals → engine (fixed-rate loop) → theme.render() → preallocated frame buffers → outputs`

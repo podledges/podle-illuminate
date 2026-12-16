@@ -119,16 +119,16 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
 Reference photo: `media/case-2026-10-29.jpg`, taken through the main side glass, so the left of the photo is the rear of the case and the right is the front.
 Case: white Lian Li O11 Vision family, "Vision-M Digital" as the user entered it.
 Seven fans sit at three positions, which are the names the lights are asked for by.
-The inventory below was re-derived from L-Connect on 2026-12-14; the evidence and what changed since 2026-10-29 are in `data/fan-inventory-2026-12-14/report.md`.
+The inventory below was re-derived from L-Connect on 2026-12-14 and re-checked on 2026-12-16 after the devices were re-bound; the evidence is in `data/fan-inventory-2026-12-14/report.md` and `data/lights-takeover-2026-12-16/report.md`.
 
 | Device | Position | Bound in L-Connect |
 |---|---|---|
 | rear fans (2: one with an LCD, one without) | Rear, stacked vertically | Yes |
 | side fans (2, both with an LCD) | Side, front end, stacked vertically | Yes |
-| bottom fans (3) | Bottom, under the GPU | **No**, since 2026-12-11 |
+| bottom fans (3) | Bottom, under the GPU | Yes |
 | GPU strimer | From the bottom right up to the horizontal MSI RTX card | Yes |
-| 24-pin strimer | Motherboard 24-pin, right of the RAM | **No**, since 2026-12-11 |
-| HS II S1 (pump) | CPU block, square LCD | **No**, since 2026-12-11 |
+| 24-pin strimer | Motherboard 24-pin, right of the RAM | Yes |
+| HS II S1 (pump) | CPU block, square LCD | Yes |
 
 - Which group is rear and which is side, and which fan inside a group each label names, is a deduction
   from L-Connect's per-fan LCD flags, not something anyone has watched happen.

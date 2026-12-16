@@ -552,7 +552,7 @@ const fanState = (held = {}, lcd = [true, false]) => ({
     { name: "rear fans", position: "rear", unavailable: null,
       fans: [{ id: "rear-lcd", label: "rear LCD", lcd: lcd[0] },
              { id: "rear-plain", label: "rear plain", lcd: lcd[1] }] },
-    { name: "bottom fans", position: "bottom", unavailable: "not bound in L-Connect (c2:a7:d8:e5:66:e1)",
+    { name: "bottom fans", position: "bottom", unavailable: "not bound in L-Connect (78:f3:ae:72:ab:3c)",
       fans: [{ id: "bottom-1", label: "bottom 1", lcd: null }, { id: "bottom-2", label: "bottom 2", lcd: null }] },
   ],
   held,

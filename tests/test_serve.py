@@ -1323,6 +1323,35 @@ def test_serve_output_modes(extra, expected_send, monkeypatch, capsys):
         assert "wireless ->" not in output
 
 
+@pytest.mark.parametrize("profile", list_profiles())
+def test_serve_starts_every_profile_with_a_device_l_connect_has_dropped(profile, monkeypatch, capsys):
+    """The case as it really is: one group gone from L-Connect's registry, every profile still starts.
+
+    The wireless loop leaves that group out, so a profile's reactions must not reach for it - the
+    Cyberpunk default of scripts/lights.ps1 used to die here before anything was sent.
+    """
+    from podle.cli import main
+    from podle.config import load_devices
+
+    devices = load_devices()
+    gone = next(d.mac.lower() for d in devices if d.name == "bottom fans")
+    registry_now = {mac: r for mac, r in fake_registry(devices).items() if mac != gone}
+    uploads = []
+
+    def wireless(devices, *args, **kwargs):
+        out = dry_wireless(devices, *args, rf_devices=registry_now, **kwargs)
+        out._upload_device = lambda device, rf, interval, loop: uploads.append((device.name, int(loop.max())))
+        return out
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", wireless)
+    assert main(["serve", profile, "--dry-run", "--duration", "0.01", "--port", "0"]) == 0
+    output = capsys.readouterr()
+    assert "Traceback" not in output.err
+    assert "not driven -> bottom fans" in output.out
+    assert uploads and "bottom fans" not in dict(uploads)
+    assert all(peak > 0 for _, peak in uploads), f"every driven device gets a lit loop: {uploads}"
+
+
 def test_serve_refuses_both_mode_flags_at_once():
     from podle.cli import main
 
