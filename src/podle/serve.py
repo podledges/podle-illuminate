@@ -6,7 +6,8 @@ the static site from `podle.web` and a small API.
     GET  /                 the site (podle/web/index.html)
     GET  /site.css         built styles (see web/)
     GET  /api/profiles     every profile with its rendered palette ({name: "#RRGGBB"}), for the tiles
-    GET  /api/state        active profile, live colours, power, masters, fans, wireless status, selectable profile slugs
+    GET  /api/state        active profile, live colours, power, masters, fans, wireless status, read-only cooling
+                           replay (docs/cooling.md), selectable profile slugs
     POST /api/profile      {"slug": "sakura-frost"}
     POST /api/power        {"on": false}  black out / restore, keeping masters as they are
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
