@@ -4,7 +4,7 @@ Nothing here opens USB or builds anything a transport could send: the input is t
 dongle answered with, the output is typed records plus a verdict on whether they can be trusted.
 Fakes for tests live in ``podle.wireless.fake_rx``. Layout: ``data/wireless-protocol/report.md``.
 
-Reply to the status request ``[0x10, pages, 0, 0]``:
+Reply to the status request ``[0x10, pages, 0, 0]`` (the request itself is not built here):
 
 * byte 0 ``0x10``; byte 1 the number of devices the receiver knows; bytes 2-3 either the receiver
   firmware version (high bit set) or a motherboard fan-sync ratio;
@@ -31,10 +31,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
 
 CMD_STATUS = 0x10
-REQUEST_LEN = 64
 RECORD_OFFSET = 4
 RECORD_LEN = 42
 RECORD_MARKER = 0x1C
@@ -60,15 +58,6 @@ class StatusError(ValueError):
 
 def format_mac(b: bytes) -> str:
     return ":".join(f"{x:02x}" for x in b)
-
-
-def build_request(pages: int = 1) -> bytes:
-    """The 64-byte status request. Fan-sync bytes 2-3 are always zero: we never sync PWM."""
-    if not 1 <= pages <= MAX_PAGES:
-        raise ValueError(f"pages must be 1..{MAX_PAGES}")
-    req = bytearray(REQUEST_LEN)
-    req[0], req[1] = CMD_STATUS, pages
-    return bytes(req)
 
 
 def read_len(pages: int) -> int:
@@ -193,7 +182,7 @@ def parse_record(rec: bytes) -> DeviceStatus:
 
 
 def parse_reply(buf: bytes, pages: int = 1) -> StatusPage:
-    """Parse a reply to ``build_request(pages)``. Raises ``StatusError`` on anything malformed."""
+    """Parse a reply to a status request for ``pages`` pages. Raises ``StatusError`` on anything malformed."""
     if not 1 <= pages <= MAX_PAGES:
         raise ValueError(f"pages must be 1..{MAX_PAGES}")
     if len(buf) < RECORD_OFFSET:
@@ -222,36 +211,6 @@ def parse_reply(buf: bytes, pages: int = 1) -> StatusPage:
         seen.add(r.mac)
         records.append(r)
     return StatusPage(count=count, pages=pages, records=tuple(records), rx_version=rx_version, fg_raw=fg_raw)
-
-
-class StatusSource(Protocol):
-    """An RX that answers status requests. ``hub`` names the USB parent hub it hangs off."""
-
-    hub: str
-
-    def read_status(self, pages: int) -> bytes: ...
-
-
-def read_status(source: StatusSource, hub: str, max_pages: int = MAX_PAGES) -> StatusPage:
-    """One complete status set from ``source``: one page first, then at most one wider retry.
-
-    Refuses an RX on another hub than the TX it is meant to watch, a count beyond ``max_pages``,
-    and a retry whose count disagrees with the first answer.
-    """
-    if source.hub != hub:
-        raise StatusError("wrong-hub", f"receiver is on hub {source.hub!r}, expected {hub!r}")
-    first = parse_reply(source.read_status(1), pages=1)
-    if first.complete:
-        return first
-    need = first.pages_needed
-    if need > max_pages:
-        raise StatusError("count", f"receiver reports {first.count} devices, more than {max_pages} pages")
-    again = parse_reply(source.read_status(need), pages=need)
-    if again.count != first.count:
-        raise StatusError("count", f"device count changed from {first.count} to {again.count} between reads")
-    if not again.complete:
-        raise StatusError("count", f"{len(again.records)} of {again.count} devices read")
-    return again
 
 
 @dataclass(frozen=True)
@@ -343,6 +302,8 @@ class ClockTracker:
         if self._first_seen is None:
             self._first_seen = now
         if prev is not None and prev_host is not None:
+            if self._streak and self._advanced_at is not None and now - self._advanced_at > self.stale_after_s:
+                self._streak = 0  # went stale: progress has to be shown again from the start
             if clock > prev:
                 device_s = (clock - prev) * CLOCK_TICK_MS / 1000.0
                 host_s = now - prev_host

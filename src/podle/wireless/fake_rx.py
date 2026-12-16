@@ -1,14 +1,13 @@
 """A fake RF receiver for exercising ``podle.wireless.status`` offline. Never touches USB.
 
 ``encode_record``/``encode_reply`` lay out status bytes the way the receiver answers, so tests and
-replays can build replies from readable values. ``FakeRx`` serves them as a ``StatusSource``: it
-remembers every request it was asked, advances each device's clock as fake time moves, and can be
-told to freeze, reset, drop or corrupt what it answers.
+replays can build replies from readable values. ``FakeRx`` answers status reads with them: it
+advances each device's clock as fake time moves, and can be told to freeze, reset or corrupt what
+it answers. It models the receiver only; no request packet is built anywhere.
 """
 
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass, field, replace
 
 from .packets import parse_mac
@@ -22,13 +21,11 @@ from .status import (
     RECORD_MARKER,
     RECORD_OFFSET,
     RECORDS_PER_PAGE,
-    REQUEST_LEN,
     read_len,
 )
 
 MASTER = "d6:13:7e:72:ab:3c"
 CHANNEL = 8
-HUB = "1a86:8091#1"
 
 
 @dataclass(frozen=True)
@@ -100,15 +97,13 @@ def this_pc() -> list[FakeDevice]:
 
 @dataclass
 class FakeRx:
-    """A ``StatusSource`` backed by fake devices and a fake host clock (seconds)."""
+    """A receiver backed by fake devices and a fake host clock (seconds)."""
 
     devices: list[FakeDevice] = field(default_factory=this_pc)
-    hub: str = HUB
     now: float = 0.0
     frozen: set[str] = field(default_factory=set)  # MACs whose clock stops advancing
     count_override: int | None = None
     corrupt: bytes | None = None  # answer this instead, once
-    requests: deque = field(default_factory=lambda: deque(maxlen=64))
     _base: dict[str, tuple[float, int]] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
@@ -143,9 +138,6 @@ class FakeRx:
     def read_status(self, pages: int) -> bytes:
         if not 1 <= pages <= MAX_PAGES:
             raise ValueError("pages out of range")
-        req = bytearray(REQUEST_LEN)
-        req[0], req[1] = CMD_STATUS, pages
-        self.requests.append(bytes(req))
         if self.corrupt is not None:
             out, self.corrupt = self.corrupt, None
             return out

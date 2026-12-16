@@ -7,7 +7,6 @@ import pytest
 from podle.wireless import status
 from podle.wireless.fake_rx import (
     CHANNEL,
-    HUB,
     MASTER,
     FakeDevice,
     FakeRx,
@@ -24,7 +23,6 @@ from podle.wireless.status import (
     check_bindings,
     parse_record,
     parse_reply,
-    read_status,
 )
 
 PUMP = "12:0e:e4:e5:66:e1"
@@ -39,19 +37,6 @@ def topology(devices=None) -> Topology:
 
 def reason(exc_info) -> str:
     return exc_info.value.reason
-
-
-# -- request ------------------------------------------------------------------------------
-
-def test_request_is_64_bytes_and_never_carries_fan_sync():
-    req = status.build_request(2)
-    assert len(req) == 64 and req[:2] == b"\x10\x02" and not any(req[2:])
-
-
-@pytest.mark.parametrize("pages", [0, 4])
-def test_request_refuses_unbounded_pages(pages):
-    with pytest.raises(ValueError):
-        status.build_request(pages)
 
 
 # -- record layout ------------------------------------------------------------------------
@@ -170,66 +155,33 @@ def test_one_page_holds_at_most_ten_records():
     assert not page.complete and page.pages_needed == 2
 
 
-def test_read_status_asks_one_page_then_one_bounded_retry():
-    rx = FakeRx(devices=many(12))
-    page = read_status(rx, HUB)
-    assert page.complete and len(page.records) == 12
-    assert [r[1] for r in rx.requests] == [1, 2]
-    assert all(len(r) == 64 and not any(r[2:]) for r in rx.requests)
+def test_a_second_wider_read_returns_the_whole_set():
+    page = parse_reply(encode_reply(many(12), pages=2), pages=2)
+    assert page.count == 12 and page.complete and len(page.records) == 12
 
 
-def test_read_status_stops_after_one_page_when_it_is_enough():
-    rx = FakeRx()
-    assert read_status(rx, HUB).complete
-    assert [r[1] for r in rx.requests] == [1]
-
-
-def test_a_count_beyond_the_page_bound_is_refused():
-    rx = FakeRx(devices=many(10), count_override=31)
-    with pytest.raises(StatusError) as e:
-        read_status(rx, HUB)
-    assert reason(e) == "count" and [r[1] for r in rx.requests] == [1]
-
-
-def test_a_count_that_changes_between_reads_is_refused():
-    class Shifty(FakeRx):
-        def read_status(self, pages):
-            out = super().read_status(pages)
-            if len(self.devices) == 12:  # one more device appears between the two reads
-                self.devices = [*self.devices, FakeDevice("02:00:00:00:00:ff", rx_type=40)]
-            return out
-
-    with pytest.raises(StatusError) as e:
-        read_status(Shifty(devices=many(12)), HUB)
-    assert reason(e) == "count"
+def test_a_count_beyond_the_page_bound_is_not_complete():
+    page = parse_reply(encode_reply(many(10), pages=1, count=31))
+    assert not page.complete and page.pages_needed == 4
 
 
 def test_a_count_larger_than_the_records_sent_is_refused():
     # Receiver claims 12 but only 11 real records follow: record 11 is all zeros, so no marker.
-    rx = FakeRx(devices=many(11), count_override=12)
+    buf = FakeRx(devices=many(11), count_override=12).read_status(2)
     with pytest.raises(StatusError) as e:
-        read_status(rx, HUB)
+        parse_reply(buf, pages=2)
     assert reason(e) == "marker"
 
 
 def test_zero_devices_is_a_complete_empty_set():
-    page = read_status(FakeRx(devices=[]), HUB)
+    page = parse_reply(FakeRx(devices=[]).read_status(1))
     assert page.complete and page.records == ()
-
-
-# -- the right receiver --------------------------------------------------------------------
-
-def test_a_receiver_on_another_hub_is_refused_before_it_is_asked_anything():
-    rx = FakeRx(hub="1a86:8091#2")
-    with pytest.raises(StatusError) as e:
-        read_status(rx, HUB)
-    assert reason(e) == "wrong-hub" and not rx.requests
 
 
 # -- bindings ------------------------------------------------------------------------------
 
 def test_this_pcs_six_bound_devices_check_out():
-    got = check_bindings(read_status(FakeRx(), HUB), topology())
+    got = check_bindings(parse_reply(FakeRx().read_status(1)), topology())
     assert set(got) == {d.mac for d in this_pc()}
     assert got[PUMP].pump_rpm == 3180 and got[PUMP].coolant_c == 40
     assert got[BOTTOM].tach[:3] == (1694, 1678, 1684)
@@ -238,7 +190,7 @@ def test_this_pcs_six_bound_devices_check_out():
 def test_a_missing_bound_device_is_refused():
     rx = FakeRx(devices=[d for d in this_pc() if d.mac != PUMP])
     with pytest.raises(StatusError) as e:
-        check_bindings(read_status(rx, HUB), topology())
+        check_bindings(parse_reply(rx.read_status(1)), topology())
     assert reason(e) == "missing"
 
 
@@ -252,14 +204,14 @@ def test_a_bound_device_with_another_identity_is_refused(change, why):
     rx = FakeRx()
     rx.set(PUMP, **change)
     with pytest.raises(StatusError) as e:
-        check_bindings(read_status(rx, HUB), topology())
+        check_bindings(parse_reply(rx.read_status(1)), topology())
     assert reason(e) == why
 
 
 def test_an_unexpected_device_on_our_master_is_refused():
     rx = FakeRx(devices=[*this_pc(), FakeDevice("b1:10:dc:62:32:e1", rx_type=11, fans=2)])
     with pytest.raises(StatusError) as e:
-        check_bindings(read_status(rx, HUB), topology())
+        check_bindings(parse_reply(rx.read_status(1)), topology())
     assert reason(e) == "membership"
 
 
@@ -269,7 +221,7 @@ def test_other_masters_and_their_devices_are_ignored():
         FakeDevice("02:aa:bb:cc:dd:ee", rx_type=3, master_mac="01:18:cc:e5:66:e4"),
     ]
     rx = FakeRx(devices=[*this_pc(), *extra])
-    assert set(check_bindings(read_status(rx, HUB), topology())) == {d.mac for d in this_pc()}
+    assert set(check_bindings(parse_reply(rx.read_status(1)), topology())) == {d.mac for d in this_pc()}
 
 
 def test_an_incomplete_page_never_passes_the_binding_check():
@@ -332,6 +284,26 @@ def test_an_implausible_leap_is_not_progress():
     assert t.update(TICKS_PER_S + 60 * TICKS_PER_S, 2.0).state == "reset"  # 60 s of device time in 1 s
 
 
+def test_one_advance_after_a_stall_is_not_trusted():
+    t = ClockTracker()
+    for i in range(3):
+        t.update(i * TICKS_PER_S, float(i))
+    assert t.update(2 * TICKS_PER_S, 2.5).state == "fresh"  # a short pause is tolerated
+    for s in range(6, 13):
+        assert t.update(2 * TICKS_PER_S, float(s)).state == "stale"
+    f = t.update(3 * TICKS_PER_S, 13.0)  # the clock moves again
+    assert f.state == "warming" and f.streak == 1
+    assert t.update(4 * TICKS_PER_S, 14.0).state == "fresh"
+
+
+def test_one_advance_after_a_long_gap_between_reads_is_not_trusted():
+    t = ClockTracker()
+    for i in range(3):
+        t.update(i * TICKS_PER_S, float(i))
+    f = t.update(12 * TICKS_PER_S, 12.0)  # a plausible jump, but nothing was read for 10 s
+    assert f.state == "warming" and f.streak == 1
+
+
 def test_freshness_decays_without_a_new_read():
     t = ClockTracker()
     for i in range(3):
@@ -356,7 +328,7 @@ def test_tracker_rejects_host_time_going_backwards():
 # -- monitor over a fake RX ------------------------------------------------------------------
 
 def sample(mon, rx):
-    return mon.observe(read_status(rx, HUB), rx.now)
+    return mon.observe(parse_reply(rx.read_status(1)), rx.now)
 
 
 def test_monitor_reports_fresh_readings_after_repeated_progress():
@@ -407,5 +379,5 @@ def test_a_refused_page_leaves_freshness_untouched_and_it_decays():
 def test_fake_rx_reads_back_live_tachs_and_coolant():
     rx = FakeRx()
     rx.set(PUMP, tach=(0, 0, 0, 3200), fans_type=(0, 0, 0, 33))
-    got = check_bindings(read_status(rx, HUB), topology())
+    got = check_bindings(parse_reply(rx.read_status(1)), topology())
     assert got[PUMP].pump_rpm == 3200 and got[PUMP].coolant_c == 33
