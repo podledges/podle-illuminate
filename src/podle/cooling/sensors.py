@@ -14,9 +14,7 @@ a reason the value is withheld, so the policy never sees a reading it cannot tru
 * ``invalid:cpu`` - the producer marked it invalid, or it is not a finite number;
 * ``restart:cpu`` - the producer's sequence went backwards (it restarted);
 * ``stale:cpu`` - the sequence has not advanced for longer than ``stale_s``;
-* ``frozen:cpu`` - the sequence advances but the producer's sample time stands still, or (only when
-  ``frozen_value_s`` is set) the value has been bit-identical for that long. The value check is off
-  by default: faults latch until an explicit reset, and a coarse feed can sit still at idle.
+* ``frozen:cpu`` - the sequence advances but the producer's sample time stands still.
 """
 
 from __future__ import annotations
@@ -76,27 +74,20 @@ class CpuTempAdapter:
         cpu: str = EXPECTED_CPU,
         sensor: str = EXPECTED_SENSOR,
         stale_s: float = 3.0,
-        frozen_value_s: float | None = None,
     ):
         if not 0 < stale_s <= 3.0:
             raise ValueError("stale_s must be in (0, 3]")
-        if frozen_value_s is not None and frozen_value_s <= stale_s:
-            raise ValueError("frozen_value_s must exceed stale_s")
         self.feed, self.cpu, self.sensor = feed, cpu, sensor
-        self.stale_s, self.frozen_value_s = stale_s, frozen_value_s
+        self.stale_s = stale_s
         self._seq: int | None = None
         self._source: str | None = None
         self._advanced_at: float | None = None  # host time the sequence last advanced
-        self._first_at: float | None = None
         self._sample_time: float | None = None
         self._sample_moved_at: float | None = None  # host time the producer's sample time last moved
-        self._value: float | None = None
-        self._value_moved_at: float | None = None
 
     def _restart(self) -> None:
-        self._seq = self._advanced_at = self._first_at = None
+        self._seq = self._advanced_at = None
         self._sample_time = self._sample_moved_at = None
-        self._value = self._value_moved_at = None
 
     def poll(self, now: float) -> CpuTemp:
         try:
@@ -116,11 +107,8 @@ class CpuTempAdapter:
             return CpuTemp(None, "units:cpu", r.source)
         if not r.valid or not math.isfinite(r.value) or not math.isfinite(r.sample_time):
             return CpuTemp(None, "invalid:cpu", r.source)
-        if self._first_at is None:
-            self._first_at = now
         if self._seq is not None and r.sequence < self._seq:
             self._restart()
-            self._first_at = now
             self._seq = r.sequence
             return CpuTemp(None, "restart:cpu", r.source)
         if self._seq is None or r.sequence > self._seq:
@@ -128,15 +116,12 @@ class CpuTempAdapter:
             self._advanced_at = now
             if self._sample_time is None or r.sample_time != self._sample_time:
                 self._sample_time, self._sample_moved_at = r.sample_time, now
-            if self._value is None or r.value != self._value:
-                self._value, self._value_moved_at = r.value, now
-        since = self._advanced_at if self._advanced_at is not None else self._first_at
-        if now - since > self.stale_s:
+        if self._advanced_at is None:
+            return CpuTemp(None, "restart:cpu", r.source)  # re-anchored; wait for the sequence to advance
+        if now - self._advanced_at > self.stale_s:
             return CpuTemp(None, "stale:cpu", r.source)
         if now - self._sample_moved_at > self.stale_s:
             return CpuTemp(None, "frozen:cpu", r.source)  # new sequence numbers over an old sample
-        if self.frozen_value_s is not None and now - self._value_moved_at > self.frozen_value_s:
-            return CpuTemp(None, "frozen:cpu", r.source)  # Tctl never sits bit-identical this long
         return CpuTemp(Timestamped(r.value, self._advanced_at), None, r.source)
 
 

@@ -18,6 +18,7 @@ every target. Every decision is computed up front; the control site only shows t
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,10 @@ from .sensors import CpuTempAdapter, FakeCpuFeed
 MAX_SAMPLES = 86_400  # a day at one a second: a trace is bounded
 
 
+def _finite(x: float | None) -> float | None:
+    return x if x is None or math.isfinite(x) else None
+
+
 @dataclass(frozen=True)
 class Frame:
     """One replayed second: what was measured and what the policy decided."""
@@ -49,23 +54,23 @@ class Frame:
         s, d = self.sample, self.decision
 
         def age(r):
-            return None if r is None else round(s.at - r.at, 3)
+            return None if r is None else _finite(round(s.at - r.at, 3))
 
         def target(name, kind, key, value):
             tach = s.tach.get(name, ())
-            return {"name": name, "kind": kind, key: value, "rpm": [r.value for r in tach],
-                    "age_s": max((age(r) for r in tach), default=None)}
+            return {"name": name, "kind": kind, key: value, "rpm": [_finite(r.value) for r in tach],
+                    "age_s": None if any(age(r) is None for r in tach) else max((age(r) for r in tach), default=None)}
 
         targets = [target(name, "fans", "duty", duty) for name, duty in d.fans.items()]
         if self.pump_name is not None:
             targets.append(target(self.pump_name, "pump", "code", d.pump))
         return {
-            "t": s.at,
+            "t": _finite(s.at),
             "state": d.state,
             "faults": list(d.faults),
             "problems": list(d.problems),
-            "cpu": {"value": None if s.cpu is None else s.cpu.value, "age_s": age(s.cpu), "fault": self.cpu_fault},
-            "water": {"value": None if s.water is None else s.water.value, "age_s": age(s.water)},
+            "cpu": {"value": None if s.cpu is None else _finite(s.cpu.value), "age_s": age(s.cpu), "fault": self.cpu_fault},
+            "water": {"value": None if s.water is None else _finite(s.water.value), "age_s": age(s.water)},
             "targets": targets,
         }
 

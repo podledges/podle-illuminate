@@ -93,16 +93,7 @@ def test_new_sequence_numbers_over_a_frozen_sample_time_are_frozen():
     assert got.fault == "frozen:cpu"
 
 
-def test_a_value_bit_identical_for_too_long_is_frozen_when_asked():
-    r = Rig(frozen_value_s=10.0)
-    r.tick(value=48.25)
-    for _ in range(10):
-        assert r.tick().fault is None
-    assert r.tick().fault == "frozen:cpu"
-    assert r.tick(value=48.5).fault is None  # it moved: trusted again
-
-
-def test_a_steady_value_alone_is_not_a_fault_by_default():
+def test_a_steady_value_alone_is_not_a_fault():
     r = Rig()
     for _ in range(120):
         got = r.tick(value=40.0)
@@ -118,6 +109,17 @@ def test_a_producer_restart_is_reported_then_recovers():
     assert r.tick().fault is None
 
 
+def test_polling_again_after_a_restart_without_a_publish_is_a_fault_not_an_exception():
+    r = Rig()
+    for _ in range(3):
+        r.tick()
+    r.feed.restart()
+    assert r.tick().fault == "restart:cpu"
+    assert r.tick(publish=False, dt=0.5).fault == "restart:cpu"
+    assert r.tick(publish=False, dt=0.5).fault == "restart:cpu"
+    assert r.tick().fault is None
+
+
 def test_a_different_producer_starts_from_scratch():
     r = Rig()
     for _ in range(5):
@@ -127,7 +129,7 @@ def test_a_different_producer_starts_from_scratch():
     assert got.fault is None and got.source == "another"
 
 
-@pytest.mark.parametrize("kw", [{"stale_s": 5.0}, {"stale_s": 0.0}, {"stale_s": 3.0, "frozen_value_s": 2.0}])
+@pytest.mark.parametrize("kw", [{"stale_s": 5.0}, {"stale_s": 0.0}])
 def test_adapter_limits_only_tighten(kw):
     with pytest.raises(ValueError):
         CpuTempAdapter(FakeCpuFeed(), **kw)

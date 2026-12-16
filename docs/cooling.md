@@ -51,7 +51,6 @@ A reset lowers nothing by itself: warm-up and the 15 s hold start again.
 The policy accepts only `AMD Ryzen 7 9800X3D` / `CPU (Tctl/Tdie)` in C, the reading L-Connect uses on this PC.
 Windows gives a standard user no such value, so a real feed needs a separately approved, read-only collector; none is installed or provisioned here.
 The adapter withholds a reading for another chip, sensor or unit, an invalid or non-finite value, a producer restart, a sequence that stops advancing (stale), and new sequence numbers over an unchanged sample time (frozen).
-A bit-identical value can also count as frozen after a set time, off by default.
 
 ## Replay in the control site
 `illuminate serve --cooling-replay demo` (or a path to a trace file) shows the policy replaying a trace in the site's Cooling panel and in the `cooling` block of `GET /api/state`, looping one row a second.

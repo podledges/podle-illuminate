@@ -102,6 +102,22 @@ def test_a_trace_round_trips_through_a_file(tmp_path):
     assert replay(load_trace(path))[-1].decision.state == "ok"
 
 
+def test_nonfinite_trace_values_serialize_as_null(tmp_path):
+    path = tmp_path / "nan.json"
+    rows = [row(t) for t in range(3)]
+    rows[2].update({"water": float("nan"), "cpu": float("inf")})
+    rows[2]["tach"]["rear fans"] = [float("nan"), float("inf")]
+    path.write_text(json.dumps(trace(rows)), encoding="utf-8")  # holds bare NaN/Infinity, as json.loads accepts
+    now = [0.0]
+    view = ReplayView(load_trace(path), clock=lambda: now[0])
+    now[0] = 2.0
+    got = view.as_dict()
+    json.dumps(got, allow_nan=False)
+    assert got["water"]["value"] is None
+    assert got["cpu"]["value"] is None
+    assert [t for t in got["targets"] if t["name"] == "rear fans"][0]["rpm"] == [None, None]
+
+
 def test_the_view_loops_over_the_frames_by_elapsed_time():
     now = [100.0]
     view = ReplayView(trace([row(t) for t in range(10)]), clock=lambda: now[0])
