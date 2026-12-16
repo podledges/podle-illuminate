@@ -58,7 +58,7 @@ A snapshot whose digest doesn't match, or with another `schema`, is refused: imp
 ## Staying current
 
 Every time the `snapshot` source is read, it is also compared with L-Connect's live registry when that file exists.
-Any binding change there (a device added, removed or re-bound, a different LED count, rx or screen flag) is refused, naming what moved: import again, then check which fan answers to which label before trusting them.
+Any binding change there (a device added, removed or re-bound, a different LED count, rx, fan count, or screen or reverse flag) is refused, naming what moved: import again, then check which fan answers to which label before trusting them.
 L-Connect re-saving its fan readings, or a fan curve or speed limit edited there, is not a change.
 With no L-Connect registry on the PC at all, the snapshot stands on its own.
 
