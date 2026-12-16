@@ -127,8 +127,6 @@ class RegistrySource(Protocol):
 
     def load(self) -> dict[str, RfDevice]: ...
 
-    def describe(self) -> str: ...
-
 
 class LConnectRegistry:
     """L-Connect's ``savedDevices.config``, read live each time."""
@@ -140,9 +138,6 @@ class LConnectRegistry:
 
     def load(self) -> dict[str, RfDevice]:
         return load(self.path)  # module-level `load`, looked up per call
-
-    def describe(self) -> str:
-        return f"L-Connect's registry ({self.path or lconnect_data() / 'slv3' / 'config' / 'savedDevices.config'})"
 
 
 class SnapshotRegistry:
@@ -169,9 +164,6 @@ class SnapshotRegistry:
         snap = load_snapshot(self._path())
         check_current(snap, self.lconnect)
         return snap.rf_devices()
-
-    def describe(self) -> str:
-        return f"inventory snapshot ({self._path()})"
 
 
 def select(name: str | None = None, *, path: Path | None = None) -> RegistrySource:

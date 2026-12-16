@@ -6,7 +6,7 @@ PodleIlluminate reads that answer from one of two sources, picked per run with `
 | Source | What it reads | Use |
 |---|---|---|
 | `lconnect` (default) | L-Connect's live `C:/ProgramData/Lian-Li/L-Connect 3/slv3/config/savedDevices.config` | everyday runs while L-Connect stays installed |
-| `snapshot` | our own `state/inventory.json`, written by `illuminate inventory import` | runs that must not depend on L-Connect's file being current or present |
+| `snapshot` | our own `state/inventory.json`, written by `illuminate inventory import` | runs that stand alone when L-Connect's registry is absent; refused whenever L-Connect's bindings drift from it |
 
 `illuminate run` and `illuminate serve` read the selected source at startup, and the control site's Refresh re-reads that same source, never the other one.
 A selected source that can't be read stops the run with the reason; nothing silently falls back.
