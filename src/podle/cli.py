@@ -1,4 +1,4 @@
-"""`illuminate list` and `illuminate run <profile> --output preview`."""
+"""`illuminate list | run | serve | monitor | doctor | inventory | check-dongle`."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from podle.outputs import OUTPUTS, PLANNED, PreviewOutput, WirelessOutput
 from podle.reactions import compose, list_reactions, make_reaction
 from podle.signals import SIGNALS, make_signal
 from podle.themes import build_params, list_themes, load_theme
+from podle.wireless import registry
 
 
 def _unavailable_line(unavailable: dict[str, str]) -> str:
@@ -59,7 +60,7 @@ def cmd_run(args) -> int:
         w = profile.wireless
         targets = args.targets.split(",") if args.targets else w.get("targets")
         wireless = WirelessOutput(
-            devices, theme, loop_render, params,
+            devices, theme, loop_render, params, registry_source=registry.select(args.registry),
             targets=targets, send=args.send, lcd=None if args.no_lcd else (profile.lcd or None),
             refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
             frames_per_beat=int(w.get("frames_per_beat", 6)),
@@ -146,6 +147,7 @@ def cmd_serve(args) -> int:
             targets = target_override if target_override is not None else w.get("targets")
             wireless = WirelessOutput(
                 devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
+                registry_source=registry.select(args.registry),
                 targets=targets, send=send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
                 refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
                 frames_per_beat=int(w.get("frames_per_beat", 6)),
@@ -176,6 +178,49 @@ def cmd_serve(args) -> int:
         site.close()
         ctl.close()
     print(f"stopped after {ctl.engine.ticks} frames")
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    """What this PC has, who owns it, and what would stop us driving it. Opens no device, writes nothing."""
+    from podle import doctor
+
+    try:
+        devices = load_devices()
+    except (FileNotFoundError, ValueError) as e:
+        print(f"devices.toml: {e}", file=sys.stderr)
+        devices = None
+    findings = doctor.run(devices=devices)
+    print(doctor.render(findings))
+    return doctor.exit_code(findings)
+
+
+def cmd_inventory_import(args) -> int:
+    """Read L-Connect's saved registry (never a device) and write our snapshot of it atomically."""
+    from pathlib import Path
+
+    from podle.wireless import inventory
+
+    target = Path(args.to) if args.to else inventory.snapshot_path()
+    snap = inventory.build_snapshot(inventory.read_vendor_files(Path(args.source) if args.source else None))
+    try:
+        before = inventory.load_snapshot(target) if target.is_file() else None
+    except ValueError as e:
+        print(f"replacing an unreadable snapshot: {e}")
+        before = None
+    changes = inventory.diff(before, snap)
+    if before is not None and not changes:
+        print(f"{target} is already up to date ({len(snap.bindings)} devices); nothing written")
+        return 0
+    for line in changes:
+        print(f"  {line}")
+    if args.dry_run:
+        print("dry run: nothing written")
+        return 0
+    inventory.write_snapshot(snap, target)
+    print(f"wrote {target} ({len(snap.bindings)} devices, digest {snap.digest[:12]})")
+    if before is not None:
+        print("bindings changed: check which fan answers to which label again before trusting them")
     return 0
 
 
@@ -242,6 +287,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--send", action="store_true", help="wireless: really send to the PC (L-Connect must be stopped)")
     r.add_argument("--targets", help="wireless: comma-separated device kinds/roles/names, e.g. pump,strimer")
     r.add_argument("--no-lcd", action="store_true", help="wireless: leave the HydroShift LCD (and pump speed) alone")
+    r.add_argument("--registry", choices=registry.SOURCES, default="lconnect",
+                   help="wireless: where the device bindings come from: lconnect (L-Connect's live file, default) "
+                        "or snapshot (`illuminate inventory import`); Refresh re-reads the same one")
     r.add_argument("--fps", type=float, help="override the profile's frame rate")
     r.add_argument("--port", type=int, default=8765, help="preview port (default 8765)")
     r.add_argument("--duration", type=float, help="stop after this many seconds")
@@ -259,6 +307,9 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--dry-run", action="store_true", help="validate wireless packets but send nothing")
     v.add_argument("--targets", help="wireless: comma-separated device kinds/roles/names, e.g. pump,strimer")
     v.add_argument("--no-lcd", action="store_true", help="wireless: leave the HydroShift LCD (and pump speed) alone")
+    v.add_argument("--registry", choices=registry.SOURCES, default="lconnect",
+                   help="wireless: where the device bindings come from: lconnect (L-Connect's live file, default) "
+                        "or snapshot (`illuminate inventory import`); Refresh re-reads the same one")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "
@@ -267,6 +318,17 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--duration", type=float, help="stop after this many seconds")
     v.add_argument("--open", action="store_true", help="open the site in the default browser")
     v.set_defaults(fn=cmd_serve)
+    sub.add_parser(
+        "doctor",
+        help="read-only health check: L-Connect registry, snapshot, DLLs, who owns the devices",
+    ).set_defaults(fn=cmd_doctor)
+    inv = sub.add_parser("inventory", help="our snapshot of L-Connect's device registry")
+    inv_sub = inv.add_subparsers(dest="inventory_cmd", required=True)
+    imp = inv_sub.add_parser("import", help="read L-Connect's saved registry (no device is opened) and write the snapshot")
+    imp.add_argument("--from", dest="source", help="L-Connect data folder (default: its ProgramData folder)")
+    imp.add_argument("--to", help="snapshot file (default: state/inventory.json)")
+    imp.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
+    imp.set_defaults(fn=cmd_inventory_import)
     m = sub.add_parser("monitor", help="show live signal values (default: audio app_audio focus)")
     m.add_argument("signals", nargs="*", help=f"any of: {', '.join(SIGNALS)}")
     m.add_argument("--duration", type=float, help="stop after this many seconds")

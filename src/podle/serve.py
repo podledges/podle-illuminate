@@ -12,7 +12,7 @@ the static site from `podle.web` and a small API.
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
     POST /api/fans         {"fans": ["rear-lcd"], "color": "#FF0000", "brightness": 0.5}  hold those fans
                            {"fans": ["rear-lcd"], "release": true}  or {"release": true} for all of them
-    POST /api/refresh      {}  re-read L-Connect's registry; answers with the state plus a "refresh"
+    POST /api/refresh      {}  re-read the run's registry source (`--registry`); answers with the state plus a "refresh"
                            report of what came back, what went, and what changed identity
     POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
     POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)

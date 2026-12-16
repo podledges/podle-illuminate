@@ -7,3 +7,4 @@ __pycache__/
 decompiled/
 .lavish/
 web/node_modules/
+state/

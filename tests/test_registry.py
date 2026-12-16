@@ -7,6 +7,8 @@ down with it.
 
 import json
 
+import pytest
+
 from podle.wireless import registry
 
 # The rear group as the 2026-12-14 inventory records it (`data/fan-inventory-2026-12-14/report.md`):
@@ -63,3 +65,22 @@ def test_a_device_with_no_fans_has_no_screen_flags(tmp_path):
 def test_a_device_not_bound_to_its_master_is_reported_unbound(tmp_path):
     reg = registry.load(write(tmp_path / "devices.config", [{**REAR, "BindStatus": 0}]))
     assert not reg["c5:94:53:62:32:e1"].bound
+
+
+def test_a_strimer_or_pump_has_no_fans_even_though_l_connect_pads_its_per_fan_arrays(tmp_path):
+    """L-Connect writes four `BindLcd` entries on every row; read naively, a Strimer had four fans."""
+    strimer = {**REAR, "MacStr": "4C:48:EF:72:AB:E1", "LedNum": 174, "fan_num": 0, "dev_type": 3,
+               "RecType": [1, 0, 0, 0], "BindLcd": [False] * 4}
+    pump = {**strimer, "MacStr": "12:0E:E4:E5:66:E1", "LedNum": 24, "dev_type": 11, "RecType": [11, 0, 0, 0]}
+    fans = {**REAR, "fan_num": 0, "dev_type": 0, "RecType": [28, 28, 0, 0], "BindLcd": [True, False, False, False]}
+    reg = registry.load(write(tmp_path / "devices.config", [strimer, pump, fans]))
+    assert reg["4c:48:ef:72:ab:e1"].fans == 0 and reg["4c:48:ef:72:ab:e1"].lcd == ()
+    assert reg["12:0e:e4:e5:66:e1"].fans == 0
+    assert reg["c5:94:53:62:32:e1"].fans == 2 and reg["c5:94:53:62:32:e1"].lcd == (True, False)
+
+
+def test_a_malformed_row_is_refused_with_where_it_is(tmp_path):
+
+    broken = {k: v for k, v in REAR.items() if k != "rx_type"}
+    with pytest.raises(ValueError, match="has no rx_type"):
+        registry.load(write(tmp_path / "devices.config", [broken]))

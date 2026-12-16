@@ -134,11 +134,15 @@ class WirelessOutput:
         lcd: dict | None = None,
         lcd_interval: float = 1.0,
         rf_devices: dict[str, registry.RfDevice] | None = None,
+        registry_source: registry.RegistrySource | None = None,
         transport_factory: Callable | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ):
         self._all_devices = list(devices)
-        self._rf_devices = rf_devices if rf_devices is not None else registry.load()
+        # Startup and every Refresh read this one source, so they can never disagree about where
+        # the bindings come from.
+        self.registry_source = registry_source or registry.select()
+        self._rf_devices = rf_devices if rf_devices is not None else self.registry_source.load()
         self.unavailable = self._unavailable(self._rf_devices)
         self.targets = list(targets) if targets is not None else None
         self.devices, self.rf, self.master_mac, self.channel = self._resolve_targets(
@@ -282,13 +286,13 @@ class WirelessOutput:
         self._suspended.clear()
 
     def prepare_refresh(self, rf_devices: dict | None = None) -> tuple[_Retarget, dict]:
-        """Re-read L-Connect's registry and plan what can be driven now, plus what changed.
+        """Re-read the registry source and plan what can be driven now, plus what changed.
 
         Binding a device in L-Connect, or swapping a fan for one with a screen, happens over there
         while we are running; this is how that reaches us without a restart. Nothing is installed
         until `apply_retarget`, so a registry that can't be resolved leaves the run as it was.
         """
-        now = registry.load() if rf_devices is None else rf_devices
+        now = self.registry_source.load() if rf_devices is None else rf_devices
         unavailable = self._unavailable(now)
         plan = self.prepare_retarget(
             self.theme,
@@ -312,9 +316,9 @@ class WirelessOutput:
             if before is None or after is None:
                 continue
             said = []
-            for field, label in (("fans", "fan count"), ("led_num", "LED count"), ("rx_type", "rx_type")):
-                if getattr(before, field) != getattr(after, field):
-                    said.append(f"{label} {getattr(before, field)} -> {getattr(after, field)}")
+            for attr, label in (("fans", "fan count"), ("led_num", "LED count"), ("rx_type", "rx_type")):
+                if getattr(before, attr) != getattr(after, attr):
+                    said.append(f"{label} {getattr(before, attr)} -> {getattr(after, attr)}")
             if before.lcd != after.lcd:
                 said.append(f"LCD screens {_lcd_fans(before.lcd)} -> {_lcd_fans(after.lcd)}")
             if said:

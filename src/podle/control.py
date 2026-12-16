@@ -334,7 +334,7 @@ class Controller:
                 s.stop()
 
     def refresh_devices(self) -> dict:
-        """Re-read L-Connect's registry: drive whatever is bound now, and say what changed.
+        """Re-read the run's registry source: drive whatever is bound now, and say what changed.
 
         Devices are bound and fans are swapped in L-Connect, not here, so this is the way that
         reaches a running server. It reconciles availability and identity only: `devices.toml` keeps
