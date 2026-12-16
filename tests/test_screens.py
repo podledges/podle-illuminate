@@ -403,11 +403,11 @@ def test_a_failed_screen_retries_after_a_back_off(monkeypatch):
     clock = FakeClock()
     f = Factory(**{"69F1BC42741E1666": {"fail_open": True}})
     w = ScreenWorker(ScreenStatus("69F1BC42741E1666", "side 1", 1), f, clock)
-    w._send(JPEG)
+    w._send(JPEG, w._gen)
     assert w.status.error and w._retry_at == clock.t + 5.0
     f.per_serial = {}
     clock.t += 5.0
-    w._send(JPEG)
+    w._send(JPEG, w._gen)
     assert w.status.error is None and w.status.frames == 1
     w.stop()
 
@@ -748,7 +748,7 @@ def test_the_usb_transport_opens_only_its_own_serial_and_says_why_it_cannot(monk
 
 # --- the photo ----------------------------------------------------------------------------------
 
-def _banded(tmp_path, size=(1200, 600), name="wide.png"):
+def _banded(tmp_path, size=(1200, 600), name="wide.png", disc=(255, 255, 255)):
     """A wide image: red side bands that a centre crop must cut off, a white disc that must stay round."""
     from PIL import Image, ImageDraw
 
@@ -760,7 +760,7 @@ def _banded(tmp_path, size=(1200, 600), name="wide.png"):
     d.rectangle((left, top, left + side - 1, top + side - 1), fill=(0, 0, 255))
     r = side // 4
     cx, cy = w // 2, h // 2
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255))
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=disc)
     path = tmp_path / name
     im.save(path)
     return path
@@ -841,7 +841,7 @@ def test_photo_mode_sends_the_picture_to_every_screen_and_decodes_it_once(tmp_pa
         assert loads == [path]
         sent = [t.frames[-1][frame.ENCRYPTED_HEADER_LEN:] for ts in f.made.values() for t in ts]
         assert len(sent) == 3 and len(set(sent)) == 1  # the same picture on all three (headers carry a clock)
-        assert all(s["mode"] == "photo" and s["image"] == "wide.png" for s in m.state()["screens"])
+        assert all(s["mode"] == "photo" for s in m.state()["screens"])
     finally:
         m.close()
 
@@ -893,13 +893,20 @@ def test_a_picture_in_devices_toml_is_refused(tmp_path, body):
 
 
 def test_screens_photo_shows_exactly_the_picture_it_is_given(tmp_path, monkeypatch, capsys):
-    """The CLI's --image reaches the frame: the JPEG sent is the one built from that file, not any other."""
+    """--image beats state/screens.toml, and with no flag the toml's picture is the one sent.
+
+    The oracle is the picture's own centre colour, read back out of the JPEG that reached the screen.
+    A CLI that ignored --image (or ignored the toml) would send the other colour.
+    """
+    import io
+
+    from PIL import Image
+
     from podle.cli import main
     from podle.outputs import tl_lcd
-    from podle.screens.render import load_photo
 
-    picked = _banded(tmp_path, (900, 600), "picked.png")
-    other = _banded(tmp_path, (600, 900), "other.png")
+    picked = _banded(tmp_path, (900, 600), "picked.png", disc=(0, 200, 0))
+    other = _banded(tmp_path, (600, 900), "other.png", disc=(230, 230, 0))
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "screens.toml").write_text(f"image = {str(other)!r}\n")
     sent = []
@@ -914,8 +921,104 @@ def test_screens_photo_shows_exactly_the_picture_it_is_given(tmp_path, monkeypat
 
     monkeypatch.setattr(config, "home", lambda: tmp_path)
     (tmp_path / "devices.toml").write_text((Path(__file__).parents[1] / "devices.toml").read_text())
+
+    def centre(jpeg):
+        im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        return im.getpixel((im.width // 2, im.height // 2))
+
     assert main(["screens", "photo", "--serial", "E6920940141F0866", "--image", str(picked)]) == 0
-    want = Card().photo(load_photo(picked))
-    assert len(sent) == 1 and sent[0][: len(want)] == want
     assert main(["screens", "photo", "--serial", "E6920940141F0866"]) == 0  # no flag: state/screens.toml
-    assert sent[1][: len(Card().photo(load_photo(other)))] == Card().photo(load_photo(other))
+    assert len(sent) == 2 and sent[0] != sent[1]
+    first, second = centre(sent[0]), centre(sent[1])
+    assert first[1] > 150 and first[0] < 80 and first[2] < 80, first  # green: the --image picture
+    assert second[0] > 150 and second[1] > 150 and second[2] < 80, second  # yellow: state/screens.toml
+
+
+def test_screens_photo_with_an_unreadable_image_says_so_and_exits_1(tmp_path, monkeypatch, capsys):
+    from podle.cli import main
+    import podle.config as config
+
+    bad = tmp_path / "bad.jpg"
+    bad.write_bytes(b"not an image")
+    monkeypatch.setattr(config, "home", lambda: tmp_path)
+    (tmp_path / "devices.toml").write_text((Path(__file__).parents[1] / "devices.toml").read_text())
+    assert main(["screens", "photo", "--image", str(bad)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("error:") and "Traceback" not in captured.err
+
+
+def test_screens_list_releases_every_usb_handle(monkeypatch, capsys):
+    import podle.outputs.tl_lcd as tl_lcd
+    from podle.cli import main
+
+    disposed = []
+    devs = [("69F1BC42741E1666", object()), (None, object())]
+    monkeypatch.setattr(tl_lcd, "list_screens", lambda *a: devs)
+    monkeypatch.setattr(tl_lcd, "_dispose", lambda d: disposed.append(d))
+    assert main(["screens", "list"]) == 0
+    assert disposed == [d for _, d in devs]
+
+
+def test_two_screens_with_one_serial_are_refused_and_every_handle_released(monkeypatch):
+    import podle.outputs.tl_lcd as tl_lcd
+
+    disposed, claimed = [], []
+    a, b, c = object(), object(), object()
+    monkeypatch.setattr(tl_lcd, "list_screens", lambda dll=None: [("E6920940141F0866", a), ("E6920940141F0866", b), ("B4835AD3CB160DA6", c)])
+    monkeypatch.setattr(tl_lcd, "_dispose", lambda d: disposed.append(d))
+    import usb.util
+
+    monkeypatch.setattr(usb.util, "claim_interface", lambda d, i: claimed.append(d))
+    with pytest.raises(RuntimeError, match="refusing to guess"):
+        tl_lcd.UsbScreenTransport("E6920940141F0866").open()
+    assert disposed == [a, b, c] and claimed == []
+
+
+def test_a_send_that_fails_after_off_leaves_the_screen_with_no_error():
+    serial = "69F1BC42741E1666"
+    gate, entered = threading.Event(), threading.Event()
+
+    class Failing(SlowTransport):
+        def write(self, f):
+            self.entered.set()
+            self.gate.wait(5)
+            raise OSError("pipe broke")
+
+    def factory(s):
+        t = Failing(s)
+        t.gate, t.entered = gate, entered
+        return t
+
+    m = ScreenManager([Screen(serial, "side 1")], transport_factory=factory, card_factory=FakeCard)
+    m.start()
+    try:
+        m.set_mode("identify")
+        assert entered.wait(5)
+        m.set_mode("off")
+        gate.set()
+        time.sleep(0.3)
+        st = m.state()["screens"][0]
+        assert st["mode"] == "off" and st["error"] is None
+    finally:
+        gate.set()
+        m.close()
+
+
+def test_a_stats_renderer_bug_is_shown_only_on_screens_in_stats_mode():
+    class Broken(FakeCard):
+        def stats(self, readings):
+            raise RuntimeError("boom")
+
+    m = ScreenManager(SCREENS, transport_factory=Factory(), card_factory=Broken, stats_interval=1.0)
+    m.workers[SCREENS[0].serial].status.mode = "stats"
+    m.workers[SCREENS[1].serial].status.mode = "identify"
+    m.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not m.workers[SCREENS[0].serial].status.error and time.monotonic() < deadline:
+            time.sleep(0.05)
+        by = {st["serial"]: st for st in m.state()["screens"]}
+        assert "boom" in by[SCREENS[0].serial]["error"]
+        assert by[SCREENS[1].serial]["error"] is None and by[SCREENS[2].serial]["error"] is None
+    finally:
+        m.close()

@@ -154,7 +154,7 @@ def _pick_screens(args) -> list:
 def cmd_screens_list(args) -> int:
     """The fan screens attached over USB, and which devices.toml label each serial has. Writes nothing."""
     from podle.config import load_screens
-    from podle.outputs.tl_lcd import list_screens
+    from podle.outputs.tl_lcd import _dispose, list_screens
 
     labels = {s.serial: s.label for s in load_screens()}
     try:
@@ -162,12 +162,16 @@ def cmd_screens_list(args) -> int:
     except (ImportError, OSError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    print(f"{len(found)} TL fan screen(s) attached")
-    for serial, _ in found:
-        print(f"  {serial or '(serial unreadable)':<18} {labels.get(serial or '', 'not in devices.toml')}")
-    for serial, label in labels.items():
-        if serial not in {s for s, _ in found}:
-            print(f"  {serial:<18} {label}  (in devices.toml, not attached)")
+    try:
+        print(f"{len(found)} TL fan screen(s) attached")
+        for serial, _ in found:
+            print(f"  {serial or '(serial unreadable)':<18} {labels.get(serial or '', 'not in devices.toml')}")
+        for serial, label in labels.items():
+            if serial not in {s for s, _ in found}:
+                print(f"  {serial:<18} {label}  (in devices.toml, not attached)")
+    finally:
+        for _, dev in found:
+            _dispose(dev)
     return 0
 
 
@@ -194,6 +198,9 @@ def cmd_screens_show(args) -> int:
         state = mgr.state()
     except KeyboardInterrupt:
         state = mgr.state()
+    except OSError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     finally:
         mgr.close()
     for note in state["notes"]:

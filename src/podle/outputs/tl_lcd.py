@@ -120,6 +120,8 @@ class UsbScreenTransport:
                 _dispose(d)
             raise RuntimeError(f"screen {self.serial} is not attached{why}")
         if len(matches) > 1:
+            for _, d in found:
+                _dispose(d)
             raise RuntimeError(f"two screens report serial {self.serial}; refusing to guess")
         for s, d in found:
             if d is not matches[0]:
@@ -161,11 +163,6 @@ class UsbScreenTransport:
                 self._dev = None
 
 
-def _file_name(path) -> str | None:
-    """'C:\\Pictures\\cat.jpg' -> 'cat.jpg' on any OS."""
-    return None if path is None else str(path).replace("\\", "/").rsplit("/", 1)[-1]
-
-
 MODES = ("off", "photo", "identify", "stats")
 MIN_STATS_INTERVAL = 1.0
 RETRY_S = 5.0
@@ -176,7 +173,6 @@ class ScreenStatus:
     serial: str
     label: str
     index: int
-    image: str | None = None  # the default picture's file name, for display
     mode: str = "off"
     frames: int = 0
     last_ms: float = 0.0
@@ -188,7 +184,6 @@ class ScreenStatus:
             "serial": self.serial,
             "label": self.label,
             "index": self.index,
-            "image": self.image,
             "mode": self.mode,
             "frames": self.frames,
             "last_ms": round(self.last_ms),
@@ -235,6 +230,7 @@ class ScreenWorker:
         with self._lock:
             self._job = None
             self._gen += 1
+            self.status.error = None
             self._idle.set()
 
     def wait_idle(self, timeout: float) -> bool:
@@ -257,8 +253,10 @@ class ScreenWorker:
             except Exception:
                 pass
 
-    def _fail(self, message: str) -> None:
-        self.status.error = message
+    def _fail(self, message: str, gen: int) -> None:
+        with self._lock:
+            if self._gen == gen:  # a failure after an Off or a newer frame is not this screen's to show
+                self.status.error = message
         self._close()
         self._retry_at = self._clock() + RETRY_S
 
@@ -282,14 +280,14 @@ class ScreenWorker:
                 self._stop.wait(min(wait, 0.5))
                 self._wake.set()
                 continue
-            ok = self._send(jpeg)
+            ok = self._send(jpeg, gen)
             with self._lock:
                 if not ok and self._gen == gen:  # retried after the back-off, unless replaced or cancelled
                     self._job = jpeg
                 if self._job is None or (not ok and self._gen == gen):  # a held retry is not work in flight
                     self._idle.set()
 
-    def _send(self, jpeg: bytes) -> bool:
+    def _send(self, jpeg: bytes, gen: int) -> bool:
         start = time.perf_counter()
         try:
             if self._transport is None:
@@ -303,7 +301,7 @@ class ScreenWorker:
             frame = self._builder.build(jpeg, int(self._clock() * 1000))
             self._transport.write(frame)
         except Exception as e:
-            self._fail(f"{type(e).__name__}: {e}")
+            self._fail(f"{type(e).__name__}: {e}", gen)
             return False
         self.status.frames += 1
         self.status.last_ms = (time.perf_counter() - start) * 1000
@@ -353,8 +351,7 @@ class ScreenManager:
         self._cards: dict[str, object] = {}
         self.workers: dict[str, ScreenWorker] = {}
         for i, s in enumerate(screens):
-            status = ScreenStatus(serial=s.serial, label=s.label, index=i + 1,
-                                  image=_file_name(s.image))
+            status = ScreenStatus(serial=s.serial, label=s.label, index=i + 1)
             self.workers[s.serial] = ScreenWorker(status, transport_factory, clock)
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -408,7 +405,6 @@ class ScreenManager:
                 w.status.mode = mode
                 if mode == "off":
                     w.cancel()
-                    w.status.error = None
                 elif mode == "photo":
                     w.submit(self._card(w).photo(pictures[w.status.serial]))
                 elif mode == "identify":
@@ -456,7 +452,8 @@ class ScreenManager:
                     self.tick()
             except Exception as e:  # a renderer bug must not take the stats loop down silently
                 for w in self.workers.values():
-                    w.status.error = f"stats: {type(e).__name__}: {e}"
+                    if w.status.mode == "stats":
+                        w.status.error = f"stats: {type(e).__name__}: {e}"
 
     def state(self) -> dict:
         now = self._clock()

@@ -848,13 +848,18 @@ test("a screen mode button posts that mode for the picked screen and lights up o
   assert.equal(p.posts[0].path, "/api/screens");
   assert.deepEqual(p.posts[0].body, { mode: "identify", serials: ["69F1BC42741E1666"] });
   const after = screensState();
-  for (const s of after.screens) Object.assign(s, { mode: "identify", frames: 1, age_s: 0.2 });
+  Object.assign(after.screens[0], { mode: "identify", frames: 1, age_s: 0.2 });
   p.server.state = { ...p.server.state, screens: after };
   p.posts[0].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
   await settle();
   assert.equal(p.screen("identify").attrs["aria-pressed"], "true");
   assert.equal(p.screen("off").attrs["aria-pressed"], "false");
-  assert.match(p.elements["screens-list"].children[1].textContent, /rear LCD · identify · 1 sent, 0.2s ago/);
+  assert.match(p.elements["screens-list"].children[0].textContent, /side 1 · identify · 1 sent, 0.2s ago/);
+  assert.match(p.elements["screens-list"].children[1].textContent, /rear LCD · off · nothing sent/);
+  p.elements["screens-pick"].value = "E6920940141F0866";
+  p.elements["screens-pick"].listeners.change();
+  assert.equal(p.screen("identify").attrs["aria-pressed"], "false");
+  assert.equal(p.screen("off").attrs["aria-pressed"], "true");
 });
 
 test("a screen whose last frame failed says why, and the others are unaffected", async () => {

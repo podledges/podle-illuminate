@@ -463,15 +463,20 @@
   // The buttons act on the screen picked here (Off on all of them): a real write always names one screen.
   // One line per screen: its label, what it shows, and the last error if the last frame failed.
   let screenKey = "";
-  function showScreens(sc) {
-    $("screens-box").hidden = !sc;
-    if (!sc) return;
-    const modes = new Set(sc.screens.map((s) => s.mode));
-    const mode = modes.size === 1 ? [...modes][0] : null;
+  let screensShown = [];
+  // The buttons light for the mode of the screen picked, since that is the screen they act on.
+  function lightScreenButtons() {
+    const now = screensShown.find((s) => s.serial === $("screens-pick").value);
+    const mode = now ? now.mode : null;
     for (const b of document.querySelectorAll("[data-screens]")) {
       b.classList.toggle("btn-primary", b.dataset.screens === mode);
       b.setAttribute("aria-pressed", String(b.dataset.screens === mode));
     }
+  }
+  function showScreens(sc) {
+    $("screens-box").hidden = !sc;
+    if (!sc) return;
+    screensShown = sc.screens;
     const pick = $("screens-pick");
     const serials = sc.screens.map((s) => s.serial);
     if (serials.join() !== screenKey) {
@@ -486,6 +491,7 @@
       }
       pick.value = keep;
     }
+    lightScreenButtons();
     const list = $("screens-list");
     list.replaceChildren();
     for (const s of sc.screens) {
@@ -684,6 +690,7 @@
     want.refresh = true;
     changed(0, true);
   });
+  $("screens-pick").addEventListener("change", lightScreenButtons);
   for (const b of document.querySelectorAll("[data-screens]")) {
     b.addEventListener("click", () => {
       const mode = b.dataset.screens;
