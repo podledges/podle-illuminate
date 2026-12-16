@@ -18,7 +18,6 @@ Code: `src/podle/wireless/registry.py` (sources) and `src/podle/wireless/invento
 illuminate doctor                         # read-only health check, safe while L-Connect is running
 illuminate inventory import --dry-run     # show what an import would change, write nothing
 illuminate inventory import               # write state/inventory.json
-illuminate inventory show                 # the snapshot, one line per device
 illuminate serve --registry snapshot      # drive what the snapshot says is bound
 ```
 

@@ -224,31 +224,6 @@ def cmd_inventory_import(args) -> int:
     return 0
 
 
-def cmd_inventory_show(args) -> int:
-    from pathlib import Path
-
-    from podle.wireless import inventory
-
-    snap = inventory.load_snapshot(Path(args.path) if args.path else None)
-    if args.json:
-        print(snap.to_json(), end="")
-        return 0
-    print(f"imported {snap.imported_at}, digest {snap.digest[:12]}")
-    for b in snap.bindings:
-        flags = []
-        if any(b.lcd):
-            flags.append("LCD " + "".join("y" if x else "-" for x in b.lcd))
-        if any(b.reverse):
-            flags.append("reverse " + "".join("y" if x else "-" for x in b.reverse))
-        extra = f"  max {b.max_rpm} rpm" if b.max_rpm else ""
-        print(
-            f"  #{b.slot.saved_position} {b.mac}  {b.kind or f'type {b.dev_type}':<8} {b.group_name or '-':<12} "
-            f"rx {b.rx_type:<3} {b.led_num:>4} LEDs  {'bound' if b.bound else 'UNBOUND'}"
-            f"{'  ' + ', '.join(flags) if flags else ''}{extra}"
-        )
-    return 0
-
-
 def _bar(x: float, width: int = 20) -> str:
     n = int(round(min(max(x, 0.0), 1.0) * width))
     return "#" * n + "." * (width - n)
@@ -354,10 +329,6 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("--to", help="snapshot file (default: state/inventory.json)")
     imp.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
     imp.set_defaults(fn=cmd_inventory_import)
-    show = inv_sub.add_parser("show", help="print the snapshot")
-    show.add_argument("--path", help="snapshot file (default: state/inventory.json)")
-    show.add_argument("--json", action="store_true", help="the snapshot file as written")
-    show.set_defaults(fn=cmd_inventory_show)
     m = sub.add_parser("monitor", help="show live signal values (default: audio app_audio focus)")
     m.add_argument("signals", nargs="*", help=f"any of: {', '.join(SIGNALS)}")
     m.add_argument("--duration", type=float, help="stop after this many seconds")

@@ -333,12 +333,3 @@ def test_inventory_import_refuses_an_inconsistent_registry_and_keeps_the_old_sna
     assert main(["inventory", "import", "--from", str(vendor), "--to", str(target)]) == 1
     assert "mid-rebind" in capsys.readouterr().err
     assert target.read_bytes() == first
-
-
-def test_inventory_show_lists_the_snapshot(tmp_path, capsys):
-    target = inventory.write_snapshot(snapshot(), tmp_path / "inventory.json")
-    assert main(["inventory", "show", "--path", str(target)]) == 0
-    out = capsys.readouterr().out
-    assert f"#5 {BOTTOM}  fans" in out and "max 2300 rpm" in out and "reverse yyy" in out
-    assert main(["inventory", "show", "--path", str(target), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["digest"] == inventory.load_snapshot(target).digest
