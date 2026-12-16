@@ -859,17 +859,63 @@ def test_photo_mode_with_no_image_or_a_broken_one_changes_no_screen(tmp_path):
     m.close()
 
 
-def test_devices_toml_gives_every_screen_the_captains_photo(tmp_path):
-    screens = load_screens()
-    assert len(screens) == 3
-    assert {str(s.image) for s in screens} == {r"C:\Users\ayden\Pictures\camphoto_1804928587 (1).jpg"}
+def test_no_picture_is_named_in_git_the_pc_chooses_it(tmp_path, monkeypatch):
+    """devices.toml names no picture; --image wins over state/screens.toml, and with neither there is none."""
+    from podle.config import screen_image
+
+    assert all(s.image is None for s in load_screens())
+    toml = (Path(__file__).parents[1] / "devices.toml").read_text()
+    assert not any(ext in toml.lower() for ext in (".jpg", ".jpeg", ".png", "pictures"))
+    monkeypatch.setenv("PODLE_HOME", str(tmp_path))
+    assert screen_image() is None
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "screens.toml").write_text("image = 'C:\\Users\\me\\Pictures\\new.jpg'\n")
+    assert str(screen_image()) == r"C:\Users\me\Pictures\new.jpg"
+    (tmp_path / "state" / "screens.toml").write_text('image = "pics/new.jpg"\n')
+    assert screen_image() == tmp_path / "state" / "pics" / "new.jpg"
+    assert screen_image(tmp_path / "flag.jpg") == tmp_path / "flag.jpg"
+    with pytest.raises(ValueError, match="needs a file path"):
+        screen_image("  ")
+    (tmp_path / "state" / "screens.toml").write_text("image = 3\n")
+    with pytest.raises(ValueError, match="image must be a file path"):
+        screen_image()
+
+
+@pytest.mark.parametrize("body", [
+    '[screens]\nimage = "a.jpg"\n[[screen]]\nserial = "69F1BC42741E1666"\nlabel = "a"\n',
+    '[[screen]]\nserial = "69F1BC42741E1666"\nlabel = "a"\nimage = "own.jpg"\n',
+])
+def test_a_picture_in_devices_toml_is_refused(tmp_path, body):
     p = tmp_path / "devices.toml"
-    p.write_text(
-        '[screens]\nimage = "default.jpg"\n'
-        '[[screen]]\nserial = "69F1BC42741E1666"\nlabel = "a"\n'
-        '[[screen]]\nserial = "B4835AD3CB160DA6"\nlabel = "b"\nimage = "own.jpg"\n'
-        '[[screen]]\nserial = "E6920940141F0866"\nlabel = "c"\n'
-    )
-    a, b, c = load_screens(p)
-    assert a.image == tmp_path / "default.jpg" and c.image == tmp_path / "default.jpg"
-    assert b.image == tmp_path / "own.jpg"
+    p.write_text(body)
+    with pytest.raises(ValueError, match="chosen on this PC"):
+        load_screens(p)
+
+
+def test_screens_photo_shows_exactly_the_picture_it_is_given(tmp_path, monkeypatch, capsys):
+    """The CLI's --image reaches the frame: the JPEG sent is the one built from that file, not any other."""
+    from podle.cli import main
+    from podle.outputs import tl_lcd
+    from podle.screens.render import load_photo
+
+    picked = _banded(tmp_path, (900, 600), "picked.png")
+    other = _banded(tmp_path, (600, 900), "other.png")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "screens.toml").write_text(f"image = {str(other)!r}\n")
+    sent = []
+
+    class Recording(DryRunScreenTransport):
+        def write(self, f):
+            super().write(f)
+            sent.append(bytes(f[frame.ENCRYPTED_HEADER_LEN:]))
+
+    monkeypatch.setattr(tl_lcd, "DryRunScreenTransport", Recording)
+    import podle.config as config
+
+    monkeypatch.setattr(config, "home", lambda: tmp_path)
+    (tmp_path / "devices.toml").write_text((Path(__file__).parents[1] / "devices.toml").read_text())
+    assert main(["screens", "photo", "--serial", "E6920940141F0866", "--image", str(picked)]) == 0
+    want = Card().photo(load_photo(picked))
+    assert len(sent) == 1 and sent[0][: len(want)] == want
+    assert main(["screens", "photo", "--serial", "E6920940141F0866"]) == 0  # no flag: state/screens.toml
+    assert sent[1][: len(Card().photo(load_photo(other)))] == Card().photo(load_photo(other))

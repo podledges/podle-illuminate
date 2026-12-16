@@ -134,9 +134,10 @@ def _screen_manager(screens, send: bool, sensors: bool = True):
 
 
 def _pick_screens(args) -> list:
-    from podle.config import load_screens
+    from podle.config import load_screens, screen_image
 
-    screens = load_screens()
+    # Only Photo shows a picture, so only Photo reads which one.
+    screens = load_screens(image=screen_image(args.image) if args.mode == "photo" else None)
     if not screens:
         raise ValueError("devices.toml lists no [[screen]]")
     if args.serial:
@@ -222,12 +223,15 @@ def cmd_serve(args) -> int:
     send = use_wireless and not args.dry_run
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
+    if args.image is not None and not args.screens:
+        print("error: --image only applies with --screens", file=sys.stderr)
+        return 2
     if args.screens:
-        from podle.config import load_screens
+        from podle.config import load_screens, screen_image
 
         # The screens are their own USB devices: they send whenever the lights do, never otherwise.
         try:
-            ctl.screens = _screen_manager(load_screens(), send=send)
+            ctl.screens = _screen_manager(load_screens(image=screen_image(args.image)), send=send)
         except RuntimeError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
@@ -421,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--screens", action="store_true",
                    help="also drive the TL fan screens (devices.toml [[screen]]) from the site; they send "
                         "only when the lights do")
+    v.add_argument("--image", help="with --screens: the picture Photo shows (default: image in state/screens.toml)")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "
@@ -447,12 +452,14 @@ def main(argv: list[str] | None = None) -> int:
     scr_sub = scr.add_subparsers(dest="screens_cmd", required=True)
     scr_sub.add_parser("list", help="attached screens and their devices.toml labels (writes nothing)").set_defaults(
         fn=cmd_screens_list)
-    for mode, helptext in (("photo", "show the screen's picture from devices.toml (cropped square, never stretched)"),
+    for mode, helptext in (("photo", "show a picture, cropped square and never stretched"),
                            ("identify", "show each screen's number, label and serial"),
                            ("stats", "show live CPU/GPU temperature and load, once a second")):
         sp = scr_sub.add_parser(mode, help=helptext + " (dry run unless --send)")
         sp.add_argument("--serial", help="only this screen (required with --send)")
         sp.add_argument("--send", action="store_true", help="really write to the screen")
+        if mode == "photo":
+            sp.add_argument("--image", help="the picture to show (default: image in state/screens.toml)")
         if mode == "stats":
             sp.add_argument("--duration", type=float, default=10.0, help="seconds to keep updating (default 10)")
         sp.set_defaults(fn=cmd_screens_show, mode=mode)

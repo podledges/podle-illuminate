@@ -76,10 +76,8 @@ role = "pump"
 led_count = 24
 
 # TL Wireless fan screens (USB 1cbe:0006), one per USB serial, in the order the control site lists them.
-# `image` is the picture every screen shows by default (a [[screen]] can name its own): it is only
-# ever read, centre-cropped to a square and scaled to the panel, never stretched.
-[screens]
-image = 'C:\Users\ayden\Pictures\camphoto_1804928587 (1).jpg'
+# The picture they show is chosen on this PC, not here: `--image <file>`, or `image` in the
+# git-ignored `state/screens.toml` (`docs/screens.md`).
 
 # Windows reports these three serials (`data/fan-inventory-2026-12-14/report.md`); the labels are a
 # hypothesis from L-Connect's logs and USB ports, not yet seen on the case. Show the identify card

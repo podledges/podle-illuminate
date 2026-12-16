@@ -13,19 +13,25 @@ pip install -e ".[screens]"     # Pillow draws the cards, psutil reads CPU load
 
 Each screen is listed by USB serial in `devices.toml` under `[[screen]]`, with a label saying which fan it sits on.
 The three serials are what Windows reports; the labels are a hypothesis until each screen has been seen showing its own identify card.
-`[screens] image` is the picture every screen shows by default (a `[[screen]]` can set its own `image`); a relative path is relative to `devices.toml`.
-On this PC it is the photo `C:/Users/ayden/Pictures/camphoto_1804928587 (1).jpg`, read from where it is and never copied, moved or changed.
+The picture Photo shows is chosen on the PC and never committed: `--image <file>` on `screens photo` or `serve --screens`, else `image` in the git-ignored `state/screens.toml`:
+
+```toml
+image = 'C:\Users\you\Pictures\my-photo.jpg'   # a relative path is relative to state/
+```
+
+The file is only ever read where it is, never copied, moved or changed; `devices.toml` refuses an `image` key, so no personal picture ends up in Git.
+With neither set, Photo refuses and names both ways to set one.
 
 ## Commands
 
 ```bash
 illuminate screens list                                      # attached screens and their labels; writes nothing
-illuminate screens photo                                     # dry run: builds and checks every frame, sends nothing
-illuminate screens photo --send --serial E6920940141F0866    # the photo on one screen, for real
+illuminate screens photo --image <file>                      # dry run: builds and checks every frame, sends nothing
+illuminate screens photo --image <file> --send --serial E6920940141F0866   # that picture on one screen, for real
 illuminate screens identify                                  # dry run
 illuminate screens identify --send --serial E6920940141F0866 # one screen, for real
 illuminate screens stats --send --serial E6920940141F0866 --duration 30
-illuminate serve --screens                                   # control site with Off / Photo / Identify / Stats
+illuminate serve --screens --image <file>                    # control site with Off / Photo / Identify / Stats
 ```
 
 `--send` takes exactly one `--serial`, so a first write reaches one known screen.
@@ -35,7 +41,7 @@ In the site the screens start **Off** (nothing sent; each keeps whatever it last
 
 ## What they show
 
-- **Photo**: the screen's image, centre-cropped to a square and scaled to 400x400 (never stretched), with its EXIF rotation applied.
+- **Photo**: the chosen picture, centre-cropped to a square and scaled to 400x400 (never stretched), with its EXIF rotation applied.
   It is decoded once and shared by every screen showing it; a missing or unreadable file changes no screen and says why.
 - **Identify**: a big number (its place in `devices.toml`), its label, and the last eight characters of its serial.
 - **Stats**: CPU and GPU temperature and load, refreshed at most once a second.

@@ -238,7 +238,7 @@ def load_devices(path: Path | None = None) -> list[Device]:
 class Screen:
     """One TL Wireless fan screen, by its USB serial. `label` says which fan it sits on.
 
-    `image` is the picture it shows by default: its own `image`, else `[screens] image`, else none.
+    `image` is the picture it shows in photo mode, chosen on this PC (`screen_image`), or None.
     """
 
     serial: str
@@ -247,28 +247,46 @@ class Screen:
 
 
 _SERIAL = re.compile(r"^[0-9A-F]{8,32}\Z")
+SCREEN_SETTINGS = "screens.toml"  # in state/, git-ignored: this PC's own picture, never committed
 
 
-def load_screens(path: Path | None = None) -> list[Screen]:
-    """The `[[screen]]` entries of `devices.toml`, in file order (empty when there are none)."""
+def local_path(value: str, base: Path) -> Path:
+    """A path from a settings file: absolute as written (a Windows "C:\\..." path too), else from `base`."""
+    p = Path(value)
+    return p if p.is_absolute() or PureWindowsPath(value).is_absolute() else base / p
+
+
+def screen_image(override: str | Path | None = None) -> Path | None:
+    """The picture the fan screens show: `override` (a --image flag), else `image` in
+    `state/screens.toml`, else None. Personal pictures stay on the PC; nothing in Git names one.
+    """
+    if override is not None:
+        if not str(override).strip():
+            raise ValueError("--image needs a file path")
+        return Path(override)
+    path = home() / "state" / SCREEN_SETTINGS
+    if not path.is_file():
+        return None
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    value = data.get("image")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{path}: image must be a file path")
+    return local_path(value, path.parent)
+
+
+def load_screens(path: Path | None = None, image: Path | None = None) -> list[Screen]:
+    """The `[[screen]]` entries of `devices.toml`, in file order, each showing `image` in photo mode."""
     path = path or home() / "devices.toml"
     with open(path, "rb") as f:
         data = tomllib.load(f)
-    defaults = data.get("screens", {})
-    if not isinstance(defaults, dict):
-        raise ValueError(f"{path}: [screens] must be a table")
-
-    def image(value, where: str) -> Path | None:
-        if value is None:
-            return None
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{path}: {where} image must be a file path")
-        p = Path(value)
-        # A Windows path ("C:\\..." or a UNC share) is absolute wherever the file is read.
-        absolute = p.is_absolute() or PureWindowsPath(value).is_absolute()
-        return p if absolute else path.parent / p
-
-    default_image = image(defaults.get("image"), "[screens]")
+    if "screens" in data or any("image" in s for s in data.get("screen", [])):
+        raise ValueError(
+            f"{path}: the screens' picture is chosen on this PC (--image or state/{SCREEN_SETTINGS}), "
+            "not in devices.toml"
+        )
     screens = []
     for s in data.get("screen", []):
         serial = str(s.get("serial", "")).upper()
@@ -277,8 +295,7 @@ def load_screens(path: Path | None = None) -> list[Screen]:
         label = str(s.get("label", "")).strip()
         if not label:
             raise ValueError(f"{path}: screen {serial} needs a label")
-        own = image(s.get("image"), f"screen {serial}")
-        screens.append(Screen(serial=serial, label=label, image=own or default_image))
+        screens.append(Screen(serial=serial, label=label, image=image))
     serials = [s.serial for s in screens]
     if len(set(serials)) != len(serials):
         raise ValueError(f"{path}: two [[screen]] entries share a serial")

@@ -401,7 +401,7 @@ class ScreenManager:
             if mode == "photo":
                 missing = [w.status.label for w in targets if self._images.get(w.status.serial) is None]
                 if missing:
-                    raise ValueError(f"no image set for {', '.join(missing)} (devices.toml [screens] image)")
+                    raise ValueError(f"no image set for {', '.join(missing)}: pass --image, or set image in state/screens.toml")
                 # Decode every picture before changing anything, so a bad file changes no screen.
                 pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
             for w in targets:
