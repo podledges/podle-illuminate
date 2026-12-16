@@ -2,6 +2,18 @@
 
 Findings about how L-Connect 3 (v2.1.29) drives the wireless devices. Newest first.
 
+## 2026-12-16: RX status reply parser, offline only (`src/podle/wireless/status.py`)
+- Built from `MasterDevice.RefreshList` and `GetDev`; no device was opened and no request was sent.
+- Request `[0x10, pages, 0, 0]` padded to 64 bytes; bytes 2-3 stay zero because they ask the receiver to sync fan PWM.
+  It is still a USB write to the RX, so any live use needs its own approval.
+- Reply byte 1 is the device count the receiver knows, not the records sent: one page holds 10, so a count above 10 needs a wider re-read (vendor reads 434 bytes per page).
+- Bytes 2-3 are the receiver firmware when byte 2's high bit is set, otherwise a fan-sync ratio.
+- Tachs: the high nibble of each tach's high byte is flags (sync line, MB light sync, PWM line, FG on the first; RF version on the third and fourth), so the RPM is that byte masked by `0x0f`, then the low byte.
+- The vendor replaces an all-zero PWM with 100 when the first fan spins; the parser keeps the raw zeros.
+- Fan count >= 10 means an INF fan is attached on the right; subtract 10 for the fan count.
+- Device clock (bytes 14-17, big-endian, 0.625 ms ticks) is the only freshness signal we trust.
+  How the receiver caches records, and when the clock wraps or restarts, is not yet measured; `ClockTracker` bounds are provisional.
+
 ## 2026-10-29: ✅ hardware test 1 passed (pump ring)
 - `--find-master`: dongle [0] = `d6:13:7e:72:ab:3c` (master, fw 16). [1] = `01:18:cc:e5:66:e4` and [2] = `f9:8d:87:e5:66:e4` are not used by our devices.
   The dongle order comes from libusb enumeration and **may change after a replug**, so always pick the dongle by MAC, not by index.
