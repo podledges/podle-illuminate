@@ -1022,3 +1022,39 @@ def test_a_stats_renderer_bug_is_shown_only_on_screens_in_stats_mode():
         assert by[SCREENS[1].serial]["error"] is None and by[SCREENS[2].serial]["error"] is None
     finally:
         m.close()
+
+
+def test_identify_number_is_the_screens_place_in_devices_toml_when_one_is_picked(tmp_path):
+    from podle.config import load_screens
+
+    toml = tmp_path / "devices.toml"
+    toml.write_text("".join(f'[[screen]]\nserial = "{s.serial}"\nlabel = "{s.label}"\n' for s in SCREENS))
+    picked = [s for s in load_screens(toml) if s.serial == "E6920940141F0866"]
+    numbers = []
+
+    class Recording(FakeCard):
+        def identify(self, label, serial, index):
+            numbers.append(index)
+            return JPEG
+
+    m = ScreenManager(picked, transport_factory=Factory(), card_factory=Recording)
+    m.set_mode("identify")
+    assert numbers == [3]
+
+
+def test_a_card_that_fails_to_render_leaves_every_screen_unchanged():
+    class Failing(FakeCard):
+        calls = 0
+
+        def stats(self, readings):
+            Failing.calls += 1
+            if Failing.calls == 2:
+                raise ValueError("render failed")
+            return JPEG
+
+    f = Factory()
+    m = ScreenManager(SCREENS, transport_factory=f, card_factory=Failing)
+    with pytest.raises(ValueError):
+        m.set_mode("stats")
+    assert all(st["mode"] == "off" for st in m.state()["screens"])
+    assert all(w._job is None for w in m.workers.values())

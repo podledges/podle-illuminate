@@ -244,6 +244,7 @@ class Screen:
     serial: str
     label: str
     image: Path | None = None
+    index: int = 0
 
 
 _SERIAL = re.compile(r"^[0-9A-F]{8,32}\Z")
@@ -288,14 +289,14 @@ def load_screens(path: Path | None = None, image: Path | None = None) -> list[Sc
             "not in devices.toml"
         )
     screens = []
-    for s in data.get("screen", []):
+    for n, s in enumerate(data.get("screen", []), 1):
         serial = str(s.get("serial", "")).upper()
         if not _SERIAL.match(serial):
             raise ValueError(f"{path}: screen serial {s.get('serial')!r} is not a USB serial (hex digits)")
         label = str(s.get("label", "")).strip()
         if not label:
             raise ValueError(f"{path}: screen {serial} needs a label")
-        screens.append(Screen(serial=serial, label=label, image=image))
+        screens.append(Screen(serial=serial, label=label, image=image, index=n))
     serials = [s.serial for s in screens]
     if len(set(serials)) != len(serials):
         raise ValueError(f"{path}: two [[screen]] entries share a serial")

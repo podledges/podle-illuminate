@@ -352,7 +352,7 @@ class ScreenManager:
         self._cards: dict[str, object] = {}
         self.workers: dict[str, ScreenWorker] = {}
         for i, s in enumerate(screens):
-            status = ScreenStatus(serial=s.serial, label=s.label, index=i + 1)
+            status = ScreenStatus(serial=s.serial, label=s.label, index=s.index or i + 1)
             self.workers[s.serial] = ScreenWorker(status, transport_factory, clock)
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -402,16 +402,19 @@ class ScreenManager:
                     raise ValueError(f"no image set for {', '.join(missing)}: pass --image, or set image in state/screens.toml")
                 # Decode every picture before changing anything, so a bad file changes no screen.
                 pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
+            frames = {}
+            if mode == "photo":
+                frames = {w.status.serial: self._card(w).photo(pictures[w.status.serial]) for w in targets}
+            elif mode == "identify":
+                frames = {w.status.serial: self._card(w).identify(w.status.label, w.status.serial, w.status.index) for w in targets}
+            elif mode == "stats":
+                frames = {w.status.serial: self._card(w).stats(readings) for w in targets}
             for w in targets:
                 w.status.mode = mode
                 if mode == "off":
                     w.cancel()
-                elif mode == "photo":
-                    w.submit(self._card(w).photo(pictures[w.status.serial]))
-                elif mode == "identify":
-                    w.submit(self._card(w).identify(w.status.label, w.status.serial, w.status.index))
-                elif mode == "stats":
-                    w.submit(self._card(w).stats(readings))
+                else:
+                    w.submit(frames[w.status.serial])
 
     def _photo(self, path):
         image = self._photos.get(path)
