@@ -796,3 +796,85 @@ test("with no wireless output there is no registry to re-read, so no button", as
   const p = await withFans();
   assert.equal(p.elements.refresh.hidden, true);
 });
+
+// The cooling panel only shows what /api/state's "cooling" block says; it has nothing to post.
+function coolingReplay(extra = {}) {
+  return {
+    source: "replay", trace: "demo", index: 4, length: 130, t: 4, state: "ok", faults: [], problems: [],
+    cpu: { value: 68.44, age_s: 0.25, fault: null }, water: { value: 33.6, age_s: 0 },
+    targets: [
+      { name: "rear fans", kind: "fans", duty: 230, rpm: [1781.4, 1780], age_s: 0 },
+      { name: "HS II S1", kind: "pump", code: 45, rpm: [3100], age_s: 1.5 },
+    ],
+    ...extra,
+  };
+}
+
+test("cooling shows L-Connect in charge when nothing is replayed", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: { source: "none", state: "disabled" } };
+  await p.poll();
+  assert.equal(p.elements["cooling-state"].textContent, "disabled");
+  assert.equal(p.elements["cooling-source"].textContent, "L-Connect drives fans and pump");
+  assert.equal(p.elements["cooling-cpu"].hidden, true);
+  assert.equal(p.elements["cooling-targets"].children.length, 0);
+  assert.equal(p.posts.length, 0);
+});
+
+test("a replayed cooling frame shows what each target is asked and what it reads", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: coolingReplay() };
+  await p.poll();
+  assert.match(p.elements["cooling-source"].textContent, /replay of "demo" · second 5 of 130 · shown only, nothing is sent/);
+  assert.equal(p.elements["cooling-state"].textContent, "ok");
+  assert.ok(p.elements["cooling-state"].className.includes("badge-success"));
+  assert.equal(p.elements["cooling-cpu"].textContent, "CPU 68.4 °C · 0.3 s old");
+  const cards = p.elements["cooling-targets"].children.map((c) => c.children.map((l) => l.textContent));
+  assert.deepEqual(cards, [
+    ["rear fans", "asks 90% · 230/255", "reads 1781 / 1780 rpm · 0.0 s old"],
+    ["HS II S1", "asks code 45 · 3100 rpm", "reads 3100 rpm · 1.5 s old"],
+  ]);
+  assert.equal(p.posts.length, 0);
+});
+
+test("a non-finite tach reads n/a, never 0 rpm", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: coolingReplay({
+    targets: [{ name: "rear fans", kind: "fans", duty: 230, rpm: [null, 1500], age_s: null }],
+  }) };
+  await p.poll();
+  const card = p.elements["cooling-targets"].children[0].children.map((l) => l.textContent);
+  assert.deepEqual(card, ["rear fans", "asks 90% · 230/255", "reads n/a / 1500 rpm"]);
+});
+
+test("a disabled replay says targets are disabled, not unverified", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: coolingReplay({
+    state: "disabled",
+    targets: [
+      { name: "rear fans", kind: "fans", duty: null, rpm: [1500], age_s: 0 },
+      { name: "HS II S1", kind: "pump", code: null, rpm: [3100], age_s: 0 },
+    ],
+  }) };
+  await p.poll();
+  const cards = p.elements["cooling-targets"].children.map((c) => c.children[1].textContent);
+  assert.deepEqual(cards, ["not written: disabled", "not written: disabled"]);
+});
+
+test("a latched cooling fault is named, and an unwritable target says so", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: coolingReplay({
+    state: "unverified", faults: ["stale:cpu", "identity:HS II S1"],
+    cpu: { value: null, age_s: null, fault: "stale:cpu" },
+    targets: [
+      { name: "rear fans", kind: "fans", duty: 255, rpm: [1900, 1900], age_s: 0 },
+      { name: "HS II S1", kind: "pump", code: null, rpm: [], age_s: null },
+    ],
+  }) };
+  await p.poll();
+  assert.ok(p.elements["cooling-state"].className.includes("badge-warning"));
+  assert.equal(p.elements["cooling-cpu"].textContent, "CPU unavailable (stale:cpu)");
+  assert.match(p.elements["cooling-faults"].textContent, /Latched: stale:cpu · identity:HS II S1\./);
+  const pump = p.elements["cooling-targets"].children[1].children.map((l) => l.textContent);
+  assert.deepEqual(pump, ["HS II S1", "not written: unverified", "no tach"]);
+});

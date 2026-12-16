@@ -135,6 +135,10 @@ def cmd_serve(args) -> int:
     send = use_wireless and not args.dry_run
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
+    if args.cooling_replay is not None:
+        from podle.cooling.replay import ReplayView, demo_trace, load_trace
+
+        ctl.cooling = ReplayView(demo_trace() if args.cooling_replay == "demo" else load_trace(args.cooling_replay))
     preview = PreviewOutput(devices, serve=False)
     ctl.engine.outputs.append(preview)
     site = SiteServer(ctl, preview, host=args.host, port=args.port)
@@ -164,6 +168,8 @@ def cmd_serve(args) -> int:
                 print(f"  wireless -> {', '.join(d.name for d in ctl.wireless.devices)}   {mode}")
                 if ctl.wireless.unavailable:
                     print(f"  not driven -> {_unavailable_line(ctl.wireless.unavailable)}")
+            if ctl.cooling is not None:
+                print(f"  cooling  -> replay of {ctl.cooling.name!r}, shown only; L-Connect still drives fans and pump")
             if args.open:
                 webbrowser.open(site.url)
 
@@ -317,6 +323,9 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--port", type=int, default=8765, help="site port (default 8765)")
     v.add_argument("--duration", type=float, help="stop after this many seconds")
     v.add_argument("--open", action="store_true", help="open the site in the default browser")
+    v.add_argument("--cooling-replay", metavar="TRACE",
+                   help="show the cooling policy replaying a JSON trace file, or 'demo' for a built-in"
+                        " one; display only - it never sends anything to fans or pump")
     v.set_defaults(fn=cmd_serve)
     sub.add_parser(
         "doctor",

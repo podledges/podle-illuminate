@@ -26,6 +26,7 @@ from typing import Callable
 import numpy as np
 
 from podle.config import Device, Profile, fan_id, hex_to_rgb, load_profile, rgb_to_hex, save_profile_palette
+from podle.cooling.replay import disabled_state
 from podle.engine import Engine
 from podle.outputs.wireless import WirelessPartialUploadError
 from podle.reactions import compose, make_reaction
@@ -225,6 +226,9 @@ class Controller:
         self.engine = Engine(devices, self.render, {}, (), (), fps=fps)
         self.wireless = None
         self._wireless_targets: list[str] | None = None
+        # A read-only cooling view for the site (``podle.cooling.replay.ReplayView``). It is never
+        # given to the engine or an output, so nothing it decides can reach a fan or the pump.
+        self.cooling = None
         self.lcd = lcd
         self.profile: Profile | None = None
         self.theme: ModuleType | None = None
@@ -531,6 +535,7 @@ class Controller:
             "masters": self.masters.as_dict(),
             "fps": self.engine.fps,
             "ticks": self.engine.ticks,
+            "cooling": disabled_state() if self.cooling is None else self.cooling.as_dict(),
             "wireless": None if w is None else {
                 "sending": bool(w.send_for_real),
                 "devices": [d.name for d in w.devices],
