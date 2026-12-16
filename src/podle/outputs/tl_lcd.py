@@ -1,0 +1,447 @@
+"""Output for the TL Wireless fan screens (USB ``1cbe:0006``): a serial-pinned transport and one worker per screen.
+
+The screens are their own USB devices, independent of the RF dongle: no RF, no hub control, no
+vendor DLL initialisation, and they don't care whether L-Connect is running (it keeps the fans and
+pump). The only thing the transport can write is a complete PushJpg frame (`frame.check_frame`):
+no firmware, boot image, file, reset, frame-rate or any other command exists here.
+
+They run apart from the lighting engine. Each `ScreenWorker` holds a latest-only job slot: a newer
+card replaces one not yet sent, so a slow or missing screen holds at most one frame, never queues
+work, and never touches the engine or the other screens. A failed write closes that screen's
+transport and is retried after a back-off.
+
+`ScreenManager` owns the workers, renders the identify and stats cards (`podle.screens.render`),
+and refreshes stats at most once a second. Nothing sends unless it was built with `send=True`;
+otherwise frames go to `DryRunScreenTransport`. Format and commands: `docs/screens.md`.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Protocol
+
+from podle.screens.frame import FrameBuilder, check_frame
+
+VID, PID = 0x1CBE, 0x0006
+EP_OUT, EP_IN = 0x01, 0x81
+WRITE_TIMEOUT_MS = 1000  # one 100 KB frame; L-Connect allows 2000
+DRAIN_TIMEOUT_MS = 20
+
+
+class ScreenTransport(Protocol):
+    serial: str
+
+    def open(self) -> None: ...
+    def write(self, frame) -> None: ...
+    def close(self) -> None: ...
+
+
+@dataclass
+class DryRunScreenTransport:
+    """Checks and records frames (the last 8). Never touches USB."""
+
+    serial: str
+    frames: deque = field(default_factory=lambda: deque(maxlen=8))
+    count: int = 0
+    is_open: bool = False
+
+    def open(self) -> None:
+        self.is_open = True
+
+    def write(self, frame) -> None:
+        if not self.is_open:
+            raise RuntimeError("transport not open")
+        check_frame(frame)
+        self.frames.append(bytes(frame))
+        self.count += 1
+
+    def close(self) -> None:
+        self.is_open = False
+
+
+def _backend(dll: Path | None):
+    from podle.wireless.transport import (  # the same libusb, a different device
+        LIBUSB_DLL,
+        UsbTransport,
+    )
+
+    return UsbTransport._backend(dll or LIBUSB_DLL)
+
+
+def _serial(dev) -> str | None:
+    try:
+        return (dev.serial_number or "").strip().upper() or None
+    except (ValueError, NotImplementedError, OSError):
+        return None
+    except Exception as e:  # usb.core.USBError: busy or no access; read but never claimed
+        if type(e).__name__ == "USBError":
+            return None
+        raise
+
+
+def _dispose(dev) -> None:
+    import usb.util
+
+    try:
+        usb.util.dispose_resources(dev)
+    except Exception:
+        pass
+
+
+def list_screens(libusb_dll: Path | None = None) -> list[tuple[str | None, object]]:
+    """Every attached TL screen as (serial or None if unreadable, device). Claims nothing, writes nothing."""
+    import usb.core
+
+    devs = usb.core.find(find_all=True, idVendor=VID, idProduct=PID, backend=_backend(libusb_dll)) or []
+    return [(_serial(d), d) for d in devs]
+
+
+class UsbScreenTransport:
+    """Real writes to the one screen whose USB serial is `serial`."""
+
+    def __init__(self, serial: str, libusb_dll: Path | None = None):
+        self.serial = serial.upper()
+        self.libusb_dll = libusb_dll
+        self._dev = None
+
+    def open(self) -> None:
+        import usb.util
+
+        found = list_screens(self.libusb_dll)
+        matches = [d for s, d in found if s == self.serial]
+        if not matches:
+            unread = sum(1 for s, _ in found if s is None)
+            why = f"; {unread} attached screen(s) would not give their serial (busy, perhaps held by L-Connect)" if unread else ""
+            for _, d in found:
+                _dispose(d)
+            raise RuntimeError(f"screen {self.serial} is not attached{why}")
+        if len(matches) > 1:
+            raise RuntimeError(f"two screens report serial {self.serial}; refusing to guess")
+        for s, d in found:
+            if d is not matches[0]:
+                _dispose(d)
+        dev = matches[0]
+        try:
+            usb.util.claim_interface(dev, 0)
+        except Exception as e:
+            usb.util.dispose_resources(dev)
+            raise RuntimeError(f"screen {self.serial} is busy or not accessible: {e}") from e
+        self._dev = dev
+
+    def write(self, frame) -> None:
+        if self._dev is None:
+            raise RuntimeError("transport not open")
+        check_frame(frame)
+        n = self._dev.write(EP_OUT, frame, timeout=WRITE_TIMEOUT_MS)
+        if n != len(frame):
+            raise OSError(f"short write to screen {self.serial}: {n}/{len(frame)}")
+        self._drain()
+
+    def _drain(self) -> None:
+        """Read and discard the screen's reply, as L-Connect does: it is not an acknowledgement."""
+        try:
+            self._dev.read(EP_IN, 512, timeout=DRAIN_TIMEOUT_MS)
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if self._dev is not None:
+            import usb.util
+
+            try:
+                usb.util.release_interface(self._dev, 0)
+            except Exception:
+                pass
+            finally:
+                usb.util.dispose_resources(self._dev)
+                self._dev = None
+
+
+def _file_name(path) -> str | None:
+    """'C:\\Pictures\\cat.jpg' -> 'cat.jpg' on any OS."""
+    return None if path is None else str(path).replace("\\", "/").rsplit("/", 1)[-1]
+
+
+MODES = ("off", "photo", "identify", "stats")
+MIN_STATS_INTERVAL = 1.0
+RETRY_S = 5.0
+MAX_ERRORS = 8
+
+
+@dataclass
+class ScreenStatus:
+    serial: str
+    label: str
+    index: int
+    image: str | None = None  # the default picture's file name, for display
+    mode: str = "off"
+    frames: int = 0
+    last_ms: float = 0.0
+    last_sent_at: float | None = None
+    error: str | None = None
+    errors: list[str] = field(default_factory=list)
+
+    def as_dict(self, now: float) -> dict:
+        return {
+            "serial": self.serial,
+            "label": self.label,
+            "index": self.index,
+            "image": self.image,
+            "mode": self.mode,
+            "frames": self.frames,
+            "last_ms": round(self.last_ms),
+            "age_s": None if self.last_sent_at is None else round(now - self.last_sent_at, 1),
+            "error": self.error,
+        }
+
+
+class ScreenWorker:
+    """Sends one screen's frames from its own thread. `submit` never blocks."""
+
+    def __init__(self, status: ScreenStatus, transport_factory: Callable, clock: Callable[[], float] = time.monotonic):
+        self.status = status
+        self._factory = transport_factory
+        self._clock = clock
+        self._builder = FrameBuilder()
+        self._lock = threading.Lock()
+        self._job: bytes | None = None
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._idle = threading.Event()
+        self._idle.set()
+        self._transport = None
+        self._retry_at = 0.0
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, name=f"podle-screen-{self.status.serial[-4:]}", daemon=True)
+            self._thread.start()
+
+    def submit(self, jpeg: bytes) -> None:
+        """Replace whatever this screen has waiting with `jpeg`."""
+        with self._lock:
+            self._job = jpeg
+            self._idle.clear()
+        self._wake.set()
+
+    def wait_idle(self, timeout: float) -> bool:
+        return self._idle.wait(timeout)
+
+    def stop(self, timeout: float = 3.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout)
+            if not self._thread.is_alive():
+                self._thread = None
+        self._close()
+
+    def _close(self) -> None:
+        t, self._transport = self._transport, None
+        if t is not None:
+            try:
+                t.close()
+            except Exception:
+                pass
+
+    def _fail(self, message: str) -> None:
+        self.status.error = message
+        self.status.errors.append(message)
+        del self.status.errors[:-MAX_ERRORS]
+        self._close()
+        self._retry_at = self._clock() + RETRY_S
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(0.5)
+            self._wake.clear()
+            if self._stop.is_set():
+                break
+            with self._lock:
+                jpeg, self._job = self._job, None
+            if jpeg is None:
+                self._idle.set()
+                continue
+            wait = self._retry_at - self._clock()
+            if wait > 0:
+                with self._lock:  # keep it, unless something newer has arrived meanwhile
+                    if self._job is None:
+                        self._job = jpeg
+                self._stop.wait(min(wait, 0.5))
+                self._wake.set()
+                continue
+            self._send(jpeg)
+            with self._lock:
+                if self._job is None:
+                    self._idle.set()
+
+    def _send(self, jpeg: bytes) -> None:
+        start = time.perf_counter()
+        try:
+            if self._transport is None:
+                t = self._factory(self.status.serial)
+                try:
+                    t.open()
+                except BaseException:
+                    t.close()
+                    raise
+                self._transport = t
+            frame = self._builder.build(jpeg, int(self._clock() * 1000))
+            self._transport.write(frame)
+        except Exception as e:
+            self._fail(f"{type(e).__name__}: {e}")
+            return
+        self.status.frames += 1
+        self.status.last_ms = (time.perf_counter() - start) * 1000
+        self.status.last_sent_at = self._clock()
+        self.status.error = None
+
+
+class ScreenManager:
+    """The fan screens named in `devices.toml`'s [[screen]] table, driven independently of the lights."""
+
+    def __init__(
+        self,
+        screens: list,  # podle.config.Screen
+        *,
+        send: bool = False,
+        sensors=None,
+        stats_interval: float = MIN_STATS_INTERVAL,
+        transport_factory: Callable | None = None,
+        card_factory: Callable | None = None,
+        photo_loader: Callable | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        if stats_interval < MIN_STATS_INTERVAL:
+            raise ValueError(f"stats refresh is at most once every {MIN_STATS_INTERVAL:g} s")
+        self.send_for_real = send
+        self.sensors = sensors
+        self.stats_interval = stats_interval
+        self._clock = clock
+        if transport_factory is None:
+            if send:
+                transport_factory = UsbScreenTransport
+            else:
+                transport_factory = DryRunScreenTransport
+        if card_factory is None:
+            from podle.screens.render import Card
+
+            card_factory = Card
+        if photo_loader is None:
+            from podle.screens.render import load_photo
+
+            photo_loader = load_photo
+        self._card_factory = card_factory
+        self._photo_loader = photo_loader
+        self._photos: dict[object, object] = {}  # path -> decoded image, shared by every screen showing it
+        self._images = {s.serial: s.image for s in screens}
+        self._cards: dict[str, object] = {}
+        self.workers: dict[str, ScreenWorker] = {}
+        for i, s in enumerate(screens):
+            status = ScreenStatus(serial=s.serial, label=s.label, index=i + 1,
+                                  image=_file_name(s.image))
+            self.workers[s.serial] = ScreenWorker(status, transport_factory, clock)
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # -- lifecycle -------------------------------------------------------------------
+    def start(self) -> None:
+        for w in self.workers.values():
+            w.start()
+        if self.sensors is not None:
+            self.sensors.start()
+        if self._thread is None:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, name="podle-screens", daemon=True)
+            self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+            self._thread = None
+        for w in self.workers.values():
+            w.stop()
+        if self.sensors is not None:
+            self.sensors.stop()
+
+    # -- control ---------------------------------------------------------------------
+    def set_mode(self, mode: str, serials: list[str] | None = None) -> None:
+        """Show `mode` on the named screens (all when None). `off` stops sending; the screen keeps its last picture."""
+        if mode not in MODES:
+            raise ValueError(f"screen mode must be one of {', '.join(MODES)}")
+        targets = self._pick(serials)
+        with self._lock:  # one renderer at a time: the stats thread draws on the same canvases
+            readings = self._readings() if mode == "stats" else None
+            if mode == "photo":
+                missing = [w.status.label for w in targets if self._images.get(w.status.serial) is None]
+                if missing:
+                    raise ValueError(f"no image set for {', '.join(missing)} (devices.toml [screens] image)")
+                # Decode every picture before changing anything, so a bad file changes no screen.
+                pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
+            for w in targets:
+                w.status.mode = mode
+                if mode == "photo":
+                    w.submit(self._card(w).photo(pictures[w.status.serial]))
+                elif mode == "identify":
+                    w.submit(self._card(w).identify(w.status.label, w.status.serial, w.status.index))
+                elif mode == "stats":
+                    w.submit(self._card(w).stats(readings))
+
+    def _photo(self, path):
+        image = self._photos.get(path)
+        if image is None:
+            image = self._photos[path] = self._photo_loader(path)
+        return image
+
+    def _pick(self, serials: list[str] | None) -> list[ScreenWorker]:
+        if serials is None:
+            return list(self.workers.values())
+        unknown = [s for s in serials if s not in self.workers]
+        if unknown:
+            raise ValueError(f"no screen with serial {', '.join(unknown)} in devices.toml")
+        return [self.workers[s] for s in serials]
+
+    def _card(self, w: ScreenWorker):
+        # Rendering happens under self._lock on the caller or the stats thread, never on a worker.
+        c = self._cards.get(w.status.serial)
+        if c is None:
+            c = self._cards[w.status.serial] = self._card_factory()
+        return c
+
+    def _readings(self) -> dict:
+        return self.sensors.read() if self.sensors is not None else {}
+
+    def tick(self) -> None:
+        """Push a fresh stats card to every screen in stats mode."""
+        stats = [w for w in self.workers.values() if w.status.mode == "stats"]
+        if not stats:
+            return
+        readings = self._readings()
+        for w in stats:
+            w.submit(self._card(w).stats(readings))
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.stats_interval):
+            try:
+                with self._lock:
+                    self.tick()
+            except Exception as e:  # a renderer bug must not take the stats loop down silently
+                for w in self.workers.values():
+                    w.status.error = f"stats: {type(e).__name__}: {e}"
+
+    def state(self) -> dict:
+        now = self._clock()
+        return {
+            "sending": bool(self.send_for_real),
+            "screens": [w.status.as_dict(now) for w in self.workers.values()],
+            "readings": self._readings(),
+            "notes": list(getattr(self.sensors, "notes", [])),
+        }

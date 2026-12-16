@@ -122,6 +122,93 @@ def cmd_check_dongle(args) -> int:
     return 0
 
 
+def _screen_manager(screens, send: bool, sensors: bool = True):
+    """A ScreenManager for these screens, or an error naming what is missing (Pillow)."""
+    from podle.outputs.tl_lcd import ScreenManager
+    from podle.screens.render import pillow_available
+    from podle.screens.sensors import Sensors
+
+    if not pillow_available():
+        raise RuntimeError('the fan screens need Pillow: pip install -e ".[screens]"')
+    return ScreenManager(screens, send=send, sensors=Sensors() if sensors else None)
+
+
+def _pick_screens(args) -> list:
+    from podle.config import load_screens
+
+    screens = load_screens()
+    if not screens:
+        raise ValueError("devices.toml lists no [[screen]]")
+    if args.serial:
+        wanted = args.serial.upper()
+        picked = [s for s in screens if s.serial == wanted]
+        if not picked:
+            raise ValueError(f"no [[screen]] with serial {args.serial} in devices.toml")
+        return picked
+    if args.send:
+        raise ValueError("--send drives one screen at a time: name it with --serial")
+    return screens
+
+
+def cmd_screens_list(args) -> int:
+    """The fan screens attached over USB, and which devices.toml label each serial has. Writes nothing."""
+    from podle.config import load_screens
+    from podle.outputs.tl_lcd import list_screens
+
+    labels = {s.serial: s.label for s in load_screens()}
+    try:
+        found = list_screens()
+    except (ImportError, OSError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"{len(found)} TL fan screen(s) attached")
+    for serial, _ in found:
+        print(f"  {serial or '(serial unreadable)':<18} {labels.get(serial or '', 'not in devices.toml')}")
+    for serial, label in labels.items():
+        if serial not in {s for s, _ in found}:
+            print(f"  {serial:<18} {label}  (in devices.toml, not attached)")
+    return 0
+
+
+def cmd_screens_show(args) -> int:
+    """Show the photo, identify card or stats on the screens. Dry run unless --send (then one --serial only)."""
+    screens = _pick_screens(args)
+    try:
+        mgr = _screen_manager(screens, send=args.send, sensors=args.mode == "stats")
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    mode = "SENDING to the screen" if args.send else "dry run (frames built and checked, nothing sent)"
+    print(f"{args.mode} -> {', '.join(f'{s.label} ({s.serial})' for s in screens)}   {mode}")
+    try:
+        mgr.start()
+        mgr.set_mode(args.mode)
+        end = time.monotonic() + (args.duration if args.mode == "stats" else 0.0)
+        for w in mgr.workers.values():
+            w.wait_idle(5.0)
+        while time.monotonic() < end:
+            time.sleep(0.2)
+        for w in mgr.workers.values():
+            w.wait_idle(5.0)
+        state = mgr.state()
+    except KeyboardInterrupt:
+        state = mgr.state()
+    finally:
+        mgr.close()
+    for note in state["notes"]:
+        print(f"  note: {note}")
+    failed = False
+    for s in state["screens"]:
+        line = f"  {s['label']} ({s['serial']}): {s['frames']} frame(s)"
+        if s["frames"]:
+            line += f", last {s['last_ms']} ms"
+        if s["error"]:
+            line += f"   ERROR {s['error']}"
+            failed = True
+        print(line)
+    return 1 if failed else 0
+
+
 def cmd_serve(args) -> int:
     """The control site: one engine, switch profiles and set brightness/speed live from the browser.
 
@@ -135,6 +222,15 @@ def cmd_serve(args) -> int:
     send = use_wireless and not args.dry_run
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
+    if args.screens:
+        from podle.config import load_screens
+
+        # The screens are their own USB devices: they send whenever the lights do, never otherwise.
+        try:
+            ctl.screens = _screen_manager(load_screens(), send=send)
+        except RuntimeError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
     preview = PreviewOutput(devices, serve=False)
     ctl.engine.outputs.append(preview)
     site = SiteServer(ctl, preview, host=args.host, port=args.port)
@@ -157,6 +253,8 @@ def cmd_serve(args) -> int:
         def ready():
             if ctl.wireless is not None:
                 ctl.wireless.upload_current()
+            if ctl.screens is not None:
+                ctl.screens.start()
             site.open()
             print(f"control site -> {site.url}   ({ctl.profile.name}, {args.fps:g} fps)   Ctrl+C to stop")
             if ctl.wireless is not None:
@@ -164,6 +262,10 @@ def cmd_serve(args) -> int:
                 print(f"  wireless -> {', '.join(d.name for d in ctl.wireless.devices)}   {mode}")
                 if ctl.wireless.unavailable:
                     print(f"  not driven -> {_unavailable_line(ctl.wireless.unavailable)}")
+            if ctl.screens is not None:
+                n = len(ctl.screens.workers)
+                print(f"  screens -> {n} fan screen(s), off until picked in the site   "
+                      f"{'SENDING' if send else 'dry run'}")
             if args.open:
                 webbrowser.open(site.url)
 
@@ -310,6 +412,9 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--registry", choices=registry.SOURCES, default="lconnect",
                    help="wireless: where the device bindings come from: lconnect (L-Connect's live file, default) "
                         "or snapshot (`illuminate inventory import`); Refresh re-reads the same one")
+    v.add_argument("--screens", action="store_true",
+                   help="also drive the TL fan screens (devices.toml [[screen]]) from the site; they send "
+                        "only when the lights do")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "
@@ -329,6 +434,19 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("--to", help="snapshot file (default: state/inventory.json)")
     imp.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
     imp.set_defaults(fn=cmd_inventory_import)
+    scr = sub.add_parser("screens", help="the TL fan screens (USB): list them, show the photo, identify them, live stats")
+    scr_sub = scr.add_subparsers(dest="screens_cmd", required=True)
+    scr_sub.add_parser("list", help="attached screens and their devices.toml labels (writes nothing)").set_defaults(
+        fn=cmd_screens_list)
+    for mode, helptext in (("photo", "show the screen's picture from devices.toml (cropped square, never stretched)"),
+                           ("identify", "show each screen's number, label and serial"),
+                           ("stats", "show live CPU/GPU temperature and load, once a second")):
+        sp = scr_sub.add_parser(mode, help=helptext + " (dry run unless --send)")
+        sp.add_argument("--serial", help="only this screen (required with --send)")
+        sp.add_argument("--send", action="store_true", help="really write to the screen")
+        if mode == "stats":
+            sp.add_argument("--duration", type=float, default=10.0, help="seconds to keep updating (default 10)")
+        sp.set_defaults(fn=cmd_screens_show, mode=mode)
     m = sub.add_parser("monitor", help="show live signal values (default: audio app_audio focus)")
     m.add_argument("signals", nargs="*", help=f"any of: {', '.join(SIGNALS)}")
     m.add_argument("--duration", type=float, help="stop after this many seconds")

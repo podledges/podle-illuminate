@@ -6,7 +6,7 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import numpy as np
 
@@ -232,6 +232,57 @@ def load_devices(path: Path | None = None) -> list[Device]:
     if not devices:
         raise ValueError(f"{path}: no [[device]] entries")
     return devices
+
+
+@dataclass(frozen=True)
+class Screen:
+    """One TL Wireless fan screen, by its USB serial. `label` says which fan it sits on.
+
+    `image` is the picture it shows by default: its own `image`, else `[screens] image`, else none.
+    """
+
+    serial: str
+    label: str
+    image: Path | None = None
+
+
+_SERIAL = re.compile(r"^[0-9A-F]{8,32}\Z")
+
+
+def load_screens(path: Path | None = None) -> list[Screen]:
+    """The `[[screen]]` entries of `devices.toml`, in file order (empty when there are none)."""
+    path = path or home() / "devices.toml"
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    defaults = data.get("screens", {})
+    if not isinstance(defaults, dict):
+        raise ValueError(f"{path}: [screens] must be a table")
+
+    def image(value, where: str) -> Path | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{path}: {where} image must be a file path")
+        p = Path(value)
+        # A Windows path ("C:\\..." or a UNC share) is absolute wherever the file is read.
+        absolute = p.is_absolute() or PureWindowsPath(value).is_absolute()
+        return p if absolute else path.parent / p
+
+    default_image = image(defaults.get("image"), "[screens]")
+    screens = []
+    for s in data.get("screen", []):
+        serial = str(s.get("serial", "")).upper()
+        if not _SERIAL.match(serial):
+            raise ValueError(f"{path}: screen serial {s.get('serial')!r} is not a USB serial (hex digits)")
+        label = str(s.get("label", "")).strip()
+        if not label:
+            raise ValueError(f"{path}: screen {serial} needs a label")
+        own = image(s.get("image"), f"screen {serial}")
+        screens.append(Screen(serial=serial, label=label, image=own or default_image))
+    serials = [s.serial for s in screens]
+    if len(set(serials)) != len(serials):
+        raise ValueError(f"{path}: two [[screen]] entries share a serial")
+    return screens
 
 
 @dataclass

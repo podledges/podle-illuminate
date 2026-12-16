@@ -224,6 +224,7 @@ class Controller:
         self.holds = FanHolds(devices)
         self.engine = Engine(devices, self.render, {}, (), (), fps=fps)
         self.wireless = None
+        self.screens = None  # podle.outputs.tl_lcd.ScreenManager: the fan screens, apart from the engine
         self._wireless_targets: list[str] | None = None
         self.lcd = lcd
         self.profile: Profile | None = None
@@ -477,7 +478,14 @@ class Controller:
             colors = {key: rgb_to_hex(self.params["palette"][key]) for key in self.profile.palette}
             save_profile_palette(slug, colors)
 
+    def set_screens(self, mode: str, serials: list[str] | None = None) -> None:
+        if self.screens is None:
+            raise ValueError("the fan screens are off; start `illuminate serve` with --screens")
+        self.screens.set_mode(mode, serials)
+
     def close(self) -> None:
+        if self.screens is not None:
+            self.screens.close()
         with self._lock:
             for s in self._signals.values():
                 s.stop()
@@ -531,6 +539,7 @@ class Controller:
             "masters": self.masters.as_dict(),
             "fps": self.engine.fps,
             "ticks": self.engine.ticks,
+            "screens": None if self.screens is None else self.screens.state(),
             "wireless": None if w is None else {
                 "sending": bool(w.send_for_real),
                 "devices": [d.name for d in w.devices],

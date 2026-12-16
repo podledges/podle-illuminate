@@ -14,6 +14,8 @@ the static site from `podle.web` and a small API.
                            {"fans": ["rear-lcd"], "release": true}  or {"release": true} for all of them
     POST /api/refresh      {}  re-read the run's registry source (`--registry`); answers with the state plus a "refresh"
                            report of what came back, what went, and what changed identity
+    POST /api/screens      {"mode": "identify"|"stats"|"off", "serials": ["69F1BC42741E1666"]}  (serials optional:
+                           all screens); answers with the state, whose "screens" says what each one last did
     POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
     POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)
     GET  /layout, /stream  device layout and live frames (as in the preview)
@@ -197,6 +199,11 @@ class _SiteHandler(_Handler):
                     ctl.hold_fans(fans, body.get("color"), body.get("brightness"))
                 else:
                     raise ValueError("name the fans to hold, or pass release")
+            elif path == "/api/screens":
+                serials = body.get("serials")
+                if serials is not None and not (isinstance(serials, list) and all(isinstance(x, str) for x in serials)):
+                    raise ValueError("serials must be a list of screen serials")
+                ctl.set_screens(str(body.get("mode", "")), serials)
             elif path == "/api/palette":
                 slug = body.get("slug")
                 colors = body.get("colors")
