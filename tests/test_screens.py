@@ -485,6 +485,35 @@ def test_off_drops_a_frame_held_for_a_retry_and_one_not_yet_sent():
         m.close()
 
 
+def test_off_clears_the_shown_error_and_an_empty_list_means_every_screen():
+    f = Factory(**{s.serial: {"fail_open": True} for s in SCREENS})
+    m = manager(f)
+    m.start()
+    try:
+        m.set_mode("identify")
+        deadline = time.monotonic() + 5
+        while not all(st["error"] for st in m.state()["screens"]) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert all(st["error"] for st in m.state()["screens"])
+        m.set_mode("off", [SCREENS[0].serial])
+        by = {st["serial"]: st for st in m.state()["screens"]}
+        assert by[SCREENS[0].serial]["error"] is None and by[SCREENS[1].serial]["error"]
+        m.set_mode("off", [])
+        assert all(st["error"] is None and st["mode"] == "off" for st in m.state()["screens"])
+        assert all(w._job is None for w in m.workers.values())
+    finally:
+        m.close()
+
+
+def test_an_empty_screen_list_is_refused_for_anything_but_off():
+    for send in (False, True):
+        m = manager(Factory(), send=send)
+        with pytest.raises(ValueError):
+            m.set_mode("identify", [])
+        assert all(w._job is None and w.status.mode == "off" for w in m.workers.values())
+        m.close()
+
+
 def test_off_straight_after_a_click_sends_nothing():
     f = Factory()
     m = manager(f)

@@ -1750,7 +1750,7 @@ def test_api_screens_live_writes_need_one_named_screen(devices):
         assert status == 400 and "exactly one screen" in json.loads(body)["error"]
         status, body = request(srv, "POST", "/api/screens", {"mode": "identify", "serials": []})
         assert status == 400
-        status, body = request(srv, "POST", "/api/screens", {"mode": "off"})
+        status, body = request(srv, "POST", "/api/screens", {"mode": "off", "serials": []})
         assert status == 200
         assert not made
     finally:

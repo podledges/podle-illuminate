@@ -383,14 +383,18 @@ class ScreenManager:
 
     # -- control ---------------------------------------------------------------------
     def set_mode(self, mode: str, serials: list[str] | None = None) -> None:
-        """Show `mode` on the named screens (all when None). `off` drops what is waiting and stops sending; the screen keeps its last picture.
+        """Show `mode` on the named screens (all when None). `off` (an empty list is all screens) drops what is waiting, clears the shown error and stops sending; the screen keeps its last picture.
 
         A real send names exactly one screen, so nothing is written to a screen that was not picked.
         """
         if mode not in MODES:
             raise ValueError(f"screen mode must be one of {', '.join(MODES)}")
-        if self.send_for_real and mode != "off" and (serials is None or len(serials) != 1):
+        if mode == "off":
+            serials = serials or None
+        elif self.send_for_real and (serials is None or len(serials) != 1):
             raise ValueError("a live screen write names exactly one screen (serials: [one serial])")
+        elif serials is not None and not serials:
+            raise ValueError("name at least one screen, or none for all")
         targets = self._pick(serials)
         with self._lock:  # one renderer at a time: the stats thread draws on the same canvases
             readings = self._readings() if mode == "stats" else None
@@ -404,6 +408,7 @@ class ScreenManager:
                 w.status.mode = mode
                 if mode == "off":
                     w.cancel()
+                    w.status.error = None
                 elif mode == "photo":
                     w.submit(self._card(w).photo(pictures[w.status.serial]))
                 elif mode == "identify":
