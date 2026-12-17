@@ -57,3 +57,14 @@ The adapter withholds a reading for another chip, sensor or unit, an invalid or 
 It is display only: the replay is never attached to the engine or an output, and there is no cooling endpoint that accepts a change.
 Without the flag the block reads `{"source": "none", "state": "disabled"}`.
 The trace format is in the docstring of `src/podle/cooling/replay.py`.
+
+## The pump command block
+The HydroShift's LCD block (`0x12 0x21`) also carries the pump speed, so it is a pump command, not just a screen update.
+`AioComposer` in `src/podle/wireless/aio.py` is its single owner: every path that sends it (startup, profile switch, refresh, the periodic update) hands it the display intent, and it composes the block only when it is written, so the latest pump request always wins.
+The pump speed comes from exactly one source:
+- `profile` (today's default): the `pump_code` in a profile's `[lcd]` table, or 90 (3000 rpm) when it names none.
+- `managed`: one named owner, which may ask only for codes 0, 45 or 90 (3200, 3100, 3000 rpm) and starts at 0.
+  A managed pump gets its block even without `[lcd]`, on the default display (design 0, white, 100 brightness, 2 s).
+- `--no-lcd`: no block at all, so the pump speed really is left alone.
+Refused, so nothing can quietly fight over the pump: a second owner, in the same output or another one; an `[lcd]` `pump_code` while the pump is managed, or managing while the profile sets one; `[lcd]` settings or a managed pump under `--no-lcd`; a retarget that stops sending a managed pump's block; and any code above `MAX_SAFE_PUMP_CODE` (330), checked by the settings, the builder and again by the transport.
+Nothing calls the managed path yet: it is built and tested offline only.

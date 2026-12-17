@@ -72,6 +72,7 @@ def cmd_run(args) -> int:
         wireless = WirelessOutput(
             devices, theme, loop_render, params, registry_source=registry.select(args.registry),
             targets=targets, send=args.send, lcd=None if args.no_lcd else (profile.lcd or None),
+            leave_pump=args.no_lcd,
             refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
             frames_per_beat=int(w.get("frames_per_beat", 6)),
         )
@@ -273,6 +274,7 @@ def cmd_serve(args) -> int:
                 devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
                 registry_source=registry.select(args.registry),
                 targets=targets, send=send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
+                leave_pump=args.no_lcd,
                 refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
                 frames_per_beat=int(w.get("frames_per_beat", 6)),
             )
