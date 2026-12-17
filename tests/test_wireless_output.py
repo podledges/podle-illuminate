@@ -16,9 +16,9 @@ from podle.outputs.wireless import WirelessOutput, WirelessPartialUploadError, W
 from podle.reactions import compose, make_reaction
 from podle.themes import build_params, load_theme
 from podle.wireless import packets, yuz
-from podle.wireless.aio import MAX_SAFE_PUMP_CODE, AioSettings, aio_param, aio_payload, pump_code_of
+from podle.wireless.aio import AioSettings, aio_param
 from podle.wireless.registry import RfDevice
-from podle.wireless.transport import DryRunTransport, check_effect_packet
+from podle.wireless.transport import DryRunTransport
 
 needs_yuz = pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
 MASTER = "d6:13:7e:72:ab:3c"
@@ -63,36 +63,16 @@ def wait_idle(out, t, timeout=5.0):
         time.sleep(0.01)
 
 
-# --- LCD packet ---------------------------------------------------------------
+# --- LCD packet (composer and goldens: tests/test_wireless_aio.py) -----------
 
 def test_aio_param_layout():
-    s = AioSettings(design=3, brightness=70, label_rgb=(255, 158, 216), pump_code=90)
-    b = aio_param(s, cpu_temp=150, cpu_load=42.4, gpu_temp=-5, gpu_load=99)
+    s = AioSettings(design=3, brightness=70, label_rgb=(255, 158, 216))
+    b = aio_param(s, 90, cpu_temp=150, cpu_load=42.4, gpu_temp=-5, gpu_load=99)
     assert len(b) == 32
     assert b[0:4] == bytes([99, 42, 0, 99])  # clamped like L-Connect
     assert b[13:17] == bytes([255, 255, 158, 216])  # label ARGB
     assert (b[25], b[26], b[27]) == (70, 1, 3)
     assert (b[28] << 8 | b[29]) == 90
-
-
-def test_aio_settings_reject_slow_pump():
-    with pytest.raises(ValueError):
-        AioSettings(pump_code=MAX_SAFE_PUMP_CODE + 1)
-
-
-def test_transport_guard_blocks_slow_pump_lcd_packet():
-    payload = bytearray(aio_payload(b"\x01" * 6, b"\x02" * 6, 1, 8, aio_param(AioSettings())))
-    payload[46], payload[47] = 0x05, 0xDC  # code 1500 = slowest
-    pkt = packets.usb_packets(bytes(payload), 8, 1)[0]
-    with pytest.raises(PermissionError, match="pump code"):
-        check_effect_packet(pkt)
-
-
-def test_transport_guard_allows_safe_lcd_packet():
-    payload = aio_payload(b"\x01" * 6, b"\x02" * 6, 1, 8, aio_param(AioSettings()))
-    assert pump_code_of(payload) == 90
-    for pkt in packets.usb_packets(payload, 8, 1):
-        check_effect_packet(pkt)
 
 
 # --- output ------------------------------------------------------------------
