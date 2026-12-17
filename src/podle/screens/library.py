@@ -214,7 +214,10 @@ class ScreenLibrary:
         path = self.root / "picks.json"
         if not path.is_file():
             return {}
-        data = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise ValueError(f"{path} is damaged ({e}); fix or delete it to start the picks afresh") from None
         if not isinstance(data, dict):
             raise ValueError(f"{path}: expected an object of screen serial to pick")
         return data

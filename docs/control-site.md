@@ -97,6 +97,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   - `POST /api/fans`: hold the named fans at a colour and brightness, or release them.
   - `POST /api/refresh`: re-read the registry source the run started from (`docs/inventory.md`), with a report of what changed.
   - `POST /api/screens`: what the fan screens show (`off`, `photo`, `identify`, `stats`), with `illuminate serve --screens` (`docs/screens.md`).
+    With `image` and `placement` it picks what one screen shows in Photo; `GET /api/screens/library`, `POST /api/screens/upload`, `GET /api/screens/picture/<id>` and `GET /api/screens/preview` serve the picture library and the round preview.
   - `POST /api/palette`: live colour tweak (preview only, writes nothing).
   - `POST /api/save`: write the active profile's live palette to its file.
   - `POST /api/output`: preview or wireless.

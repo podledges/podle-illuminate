@@ -40,6 +40,8 @@ class Element {
     if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(value);
   }
   addEventListener(name, fn) { this.listeners[name] = fn; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 200, height: 200 }; }
+  setPointerCapture() {}
   click() { if (!this.disabled) this.listeners.click(); }
   replaceChildren() { this.children = []; }
   append(child) { this.children.push(child); child._parent = this; }
@@ -59,8 +61,8 @@ async function page(list = [profile("first"), profile("second")], offline = fals
     el.hidden = /\shidden[\s>=]/.test(m[0]);
     return [m[1], el];
   }));
-  const server = { list, offline, state: { profile: "first", name: "first", masters: {}, fps: 30 } };
-  const posts = [], timers = new Map(), intervals = [];
+  const server = { list, offline, library: [], state: { profile: "first", name: "first", masters: {}, fps: 30 } };
+  const posts = [], gets = [], timers = new Map(), intervals = [];
   // The three gradient stops of the case sketch's <linearGradient id="pal">, as in index.html.
   const stops = [new Element(), new Element(), new Element()];
   // The fans in the case drawing are built by the page out of SVG elements, and are found again
@@ -90,10 +92,15 @@ async function page(list = [profile("first"), profile("second")], offline = fals
         return new Promise((resolve) => posts.push({ path, body: JSON.parse(options.body), resolve }));
       }
       if (server.offline) throw new Error("network unavailable");
+      gets.push(path);
+      if (path.startsWith("/api/screens/preview")) return { ok: true, blob: async () => ({ preview: path }) };
       // A copy every time, as JSON off the wire is: what the page does with a response of its own
       // cannot reach back into the server's state.
-      return response(structuredClone(path === "/api/profiles" ? server.list : server.state));
+      return response(structuredClone(path === "/api/profiles" ? server.list
+        : path === "/api/screens/library" ? server.library : server.state));
     },
+    URLSearchParams,
+    URL: { createObjectURL: (blob) => `blob:${blob.preview}`, revokeObjectURL: () => {} },
     setTimeout: (fn, delay) => { const id = timers.size + 1; timers.set(id, { fn, delay }); return id; },
     clearTimeout: (id) => timers.delete(id),
     setInterval: (fn) => intervals.push(fn),
@@ -101,7 +108,7 @@ async function page(list = [profile("first"), profile("second")], offline = fals
   });
   await settle();
   return {
-    elements, server, posts, timers, document,
+    elements, server, posts, gets, timers, document,
     screen: (mode) => screenButtons.find((b) => b.dataset.screens === mode),
     sketch: () => stops.map((s) => s.attrs["stop-color"]),
     fans: fanGroups,
@@ -979,4 +986,140 @@ test("a latched cooling fault is named, and an unwritable target says so", async
   assert.match(p.elements["cooling-faults"].textContent, /Latched: stale:cpu · identity:HS II S1\./);
   const pump = p.elements["cooling-targets"].children[1].children.map((l) => l.textContent);
   assert.deepEqual(pump, ["HS II S1", "not written: unverified", "no tach"]);
+});
+
+// --- a screen's picture and placement --------------------------------------------------------
+
+const REAR = "E6920940141F0866";
+const FIT = { x: 0, y: 0, zoom: 1, rotate: 0 };
+function pickerState(rear = {}) {
+  const sc = screensState({ library: true, sending: false });
+  for (const s of sc.screens) Object.assign(s, { image: null, picture: null, placement: { ...FIT } });
+  Object.assign(sc.screens[1], rear);
+  return sc;
+}
+async function picker(rear) {
+  const p = await page();
+  p.server.library = [
+    { id: "aaaaaaaaaaaaaaaa", name: "sky", width: 1600, height: 900 },
+    { id: "bbbbbbbbbbbbbbbb", name: "tall", width: 900, height: 1600 },
+  ];
+  p.server.state = { ...p.server.state, screens: pickerState(rear) };
+  await p.poll();
+  p.elements["screens-pick"].value = REAR;
+  p.elements["screens-pick"].listeners.change();
+  await settle();
+  return p;
+}
+const fire = (p) => { for (const [id, t] of [...p.timers]) { p.timers.delete(id); t.fn(); } };
+const tiles = (p) => p.elements["screens-gallery"].children;
+const key = (p, k, extra = {}) => p.elements["screens-face"].listeners.keydown({ key: k, preventDefault() {}, ...extra });
+
+test("the picture editor stays hidden unless the run keeps a picture library", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, screens: screensState() };
+  await p.poll();
+  assert.equal(p.elements["screens-editor"].hidden, true);
+  assert.ok(!p.gets.includes("/api/screens/library"));
+});
+
+test("the gallery lists the library, and a screen with no picture says so and posts nothing", async () => {
+  const p = await picker();
+  assert.equal(p.elements["screens-editor"].hidden, false);
+  assert.equal(tiles(p).length, 2);
+  assert.equal(tiles(p)[0].querySelector(".pick").attrs["aria-label"], "Show sky");
+  assert.equal(tiles(p)[0].querySelector(".pick").querySelector("img").src, "/api/screens/picture/aaaaaaaaaaaaaaaa?thumb=1");
+  assert.equal(p.elements["screens-empty"].hidden, false);
+  assert.equal(p.elements["screens-zoom"].disabled, true);
+  key(p, "ArrowLeft");
+  fire(p);
+  assert.equal(p.posts.length, 0, "nothing to move before a picture is picked");
+});
+
+test("picking a picture posts it for the picked screen only, at the default fit, and previews it", async () => {
+  const p = await picker();
+  tiles(p)[1].querySelector(".pick").click();
+  assert.equal(p.posts.length, 0, "picks are debounced like sliders");
+  fire(p);
+  assert.equal(p.posts.length, 1);
+  assert.equal(p.posts[0].path, "/api/screens");
+  assert.deepEqual(p.posts[0].body, { serials: [REAR], image: "bbbbbbbbbbbbbbbb", placement: FIT });
+  await settle();
+  const preview = p.gets.filter((g) => g.startsWith("/api/screens/preview")).at(-1);
+  assert.equal(preview, `/api/screens/preview?serial=${REAR}&image=bbbbbbbbbbbbbbbb&x=0&y=0&zoom=1&rotate=0`);
+  assert.equal(p.elements["screens-preview"].src, `blob:${preview}`);
+  assert.equal(p.elements["screens-preview"].hidden, false);
+});
+
+test("arrows move, plus zooms about the centre, rotate turns, and reset goes back to the fit", async () => {
+  const p = await picker({ image: "aaaaaaaaaaaaaaaa", picture: "library" });
+  key(p, "ArrowRight");
+  key(p, "ArrowDown", { shiftKey: true });
+  fire(p);
+  assert.deepEqual(p.posts[0].body.placement, { x: 0.02, y: 0.1, zoom: 1, rotate: 0 });
+  assert.equal(p.posts[0].body.image, undefined, "a move keeps the screen's picture");
+  p.posts[0].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  key(p, "+");
+  fire(p);
+  assert.deepEqual(p.posts[1].body.placement, { x: 0.022, y: 0.11, zoom: 1.1, rotate: 0 });
+  p.posts[1].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  p.elements["screens-rotate"].listeners.click();
+  fire(p);
+  assert.equal(p.posts[2].body.placement.rotate, 90);
+  p.posts[2].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  p.elements["screens-reset"].listeners.click();
+  fire(p);
+  assert.deepEqual(p.posts[3].body.placement, FIT);
+});
+
+test("zoom and moves stay inside what the server accepts", async () => {
+  const p = await picker({ image: "aaaaaaaaaaaaaaaa", picture: "library", placement: { x: 0.99, y: 0, zoom: 3.9, rotate: 0 } });
+  key(p, "ArrowRight", { shiftKey: true });
+  key(p, "+");
+  fire(p);
+  const sent = p.posts[0].body.placement;
+  assert.ok(sent.x <= 1 && sent.zoom <= 4, JSON.stringify(sent));
+});
+
+test("dragging moves the picture by the distance dragged, as a share of the screen", async () => {
+  const p = await picker({ image: "aaaaaaaaaaaaaaaa", picture: "library" });
+  const face = p.elements["screens-face"].listeners;
+  face.pointerdown({ pointerId: 1, button: 0, clientX: 100, clientY: 100 });
+  face.pointermove({ pointerId: 1, clientX: 150, clientY: 80 });
+  face.pointerup({ pointerId: 1 });
+  face.pointermove({ pointerId: 1, clientX: 190, clientY: 80 });  // after release: ignored
+  fire(p);
+  assert.deepEqual(p.posts[0].body.placement, { x: 0.25, y: -0.1, zoom: 1, rotate: 0 });
+});
+
+test("a pick goes out before a mode click, so Photo shows the newest picture, and Off still wins last", async () => {
+  const p = await picker();
+  tiles(p)[0].querySelector(".pick").click();
+  p.screen("photo").click();
+  assert.equal(p.posts[0].body.image, "aaaaaaaaaaaaaaaa");
+  p.posts[0].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  assert.deepEqual(p.posts[1].body, { mode: "photo", serials: [REAR] });
+  key(p, "ArrowLeft");
+  p.screen("off").click();
+  p.posts[1].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  assert.equal(p.posts[2].body.placement.x, -0.02);
+  p.posts[2].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  assert.deepEqual(p.posts[3].body, { mode: "off" });
+});
+
+test("a refused pick shows the server's reason and the view goes back to what the server has", async () => {
+  const p = await picker({ image: "aaaaaaaaaaaaaaaa", picture: "library" });
+  key(p, "+");
+  fire(p);
+  assert.equal(p.elements["screens-zoom"].value, 110);
+  p.posts[0].resolve({ ok: false, json: async () => ({ error: "placement zoom must be between 0.25 and 4" }) });
+  await settle();
+  assert.equal(p.elements["screens-error"].textContent, "placement zoom must be between 0.25 and 4");
+  assert.equal(p.elements["screens-zoom"].value, 100);
 });

@@ -13,14 +13,36 @@ pip install -e ".[screens]"     # Pillow draws the cards, psutil reads CPU load
 
 Each screen is listed by USB serial in `devices.toml` under `[[screen]]`, with a label saying which fan it sits on.
 The three serials are what Windows reports; the labels are a hypothesis until each screen has been seen showing its own identify card.
-The picture Photo shows is chosen on the PC and never committed: `--image <file>` on `screens photo` or `serve --screens`, else `image` in the git-ignored `state/screens.toml`:
+The picture Photo shows is chosen on the PC and never committed.
+The usual way is the control site (`illuminate serve --screens`): add pictures to its library, pick one per screen, and frame it (below).
+Each screen's pick is saved in the git-ignored `state/screen-images/`, so it survives a restart, and `screens photo` shows it too.
+Two older ways still work: `--image <file>` on `screens photo` or `serve --screens`, and `image` in the git-ignored `state/screens.toml`:
 
 ```toml
 image = 'C:\Users\you\Pictures\my-photo.jpg'   # a relative path is relative to state/
 ```
 
-The file is only ever read where it is, never copied, moved or changed; `devices.toml` refuses an `image` key, so no personal picture ends up in Git.
-With neither set, Photo refuses and names both ways to set one.
+Which picture a screen shows: `--image` when given (on every screen, at the default fit, and the saved picks are left alone), else that screen's pick in the site, else `state/screens.toml`.
+A file named by `--image` or `state/screens.toml` is only ever read where it is, never copied, moved or changed; `devices.toml` refuses an `image` key, so no personal picture ends up in Git.
+With none of them set, Photo refuses and names the ways to set one.
+
+## Picture library and placement
+
+In the site, under **fan screens**, the round view is the screen picked in the list, showing exactly the JPEG Photo would send it: the server draws it with the same `Card.photo` as the frame (`GET /api/screens/preview`).
+- **+** adds pictures from this PC (JPEG, PNG or WebP stills, at most 25 MB, 64x64 to 64 megapixels).
+  Each is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
+  The upload's file name is kept only as a label in `index.json`, never as a path, and the site serves library pictures by id alone, never a filesystem path.
+- A thumbnail picks that picture for the screen, at the default fit; **×** on a thumbnail removes it, unless a screen shows it.
+- Drag the round view to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.
+  The **Zoom** slider, **Rotate** (a quarter turn clockwise) and **Reset** (fill the screen, centred) do the same.
+
+A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the round screen with the picture's centre square, never stretched:
+`x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
+Picks are saved in `state/screen-images/picks.json`, by screen serial.
+
+A pick changes what that one screen shows in Photo, and it always names exactly one screen.
+A screen already showing Photo gets the new frame at once, through the same latest-only slot as any other card, so a drag sends at most one waiting frame; a screen not in Photo only keeps the choice until Photo is clicked.
+In a dry run nothing reaches a screen, but the preview is still drawn.
 
 ## Commands
 
@@ -31,7 +53,8 @@ illuminate screens photo --image <file> --send --serial E6920940141F0866   # tha
 illuminate screens identify                                  # dry run
 illuminate screens identify --send --serial E6920940141F0866 # one screen, for real
 illuminate screens stats --send --serial E6920940141F0866 --duration 30
-illuminate serve --screens --image <file>                    # control site with Off / Photo / Identify / Stats
+illuminate serve --screens                                   # control site: Off / Photo / Identify / Stats, and each screen's picture
+illuminate serve --screens --image <file>                    # the same, with this picture on every screen for this run
 ```
 
 `--send` takes exactly one `--serial`, so a first write reaches one known screen.
@@ -41,8 +64,8 @@ In the site the screens start **Off** (nothing sent; each keeps whatever it last
 
 ## What they show
 
-- **Photo**: the chosen picture, centre-cropped to a square and scaled to 400x400 (never stretched), with its EXIF rotation applied.
-  It is decoded once and shared by every screen showing it; a missing or unreadable file changes no screen and says why.
+- **Photo**: the chosen picture placed as picked (by default centre-cropped to a square and scaled to 400x400, never stretched), with its EXIF rotation applied.
+  It is decoded once and shared by every screen showing it (the last few pictures stay decoded); a missing or unreadable file changes no screen and says why.
 - **Identify**: a big number (its place in `devices.toml`), its label, and the last eight characters of its serial.
 - **Stats**: CPU and GPU temperature and load, refreshed at most once a second.
   A reading that is missing, stale (older than 3 s) or impossible shows `n/a`, never a zero or a cached value.
