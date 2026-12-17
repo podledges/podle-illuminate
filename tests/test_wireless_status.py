@@ -4,7 +4,6 @@ import math
 
 import pytest
 
-from podle.wireless import status
 from podle.wireless.fake_rx import (
     CHANNEL,
     MASTER,

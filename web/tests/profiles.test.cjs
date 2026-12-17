@@ -66,6 +66,12 @@ async function page(list = [profile("first"), profile("second")], offline = fals
   // The fans in the case drawing are built by the page out of SVG elements, and are found again
   // by class, exactly as the browser finds them.
   const fanGroups = () => elements.fans.children.filter((el) => (el.attrs.class || "").split(" ").includes("fan"));
+  // The screen mode buttons carry no id; the page finds them by their data-screens attribute.
+  const screenButtons = [...html.matchAll(/<button[^>]*data-screens="(\w+)"[^>]*>/g)].map((m) => {
+    const el = new Element();
+    el.dataset.screens = m[1];
+    return el;
+  });
   const document = {
     activeElement: null,
     getElementById: (id) => elements[id],
@@ -73,7 +79,8 @@ async function page(list = [profile("first"), profile("second")], offline = fals
     createElementNS: (_ns, tag) => Object.assign(new Element(), { tagName: tag }),
     querySelectorAll: (selector) => selector === ".profile" ? elements.profiles.children
       : selector === "#pal stop" ? stops
-      : selector === ".fan" ? fanGroups() : [],
+      : selector === ".fan" ? fanGroups()
+      : selector === "[data-screens]" ? screenButtons : [],
   };
   const response = (data, ok = true) => ({ ok, json: async () => data });
   vm.runInNewContext(script, {
@@ -95,6 +102,7 @@ async function page(list = [profile("first"), profile("second")], offline = fals
   await settle();
   return {
     elements, server, posts, timers, document,
+    screen: (mode) => screenButtons.find((b) => b.dataset.screens === mode),
     sketch: () => stops.map((s) => s.attrs["stop-color"]),
     fans: fanGroups,
     fan: (id) => fanGroups().find((el) => el.dataset.fan === id),
@@ -797,6 +805,19 @@ test("with no wireless output there is no registry to re-read, so no button", as
   assert.equal(p.elements.refresh.hidden, true);
 });
 
+// --- fan screens ------------------------------------------------------------------------------
+
+function screensState(extra = {}) {
+  return {
+    sending: true, notes: [], readings: {},
+    screens: [
+      { serial: "69F1BC42741E1666", label: "side 1", index: 1, mode: "off", frames: 0, last_ms: 0, age_s: null, error: null },
+      { serial: "E6920940141F0866", label: "rear LCD", index: 2, mode: "off", frames: 0, last_ms: 0, age_s: null, error: null },
+    ],
+    ...extra,
+  };
+}
+
 // The cooling panel only shows what /api/state's "cooling" block says; it has nothing to post.
 function coolingReplay(extra = {}) {
   return {
@@ -809,6 +830,87 @@ function coolingReplay(extra = {}) {
     ...extra,
   };
 }
+
+test("the fan screens block stays hidden when the server drives no screens", async () => {
+  const p = await page();
+  assert.equal(p.elements["screens-box"].hidden, true);
+});
+
+test("a screen mode button posts that mode for the picked screen and lights up once confirmed", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, screens: screensState() };
+  await p.poll();
+  assert.equal(p.elements["screens-box"].hidden, false);
+  assert.equal(p.elements["screens-list"].children.length, 2);
+  assert.match(p.elements["screens-list"].children[0].textContent, /^1\. side 1 · off · nothing sent$/);
+  p.screen("identify").click();
+  assert.equal(p.posts.length, 1);
+  assert.equal(p.posts[0].path, "/api/screens");
+  assert.deepEqual(p.posts[0].body, { mode: "identify", serials: ["69F1BC42741E1666"] });
+  const after = screensState();
+  Object.assign(after.screens[0], { mode: "identify", frames: 1, age_s: 0.2 });
+  p.server.state = { ...p.server.state, screens: after };
+  p.posts[0].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  assert.equal(p.screen("identify").attrs["aria-pressed"], "true");
+  assert.equal(p.screen("off").attrs["aria-pressed"], "false");
+  assert.match(p.elements["screens-list"].children[0].textContent, /side 1 · identify · 1 sent, 0.2s ago/);
+  assert.match(p.elements["screens-list"].children[1].textContent, /rear LCD · off · nothing sent/);
+  p.elements["screens-pick"].value = "E6920940141F0866";
+  p.elements["screens-pick"].listeners.change();
+  assert.equal(p.screen("identify").attrs["aria-pressed"], "false");
+  assert.equal(p.screen("off").attrs["aria-pressed"], "true");
+});
+
+test("a screen whose last frame failed says why, and the others are unaffected", async () => {
+  const p = await page();
+  const sc = screensState();
+  Object.assign(sc.screens[0], { mode: "stats", error: "RuntimeError: screen 69F1BC42741E1666 is not attached" });
+  Object.assign(sc.screens[1], { mode: "stats", frames: 4, age_s: 0.5 });
+  p.server.state = { ...p.server.state, screens: sc };
+  await p.poll();
+  const [bad, good] = p.elements["screens-list"].children;
+  assert.match(bad.textContent, /error: RuntimeError: screen 69F1BC42741E1666 is not attached/);
+  assert.equal(bad.className, "text-error");
+  assert.match(good.textContent, /stats · 4 sent/);
+});
+
+test("a dry-run server says nothing reaches the screens", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, screens: screensState({ sending: false }) };
+  await p.poll();
+  const items = p.elements["screens-list"].children;
+  assert.equal(items[items.length - 1].textContent, "dry run: nothing reaches the screens");
+});
+
+test("a refused screen change shows the server's reason", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, screens: screensState() };
+  await p.poll();
+  p.screen("stats").click();
+  p.posts[0].resolve({ ok: false, json: async () => ({ error: "screen mode must be one of off, photo, identify, stats" }) });
+  await settle();
+  assert.equal(p.elements["screens-error"].textContent, "screen mode must be one of off, photo, identify, stats");
+});
+
+test("Photo names the picked screen, and Off names none so it reaches every screen", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, screens: screensState() };
+  await p.poll();
+  assert.ok(p.screen("photo"), "the Photo button is there");
+  p.screen("photo").click();
+  assert.equal(p.posts[0].path, "/api/screens");
+  assert.deepEqual(p.posts[0].body, { mode: "photo", serials: ["69F1BC42741E1666"] });
+  p.elements["screens-pick"].value = "E6920940141F0866";
+  p.posts[0].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  p.screen("stats").click();
+  assert.deepEqual(p.posts[1].body, { mode: "stats", serials: ["E6920940141F0866"] });
+  p.posts[1].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  p.screen("off").click();
+  assert.deepEqual(p.posts[2].body, { mode: "off" });
+});
 
 test("cooling shows L-Connect in charge when nothing is replayed", async () => {
   const p = await page();

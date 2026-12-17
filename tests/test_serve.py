@@ -1686,3 +1686,101 @@ def test_api_save_refuses_an_unsupported_palette_form(site, profile_files):
 def test_api_palette_and_save_reject_bad_input(site, path, body):
     status, _ = request(site, "POST", path, body)
     assert status == 400
+
+
+# --- fan screens ---------------------------------------------------------------------------------
+
+def test_api_screens_needs_serve_with_screens(site):
+    status, body = request(site, "POST", "/api/screens", {"mode": "identify"})
+    assert status == 400 and "--screens" in json.loads(body)["error"]
+    status, body = request(site, "GET", "/api/state")
+    assert json.loads(body)["screens"] is None
+
+
+def test_api_screens_sets_the_mode_and_reports_each_screen(devices):
+    pytest.importorskip("PIL")
+    from podle.config import load_screens
+    from podle.outputs.tl_lcd import ScreenManager
+
+    ctl, preview = make_controller(devices)
+    ctl.screens = ScreenManager(load_screens())  # dry run: DryRunScreenTransport
+    ctl.screens.start()
+    ctl.switch("sakura-frost")
+    srv = SiteServer(ctl, preview, port=0)
+    srv.open()
+    try:
+        status, body = request(srv, "POST", "/api/screens", {"mode": "identify", "serials": ["E6920940141F0866"]})
+        assert status == 200
+        for w in ctl.screens.workers.values():
+            assert w.wait_idle(5)
+        state = json.loads(request(srv, "GET", "/api/state")[1])["screens"]
+        by = {s["serial"]: s for s in state["screens"]}
+        assert by["E6920940141F0866"]["mode"] == "identify" and by["E6920940141F0866"]["frames"] == 1
+        assert by["69F1BC42741E1666"]["mode"] == "off" and by["69F1BC42741E1666"]["frames"] == 0
+        assert state["sending"] is False
+        status, body = request(srv, "POST", "/api/screens", {"mode": "flash"})
+        assert status == 400 and "screen mode" in json.loads(body)["error"]
+        status, body = request(srv, "POST", "/api/screens", {"mode": "off", "serials": "all"})
+        assert status == 400 and "serials" in json.loads(body)["error"]
+    finally:
+        srv.close()
+        ctl.close()
+    assert all(w._thread is None for w in ctl.screens.workers.values())
+
+
+def test_api_screens_live_writes_need_one_named_screen(devices):
+    pytest.importorskip("PIL")
+    from podle.config import load_screens
+    from podle.outputs.tl_lcd import DryRunScreenTransport, ScreenManager
+
+    made = []
+
+    def factory(serial):
+        t = DryRunScreenTransport(serial)
+        made.append(t)
+        return t
+
+    ctl, preview = make_controller(devices)
+    ctl.screens = ScreenManager(load_screens(), send=True, transport_factory=factory)
+    ctl.screens.start()
+    srv = SiteServer(ctl, preview, port=0)
+    srv.open()
+    try:
+        status, body = request(srv, "POST", "/api/screens", {"mode": "photo"})
+        assert status == 400 and "exactly one screen" in json.loads(body)["error"]
+        status, body = request(srv, "POST", "/api/screens", {"mode": "identify", "serials": []})
+        assert status == 400
+        status, body = request(srv, "POST", "/api/screens", {"mode": "off", "serials": []})
+        assert status == 200
+        assert not made
+    finally:
+        srv.close()
+        ctl.close()
+
+
+@pytest.mark.parametrize(("extra", "sending"), [([], True), (["--dry-run"], False)])
+def test_serve_screens_send_exactly_when_the_lights_do(extra, sending, monkeypatch, capsys):
+    pytest.importorskip("PIL")
+    from podle.cli import main
+
+    made = []
+
+    def manager(screens, send, sensors=True):
+        from podle.outputs.tl_lcd import ScreenManager
+
+        made.append(send)
+        return ScreenManager(screens, send=False)  # never real USB in a test
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless([]))
+    monkeypatch.setattr("podle.cli._screen_manager", manager)
+    assert main(["serve", "--screens", "--duration", "0.01", "--port", "0", *extra]) == 0
+    assert made == [sending]
+    assert "screens -> 3 fan screen(s), off until picked in the site" in capsys.readouterr().out
+
+
+def test_serve_without_screens_drives_none(monkeypatch):
+    from podle.cli import main
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless([]))
+    monkeypatch.setattr("podle.cli._screen_manager", lambda *a, **kw: pytest.fail("screens started unasked"))
+    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 0
