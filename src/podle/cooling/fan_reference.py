@@ -25,19 +25,23 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from podle.wireless.inventory import Snapshot
+from podle.cooling.policy import FORBIDDEN_DUTIES
+from podle.wireless.inventory import IDENTITY, Snapshot
+from podle.wireless.packets import (
+    RF_CMD,
+    RF_PAYLOAD_LEN,
+    USB_CMD_RF,
+    USB_PACKET_LEN,
+    usb_packets,
+)
 
-USB_PACKET_LEN = 64
-USB_CMD_RF = 0x10
 FRAGMENTS = 4  # one 240-byte RF payload = four 60-byte USB fragments, seq 0..3
-CHUNK = 60
-RF_LEN = FRAGMENTS * CHUNK
-RF_CMD, RF_SUB_FAN = 0x12, 0x10
+RF_LEN = RF_PAYLOAD_LEN
+RF_SUB_FAN = 0x10
 DUTY = slice(17, 21)  # RF bytes 17..20: one duty per fan position, all four sent
-FORBIDDEN_DUTIES = frozenset({0, 6})  # 0 stops a fan; L-Connect turns 6 into 0 (motherboard sync)
 MIN_CAPTURES = 2
 MIN_DUTIES = 2  # distinct duties a group must be seen at
 MAX_CAPTURE_PACKETS = 65536
@@ -75,18 +79,21 @@ def load_captures(path: Path) -> tuple[Capture, ...]:
     """``{"schema": 1, "captures": [{"name": ..., "packets": ["<64 bytes hex>", ...]}]}``."""
     try:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         raise ReferenceError(f"{path}: not readable capture JSON: {e}") from e
-    if not isinstance(d, dict) or d.get("schema") != SCHEMA or not isinstance(d.get("captures"), list):
+    schema = d.get("schema") if isinstance(d, dict) else None
+    if isinstance(schema, bool) or schema != SCHEMA or not isinstance(d.get("captures"), list):
         raise ReferenceError(f"{path}: not a schema {SCHEMA} capture file")
     out = []
     for i, c in enumerate(d["captures"]):
+        name, raw = (c.get("name"), c.get("packets")) if isinstance(c, dict) else (None, None)
+        if not isinstance(name, str) or not name:
+            raise ReferenceError(f"{path}: capture {i + 1} is malformed: it needs a non-empty name")
+        if not isinstance(raw, list) or len(raw) > MAX_CAPTURE_PACKETS:
+            raise ReferenceError(f"{path}: capture {i + 1} has no packet list, or too many")
         try:
-            name, raw = str(c["name"]), c["packets"]
-            if not isinstance(raw, list) or len(raw) > MAX_CAPTURE_PACKETS:
-                raise ReferenceError(f"{path}: capture {i + 1} has no packet list, or too many")
             out.append(Capture(name, tuple(bytes.fromhex(p) for p in raw)))
-        except (KeyError, TypeError, ValueError) as e:
+        except (TypeError, ValueError) as e:
             raise ReferenceError(f"{path}: capture {i + 1} is malformed: {e}") from e
     return tuple(out)
 
@@ -179,6 +186,11 @@ def duty_of(payload: bytes, where: str) -> int:
 
 def envelope_of(w: RfWrite, where: str) -> tuple[Envelope, int]:
     p = w.payload
+    if len(p) != RF_LEN:
+        raise ReferenceError(f"{where}: a fan payload is {RF_LEN} bytes, got {len(p)}")
+    for name, v in (("USB channel", w.channel), ("USB rx", w.rx_type)):
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 255:
+            raise ReferenceError(f"{where}: {name} {v!r} is not a byte")
     if p[0] != RF_CMD or p[1] != RF_SUB_FAN:
         raise ReferenceError(f"{where}: not a fan command")
     if p[16] == 0:
@@ -195,14 +207,13 @@ def envelope_of(w: RfWrite, where: str) -> tuple[Envelope, int]:
 
 
 def topology(snap: Snapshot) -> str:
-    """Fingerprint of every binding's identity, in L-Connect's saved order.
+    """Fingerprint of every binding's identity and slot evidence, in L-Connect's saved order.
 
     The slot is a counter over that whole list, non-fans included, so any change to it (a device
     added, removed, re-bound or re-ordered) can move a fan's slot and makes a map stale.
     """
     body = [
-        [b.mac, b.master_mac, b.channel, b.rx_type, b.target_master_mac, b.target_channel,
-         b.target_rx_type, b.dev_type, b.bound, b.fans]
+        [getattr(b, f) for f in sorted(IDENTITY)] + list(asdict(b.slot).values())
         for b in snap.bindings
     ]
     return hashlib.sha256(json.dumps(body, separators=(",", ":")).encode()).hexdigest()
@@ -241,12 +252,10 @@ class ReferenceMap:
             raise StaleMapError("the bindings changed since the reference captures; capture again before trusting any slot")
 
 
-def compare(captures: tuple[Capture, ...], snap: Snapshot, min_captures: int = MIN_CAPTURES) -> ReferenceMap:
+def compare(captures: tuple[Capture, ...], snap: Snapshot) -> ReferenceMap:
     """One proven envelope per bound fan group, or ``ReferenceError`` naming what isn't proven."""
-    if min_captures < MIN_CAPTURES:
-        raise ValueError(f"at least {MIN_CAPTURES} captures are needed")
-    if len(captures) < min_captures:
-        raise ReferenceError(f"{len(captures)} capture(s); at least {min_captures} across restarts are needed")
+    if len(captures) < MIN_CAPTURES:
+        raise ReferenceError(f"{len(captures)} capture(s); at least {MIN_CAPTURES} across restarts are needed")
     if len({c.name for c in captures}) != len(captures):
         raise ReferenceError("capture names must be unique")
     groups = fan_groups(snap)
@@ -268,7 +277,7 @@ def compare(captures: tuple[Capture, ...], snap: Snapshot, min_captures: int = M
             got = (env.channel, env.rx_type, env.master_mac, env.target_rx, env.target_channel)
             if got != expected:
                 raise ReferenceError(f"{where}: {mac} route {got} is not the inventory's {expected}")
-            s = seen.setdefault(mac, {"env": env, "where": where, "duties": set(), "writes": 0, "captures": set()})
+            s = seen.setdefault(mac, {"env": env, "where": where, "duties": set(), "writes": 0})
             if env.key() != s["env"].key():
                 raise ReferenceError(f"{where}: {mac} envelope differs from {s['where']} at {_diff(s['env'], env)}")
             s["duties"].add(duty)
@@ -336,16 +345,11 @@ class DryRunFanCommand:
 
     def fragments(self) -> tuple[bytes, ...]:
         """The four USB writes it would be, for comparing against a capture byte for byte."""
-        return tuple(
-            bytes((USB_CMD_RF, seq, self.channel, self.rx_type)) + self.payload[seq * CHUNK : (seq + 1) * CHUNK]
-            for seq in range(FRAGMENTS)
-        )
+        return tuple(usb_packets(self.payload, self.channel, self.rx_type))
 
 
 def validate(payload: bytes, channel: int, rx_type: int, ref: GroupReference) -> int:
     """The duty, if this payload is exactly ``ref``'s envelope with four equal allowed duties."""
-    if len(payload) != RF_LEN:
-        raise ReferenceError(f"a fan payload is {RF_LEN} bytes, got {len(payload)}")
     env, duty = envelope_of(RfWrite(channel, rx_type, payload), f"{ref.mac} dry run")
     if env.key() != ref.envelope.key():
         raise ReferenceError(f"{ref.mac} dry run: differs from the proven envelope at {_diff(ref.envelope, env)}")

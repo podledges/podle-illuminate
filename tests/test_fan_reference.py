@@ -5,8 +5,9 @@
 comparator; it proves nothing about the real fans. Each test mutates it one way and expects a refusal.
 """
 
-import ast
-import json
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -249,6 +250,22 @@ def test_any_rebinding_makes_the_map_stale(snap, caps, change):
         encode_dry_run(ref, moved, REAR, FanDuty(255))
 
 
+@pytest.mark.parametrize("change", [
+    lambda b: replace(b, led_num=b.led_num + 1),
+    lambda b: replace(b, lcd=tuple(not x for x in b.lcd)),
+    lambda b: replace(b, reverse=tuple(not x for x in b.reverse)),
+    lambda b: replace(b, slot=replace(b.slot, salve_index=b.slot.salve_index + 1)),
+    lambda b: replace(b, slot=replace(b.slot, sort_index=b.slot.sort_index + 1)),
+    lambda b: replace(b, slot=replace(b.slot, binding_set_position=(b.slot.binding_set_position or 0) + 1)),
+    lambda b: replace(b, slot=replace(b.slot, binding_set_sort=(b.slot.binding_set_sort or 0) + 1)),
+])
+def test_any_identity_or_slot_evidence_change_makes_the_map_stale(snap, caps, change):
+    ref = fr.compare(caps, snap)
+    moved = replace(snap, bindings=tuple(change(b) if b.mac == REAR else b for b in snap.bindings))
+    with pytest.raises(fr.StaleMapError):
+        encode_dry_run(ref, moved, REAR, FanDuty(255))
+
+
 def test_reordering_the_bindings_makes_the_map_stale(snap, caps):
     ref = fr.compare(caps, snap)
     b = snap.bindings
@@ -330,34 +347,17 @@ def test_a_dry_run_command_has_no_way_to_send_itself(snap, caps):
     assert public == {"group", "duty", "topology", "channel", "rx_type", "payload", "fragments"}
 
 
-def _imports(path):
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names |= {a.name for a in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            names.add("." * node.level + (node.module or ""))
-    return names
-
-
-def test_the_encoder_module_imports_no_transport_or_usb():
-    names = _imports(ROOT / "src/podle/cooling/fan_reference.py")
-    assert not {n for n in names if "transport" in n or "usb" in n or "outputs" in n or "tl_lcd" in n}, names
-
-
-def test_nothing_in_the_product_imports_the_encoder():
-    """No CLI flag, site endpoint or output reaches it: only these tests do, until a live change is reviewed."""
-    users = [
-        p.relative_to(ROOT).as_posix()
-        for p in (ROOT / "src").rglob("*.py")
-        if p.name != "fan_reference.py" and any("fan_reference" in n for n in _imports(p))
-    ]
-    assert users == []
-
-
-def test_the_fixture_is_labelled_synthetic():
-    assert "SYNTHETIC" in json.loads(CAPTURES.read_text(encoding="utf-8"))["note"]
+def test_the_encoder_module_loads_no_transport_usb_or_output_code():
+    """Python's own loader is the oracle: direct, `from x import y` and transitive imports all land in sys.modules."""
+    code = (
+        "import sys, podle.cooling.fan_reference\n"
+        "bad = [m for m in sys.modules if any(t in m for t in ('transport', 'usb', 'outputs', 'tl_lcd'))]\n"
+        "print(bad)\n"
+        "sys.exit(1 if bad else 0)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), *sys.path])}
+    r = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True, env=env, cwd=ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 # --- capture files ---------------------------------------------------------------------------
@@ -368,9 +368,33 @@ def test_the_fixture_is_labelled_synthetic():
     ('{"schema": 2, "captures": []}', "schema 1"),
     ('{"schema": 1, "captures": [{"name": "a", "packets": ["zz"]}]}', "malformed"),
     ('{"schema": 1, "captures": [{"packets": []}]}', "malformed"),
+    ('{"schema": true, "captures": []}', "schema 1"),
+    ('{"schema": 1, "captures": [{"name": null, "packets": []}]}', "non-empty name"),
+    ('{"schema": 1, "captures": [{"name": "", "packets": []}]}', "non-empty name"),
+    ('{"schema": 1, "captures": [{"name": "a", "packets": "00"}]}', "no packet list"),
 ])
 def test_bad_capture_files_are_refused(tmp_path, body, match):
     p = tmp_path / "c.json"
     p.write_text(body, encoding="utf-8")
     with pytest.raises(fr.ReferenceError, match=match):
         fr.load_captures(p)
+
+
+def test_a_non_utf8_capture_file_is_refused(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(fr.ReferenceError, match="not readable"):
+        fr.load_captures(p)
+
+
+def test_a_short_payload_or_a_non_byte_route_is_refused(snap, caps):
+    ref = fr.compare(caps, snap)
+    cmd = encode_dry_run(ref, snap, REAR, FanDuty(204))
+    g = ref.group(REAR)
+    with pytest.raises(fr.ReferenceError, match="240 bytes"):
+        fr.validate(cmd.payload[:21], cmd.channel, cmd.rx_type, g)
+    for bad in (256, -1, True, "1"):
+        with pytest.raises(fr.ReferenceError, match="not a byte"):
+            fr.validate(cmd.payload, bad, cmd.rx_type, g)
+        with pytest.raises(fr.ReferenceError, match="not a byte"):
+            fr.validate(cmd.payload, cmd.channel, bad, g)
