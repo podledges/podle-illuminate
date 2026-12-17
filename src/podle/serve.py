@@ -303,9 +303,6 @@ class _SiteHandler(_Handler):
         refresh = None
         try:
             body = self._body()
-        except _Unread as e:
-            return self._refuse(400, "application/json", json.dumps({"error": str(e)}).encode())
-        try:
             if path == "/api/profile":
                 ctl.switch(str(body["slug"]))
             elif path == "/api/power":
@@ -365,6 +362,8 @@ class _SiteHandler(_Handler):
                 ctl.save_palette(slug)
             else:
                 return self._reply(404, "text/plain", b"not found")
+        except _Unread as e:
+            return self._refuse(400, "application/json", json.dumps({"error": str(e)}).encode())
         except (KeyError, ValueError, TypeError, FileNotFoundError) as e:
             return self._json(400, {"error": str(e)})
         except Exception as e:  # e.g. a signal failed to start
@@ -415,7 +414,9 @@ class _SiteHandler(_Handler):
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise _Unread("bad Content-Length") from None
-        if not 0 <= n <= MAX_BODY:
+        if n < 0:
+            raise _Unread("bad Content-Length")
+        if n > MAX_BODY:
             raise _Unread("request too large")
         data = json.loads(self.rfile.read(n) or b"{}")
         if not isinstance(data, dict):
