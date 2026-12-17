@@ -30,7 +30,11 @@ class Effect:
         return np.frombuffer(raw, dtype=np.uint8).reshape(self.total_frame, self.led_num, 3)
 
 
-def quantize_(loop: np.ndarray, bits: int = 6) -> np.ndarray:
+QUANTIZE_BITS = 6  # colour depth a loop is rendered at
+MIN_QUANTIZE_BITS = 4  # the lowest depth `fit_loop` will fall back to; below it, nothing is sent
+
+
+def quantize_(loop: np.ndarray, bits: int = QUANTIZE_BITS) -> np.ndarray:
     """Drop low colour bits in place. Smooth 300-frame loops shrink ~7x, which
     keeps the biggest devices under the 12 KB upload limit."""
     if not 1 <= bits <= 8:
@@ -48,6 +52,35 @@ def compress_loop(loop: np.ndarray) -> bytes:
             f"loop compresses to {len(data)} bytes (limit {MAX_COMPRESSED_LEN}); use fewer frames or smoother motion"
         )
     return data
+
+
+def fit_loop(
+    loop: np.ndarray, bits: int = QUANTIZE_BITS, min_bits: int = MIN_QUANTIZE_BITS
+) -> tuple[bytes, int]:
+    """Compress `loop`, dropping colour bits in place until it fits the device cap.
+
+    The codec only packs repeats, and a ring-wide gradient repeats nothing: the 174-LED GPU Strimer
+    holds roughly half a byte per LED per frame, so a detailed theme can overflow the cap there while
+    the same loop fits every smaller device with room to spare. Coarser colour buys that back by
+    making neighbouring LEDs land on the same value, and costs only depth - the motion, the frame
+    rate and the loop's seam all stay as rendered. Returns the compressed bytes and the depth used.
+
+    This re-applies `bits` itself, so the result does not depend on what the loop buffer quantised to.
+    """
+    if loop.dtype != np.uint8 or loop.ndim != 3 or loop.shape[2] != 3:
+        raise ValueError("loop must be uint8 [frames, leds, 3]")
+    if not 1 <= min_bits <= bits <= 8:
+        raise ValueError("bits must satisfy 1 <= min_bits <= bits <= 8")
+    data = b""
+    for b in range(bits, min_bits - 1, -1):
+        quantize_(loop, b)
+        data = yuz.encode(np.ascontiguousarray(loop).tobytes())
+        if len(data) <= MAX_COMPRESSED_LEN:
+            return data, b
+    raise ValueError(
+        f"loop still compresses to {len(data)} bytes at {min_bits}-bit colour "
+        f"(limit {MAX_COMPRESSED_LEN}); use fewer frames or smoother motion"
+    )
 
 
 def from_loop(loop: np.ndarray, interval_ms: float, effect_index: bytes) -> Effect:

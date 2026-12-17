@@ -14,11 +14,21 @@ from podle.reactions import compose, list_reactions, make_reaction
 from podle.signals import SIGNALS, make_signal
 from podle.themes import build_params, list_themes, load_theme
 from podle.wireless import registry
+from podle.wireless.effect import QUANTIZE_BITS
 
 
 def _unavailable_line(unavailable: dict[str, str]) -> str:
     """What a degraded start leaves dark, and why. A start that drops devices must say so."""
     return "; ".join(f"{name}: {why}" for name, why in unavailable.items())
+
+
+def _colour_depth_line(colour_bits: dict[str, int]) -> str:
+    """Which devices had to give up colour depth to fit the loop cap, or "" if none did."""
+    thin = {name: bits for name, bits in colour_bits.items() if bits < QUANTIZE_BITS}
+    if not thin:
+        return ""
+    where = ", ".join(f"{name} {bits}-bit" for name, bits in thin.items())
+    return f"  colour depth -> {where} (the loop did not fit at {QUANTIZE_BITS}-bit)"
 
 
 def cmd_list(args) -> int:
@@ -100,6 +110,9 @@ def cmd_run(args) -> int:
         s = wireless.stats
         print(f"wireless: {s.uploads} loop uploads (last {s.last_upload_ms:.0f} ms, bpm {s.last_bpm:g}), "
               f"{s.lcd_updates} LCD updates, {len(s.errors)} errors")
+        line = _colour_depth_line(s.colour_bits)
+        if line:
+            print(line)
         for e in s.errors:
             print(f"  ! {e}", file=sys.stderr)
     return 0
@@ -297,6 +310,10 @@ def cmd_serve(args) -> int:
         site.close()
         ctl.close()
     print(f"stopped after {ctl.engine.ticks} frames")
+    if ctl.wireless is not None:
+        line = _colour_depth_line(ctl.wireless.stats.colour_bits)
+        if line:
+            print(line)
     return 0
 
 

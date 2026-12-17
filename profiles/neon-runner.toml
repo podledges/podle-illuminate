@@ -1,0 +1,33 @@
+# Neon Runner: Cyberpunk's palette, but the light actually travels.
+# Cyan and magenta comets chase around every fan ring and down both Strimers, trailing into a
+# violet night with a cyan plasma crossing through it. Music stretches the trails, pushes the
+# comets forward and lifts the glow; bass, mid and treble each light their own third of a ring.
+# Nothing flashes on the beat.
+name = "Neon Runner"
+theme = "neon_runner"
+signals = ["clock", "audio"]
+fps = 30
+
+[palette]
+deep = "#1A0B4E"     # violet night
+ice = "#00E5FF"      # neon cyan
+glow = "#FF2BD6"     # neon magenta
+head = "#FFE8B0"     # hot amber comet core
+
+[params]
+brightness = 0.6
+drift = 0.03
+counter_drift = 0.047
+plasma_detail = 2
+
+comets = 2
+comet_speed = 0.22
+comet_trail = 0.45
+comet_amount = 0.85
+head_amount = 0.75
+head_width = 0.05
+
+surge = 0.10
+trail_stretch = 0.5
+swell = 0.45
+shimmer = 0.35

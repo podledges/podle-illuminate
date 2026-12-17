@@ -7,7 +7,8 @@ every engine frame, this output:
    rendering settings change it waits `settle_s` first, so a burst of quick changes uploads only the last one;
 2. if so, renders `beats` beats of animation at the detected BPM (theme + reactions, with a
    synthetic beat at that tempo) into a preallocated loop buffer, on the engine thread;
-3. hands the loop to a background worker that compresses and uploads it, device by device.
+3. hands the loop to a background worker, which compresses every device's loop before it uploads
+   any of them, so a loop that is too big refuses the whole switch instead of half-applying it.
 
 Confirmed profile switches settle on the caller thread, render on the engine thread, then compress and upload on the caller thread before the controller commits the profile.
 With `lcd` settings it also sends the HydroShift LCD block every `lcd_interval` seconds.
@@ -32,7 +33,7 @@ from podle.loop import LoopBuffer, fit_to_loop
 from podle.signals.fake_audio import FakeAudio
 from podle.wireless import registry
 from podle.wireless.aio import AioSettings, aio_param, aio_payload
-from podle.wireless.effect import from_loop
+from podle.wireless.effect import Effect, fit_loop
 from podle.wireless.packets import EffectHeader, new_effect_index, parse_mac, upload_plan, usb_packets
 from podle.wireless.transport import DryRunTransport, UsbTransport, execute
 
@@ -58,6 +59,9 @@ class WirelessStats:
     lcd_updates: int = 0
     last_upload_ms: float = 0.0
     last_bpm: float = 0.0
+    # Colour depth the last loop went out at, per device. Below QUANTIZE_BITS the loop did not fit
+    # the device's 12288-byte cap at full depth; see `podle.wireless.effect.fit_loop`.
+    colour_bits: dict[str, int] = field(default_factory=dict)
     errors: deque = field(default_factory=lambda: deque(maxlen=20))
 
 
@@ -74,8 +78,8 @@ class WirelessPartialUploadError(WirelessUploadError):
 
 
 class _DeviceUploadError(RuntimeError):
-    def __init__(self, transmission_started: bool):
-        super().__init__("device upload failed")
+    def __init__(self, transmission_started: bool, device: str):
+        super().__init__(f"{device} upload failed")
         self.transmission_started = transmission_started
 
 
@@ -624,11 +628,12 @@ class WirelessOutput:
         confirmed_switch: bool = False,
     ) -> None:
         start = time.perf_counter()
+        effects, bits = self._encode_loops(devices, interval_s, loops)
         completed = []
         touched = []
         for i, d in enumerate(devices):
             try:
-                self._upload_device(d, rf[d.name], interval_s, loops[d.name])
+                self._upload_device(d, rf[d.name], effects[d.name])
                 touched.append(d.name)
                 if lcd is not None and d.name == lcd[0].name:
                     self._write_lcd(lcd[0], rf, lcd[1])
@@ -654,6 +659,7 @@ class WirelessOutput:
                     ) from e
                 raise WirelessUploadError(f"wireless upload failed for devices: {', '.join(missing)}") from e
         self.stats.uploads += 1
+        self.stats.colour_bits = bits
         self.stats.last_upload_ms = (time.perf_counter() - start) * 1000.0
 
     def _write_lcd(self, pump: Device, rf: dict, payload: bytes) -> None:
@@ -662,7 +668,39 @@ class WirelessOutput:
             self._transport.write(pkt)
         self.stats.lcd_updates += 1
 
-    def _upload_device(self, device: Device, rf, interval_s: float, loop: np.ndarray) -> None:
+    def _encode_loops(
+        self, devices: list[Device], interval_s: float, loops: dict[str, np.ndarray]
+    ) -> tuple[dict[str, Effect], dict[str, int]]:
+        """Compress every device's loop before the first byte of any of them goes out.
+
+        Compressed size is not known until it is compressed, and the devices have no atomic
+        multi-device commit. Encoding device by device as we upload would therefore let a loop that
+        is too big for the last device land only after the earlier ones already switched, leaving
+        half the case on the old profile. Encoding everything first makes that a clean refusal with
+        nothing sent.
+        """
+        effects, bits = {}, {}
+        for d in devices:
+            loop = loops[d.name]
+            names = ", ".join(item.name for item in devices)
+            try:
+                data, used = fit_loop(loop)
+            except ValueError as e:
+                raise WirelessUploadError(
+                    f"wireless loop was not sent to any of {names}: {d.name}'s loop "
+                    f"({loop.shape[0]} frames x {loop.shape[1]} LEDs) does not fit: {e}"
+                ) from e
+            except Exception as e:
+                raise WirelessUploadError(
+                    f"wireless loop was not sent to any of {names}: encoding {d.name}'s loop failed: "
+                    f"{type(e).__name__}: {e}"
+                ) from e
+            frames, leds, _ = loop.shape
+            effects[d.name] = Effect(new_effect_index(), frames, leds, interval_s * 1000.0, data)
+            bits[d.name] = used
+        return effects, bits
+
+    def _upload_device(self, device: Device, rf, eff: Effect) -> None:
         transmission_started = False
 
         def mark_transmission_started() -> None:
@@ -670,7 +708,6 @@ class WirelessOutput:
             transmission_started = True
 
         try:
-            eff = from_loop(loop, interval_s * 1000.0, new_effect_index())
             h = EffectHeader(
                 device_mac=parse_mac(rf.mac),
                 master_mac=parse_mac(rf.master_mac),
@@ -685,4 +722,4 @@ class WirelessOutput:
                 before_write=mark_transmission_started,
             )
         except Exception as e:
-            raise _DeviceUploadError(transmission_started) from e
+            raise _DeviceUploadError(transmission_started, device.name) from e
