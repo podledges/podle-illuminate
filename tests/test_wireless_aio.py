@@ -346,6 +346,18 @@ def test_retarget_that_drops_a_managed_pump_is_refused_even_while_it_is_unavaila
         out.prepare_retarget(None, lambda *a: None, {}, targets=["strimer"], unavailable=gone)
 
 
+def test_lcd_conflicts_are_refused_while_the_targeted_pump_is_unavailable():
+    out = make_output(lcd=None, targets=["pump", "strimer"])
+    out.manage_pump("cooling")
+    gone = {"HS II S1": "not bound in L-Connect"}
+    with pytest.raises(PumpConflict, match="conflicts with the managed pump"):
+        out.prepare_retarget(None, lambda *a: None, {}, lcd={"pump_code": 90}, unavailable=gone)
+    with pytest.raises(ValueError, match="fast speeds only"):
+        out.prepare_retarget(None, lambda *a: None, {}, lcd={"pump_code": 900}, unavailable=gone)
+    plan = out.prepare_retarget(None, lambda *a: None, {}, lcd={"design": 2}, unavailable=gone)
+    assert plan.pump is None and plan.lcd is None
+
+
 def test_a_second_output_cannot_manage_the_same_pump():
     first, second = make_output(lcd=None), make_output(lcd=None)
     first.manage_pump("cooling")

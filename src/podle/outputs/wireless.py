@@ -170,8 +170,7 @@ class WirelessOutput:
         pump_dev = next((d for d in self._all_devices if d.kind == "pump"), None)
         self.aio = AioComposer(parse_mac(pump_dev.mac), leave_pump=leave_pump) if pump_dev else None
         self.lcd_cfg = lcd
-        self.lcd = self._lcd_settings(lcd) if lcd and self.pump else None
-        self._check_display(self.lcd)
+        self.lcd = self._display(lcd, targets, self.pump)
         self.lcd_slots = {k: (lcd or {}).get(k) for k in LCD_SLOTS}
         self.lcd_interval = lcd_interval
 
@@ -240,12 +239,9 @@ class WirelessOutput:
         if next_beats < 1 or next_frames < 1:
             raise ValueError("wireless beats and frames_per_beat must be positive")
         pump = next((d for d in devices if d.kind == "pump"), None)
-        display = self._lcd_settings(lcd) if lcd and pump else None
-        self._check_display(display)
         # A managed pump must keep getting its block; one L-Connect no longer has bound can't anyway.
-        wanted = set(targets or ())
-        pump_targeted = any(d.kind == "pump" and (not wanted or d.selectors() & wanted) for d in self._all_devices)
-        if self.pump_owner is not None and not pump_targeted:
+        display = self._display(lcd, targets, pump)
+        if self.pump_owner is not None and not self._pump_targeted(targets):
             raise PumpConflict(
                 f"wireless retarget would stop sending the pump speed {self.pump_owner!r} manages; keep the pump targeted"
             )
@@ -433,8 +429,7 @@ class WirelessOutput:
 
     def update_render(self, theme, render: Callable, params: dict, lcd: dict | None = None) -> None:
         """Refresh rendering settings without changing the selected devices or loop buffer."""
-        display = self._lcd_settings(lcd) if lcd and self.pump else None
-        self._check_display(display)
+        display = self._display(lcd, self.targets, self.pump)
         self.theme, self.params = theme, params
         self._looper.render = render
         self.lcd_cfg = lcd
@@ -611,9 +606,17 @@ class WirelessOutput:
             raise PumpConflict("no pump is targeted, so there is no pump speed to manage")
         self.aio.request_pump(code, owner)
 
-    def _check_display(self, display: AioSettings | None) -> None:
-        if self.aio is not None:
-            self.aio.check_display(display)
+    def _pump_targeted(self, targets: list[str] | None) -> bool:
+        wanted = set(targets or ())
+        return any(d.kind == "pump" and (not wanted or d.selectors() & wanted) for d in self._all_devices)
+
+    def _display(self, lcd: dict | None, targets: list[str] | None, pump: Device | None) -> AioSettings | None:
+        """The [lcd] intent, checked whenever the pump is targeted, even while it can't be driven now."""
+        if not lcd or not self._pump_targeted(targets):
+            return None
+        display = self._lcd_settings(lcd)
+        self.aio.check_display(display)
+        return display if pump is not None else None
 
     def _lcd_job(self, pump: Device | None, display: AioSettings | None, slots: dict, signals: dict):
         """What the next LCD block is made of: (pump, display intent, readings), or None for no block.
