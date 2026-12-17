@@ -11,6 +11,7 @@ import io
 import math
 
 from podle.screens.frame import MAX_JPEG, SIZE
+from podle.screens.placement import DEFAULT, Placement, layout
 
 BACKGROUND = (12, 10, 18)
 WHITE = (255, 241, 230)  # warm white
@@ -62,14 +63,23 @@ class Card:
         self._center(285, serial[-8:], 22, CYAN)
         return self.jpeg()
 
-    def photo(self, image) -> bytes:
-        """`image` (a PIL image) centre-cropped to a square and scaled to the panel, never stretched."""
+    def photo(self, image, placement: Placement = DEFAULT) -> bytes:
+        """`image` (a PIL image) placed on the panel by `placement`, never stretched.
+
+        The default placement fills the screen: centre-cropped to a square and scaled to the panel.
+        Whatever the picture does not cover is the card background. The site's preview is this JPEG.
+        """
         from PIL import Image
 
-        w, h = image.size
-        side = min(w, h)
-        box = ((w - side) // 2, (h - side) // 2, (w - side) // 2 + side, (h - side) // 2 + side)
-        self.image.paste(image.convert("RGB").resize((SIZE, SIZE), Image.Resampling.LANCZOS, box=box))
+        if placement.rotate:  # clockwise; Pillow's ROTATE_* names count counter-clockwise
+            turn = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}
+            image = image.transpose(turn[placement.rotate])
+        self.draw.rectangle((0, 0, SIZE, SIZE), fill=BACKGROUND)
+        spot = layout(image.width, image.height, placement, SIZE)
+        if spot is not None:
+            box, (left, top, right, bottom) = spot
+            part = image.convert("RGB").resize((right - left, bottom - top), Image.Resampling.LANCZOS, box=box)
+            self.image.paste(part, (left, top))
         return self.jpeg()
 
     def stats(self, readings: dict[str, float | None]) -> bytes:

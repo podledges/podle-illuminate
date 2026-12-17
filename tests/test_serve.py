@@ -1768,11 +1768,12 @@ def test_serve_screens_send_exactly_when_the_lights_do(extra, sending, monkeypat
 
     made = []
 
-    def manager(screens, send, sensors=True):
+    def manager(screens, send, sensors=True, library=None):
         from podle.outputs.tl_lcd import ScreenManager
 
         made.append(send)
-        return ScreenManager(screens, send=False)  # never real USB in a test
+        assert library is not None  # the site can pick each screen's picture
+        return ScreenManager(screens, send=False, library=library)  # never real USB in a test
 
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless([]))
     monkeypatch.setattr("podle.cli._screen_manager", manager)

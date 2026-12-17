@@ -136,7 +136,7 @@ def cmd_check_dongle(args) -> int:
     return 0
 
 
-def _screen_manager(screens, send: bool, sensors: bool = True):
+def _screen_manager(screens, send: bool, sensors: bool = True, library=None):
     """A ScreenManager for these screens, or an error naming what is missing (Pillow)."""
     from podle.outputs.tl_lcd import ScreenManager
     from podle.screens.render import pillow_available
@@ -144,14 +144,28 @@ def _screen_manager(screens, send: bool, sensors: bool = True):
 
     if not pillow_available():
         raise RuntimeError('the fan screens need Pillow: pip install -e ".[screens]"')
-    return ScreenManager(screens, send=send, sensors=Sensors() if sensors else None)
+    return ScreenManager(screens, send=send, sensors=Sensors() if sensors else None, library=library)
+
+
+def _chosen_screens(image: str | None) -> list:
+    """devices.toml's screens with the picture and placement each shows in Photo.
+
+    `--image` wins for every screen, at the default fit; else each screen's pick from the site's
+    picture library; else `image` in state/screens.toml (`podle.screens.library.chosen`).
+    """
+    from podle.config import load_screens, screen_image
+    from podle.screens.library import chosen
+
+    if image is not None:
+        return chosen(load_screens(), screen_image(image))
+    return chosen(load_screens(image=screen_image()))
 
 
 def _pick_screens(args) -> list:
-    from podle.config import load_screens, screen_image
+    from podle.config import load_screens
 
     # Only Photo shows a picture, so only Photo reads which one.
-    screens = load_screens(image=screen_image(args.image) if args.mode == "photo" else None)
+    screens = _chosen_screens(args.image) if args.mode == "photo" else load_screens()
     if not screens:
         raise ValueError("devices.toml lists no [[screen]]")
     if args.serial:
@@ -248,11 +262,11 @@ def cmd_serve(args) -> int:
         print("error: --image only applies with --screens", file=sys.stderr)
         return 2
     if args.screens:
-        from podle.config import load_screens, screen_image
+        from podle.screens.library import ScreenLibrary
 
         # The screens are their own USB devices: they send whenever the lights do, never otherwise.
         try:
-            ctl.screens = _screen_manager(load_screens(image=screen_image(args.image)), send=send)
+            ctl.screens = _screen_manager(_chosen_screens(args.image), send=send, library=ScreenLibrary())
         except RuntimeError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
@@ -451,7 +465,8 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--screens", action="store_true",
                    help="also drive the TL fan screens (devices.toml [[screen]]) from the site; they send "
                         "only when the lights do")
-    v.add_argument("--image", help="with --screens: the picture Photo shows (default: image in state/screens.toml)")
+    v.add_argument("--image", help="with --screens: the picture Photo shows on every screen (default: each screen's pick in the "
+                        "site, else image in state/screens.toml)")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "
@@ -485,7 +500,8 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--serial", help="only this screen (required with --send)")
         sp.add_argument("--send", action="store_true", help="really write to the screen")
         if mode == "photo":
-            sp.add_argument("--image", help="the picture to show (default: image in state/screens.toml)")
+            sp.add_argument("--image", help="the picture to show, at the default fit (default: the screen's pick "
+                                            "in the control site, else image in state/screens.toml)")
         if mode == "stats":
             sp.add_argument("--duration", type=float, default=10.0, help="seconds to keep updating (default 10)")
         sp.set_defaults(fn=cmd_screens_show, mode=mode)

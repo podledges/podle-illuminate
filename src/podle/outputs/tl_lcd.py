@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
 
 from podle.screens.frame import FrameBuilder, check_frame
+from podle.screens.placement import DEFAULT, Placement
 
 VID, PID = 0x1CBE, 0x0006
 EP_OUT, EP_IN = 0x01, 0x81
@@ -166,6 +167,7 @@ class UsbScreenTransport:
 MODES = ("off", "photo", "identify", "stats")
 MIN_STATS_INTERVAL = 1.0
 RETRY_S = 5.0
+DECODED = 4  # decoded pictures kept in memory: the ones on screen plus a few browsed in the site
 
 
 @dataclass
@@ -324,6 +326,7 @@ class ScreenManager:
         transport_factory: Callable | None = None,
         card_factory: Callable | None = None,
         photo_loader: Callable | None = None,
+        library=None,  # podle.screens.library.ScreenLibrary: the site's pictures and each screen's pick
         clock: Callable[[], float] = time.monotonic,
     ):
         if stats_interval < MIN_STATS_INTERVAL:
@@ -347,9 +350,13 @@ class ScreenManager:
             photo_loader = load_photo
         self._card_factory = card_factory
         self._photo_loader = photo_loader
-        self._photos: dict[object, object] = {}  # path -> decoded image, shared by every screen showing it
+        self.library = library
+        self._photos: OrderedDict = OrderedDict()  # path -> decoded image, shared by every screen showing it
         self._images = {s.serial: s.image for s in screens}
+        self._image_ids = {s.serial: s.image_id for s in screens}  # library picture, or None for a file
+        self._placements = {s.serial: s.placement for s in screens}
         self._cards: dict[str, object] = {}
+        self._preview_card = None
         self.workers: dict[str, ScreenWorker] = {}
         for i, s in enumerate(screens):
             status = ScreenStatus(serial=s.serial, label=s.label, index=s.index or i + 1)
@@ -399,12 +406,18 @@ class ScreenManager:
             if mode == "photo":
                 missing = [w.status.label for w in targets if self._images.get(w.status.serial) is None]
                 if missing:
-                    raise ValueError(f"no image set for {', '.join(missing)}: pass --image, or set image in state/screens.toml")
+                    raise ValueError(
+                        f"no image set for {', '.join(missing)}: pick one in the control site, pass --image, "
+                        "or set image in state/screens.toml"
+                    )
                 # Decode every picture before changing anything, so a bad file changes no screen.
                 pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
             frames = {}
             if mode == "photo":
-                frames = {w.status.serial: self._card(w).photo(pictures[w.status.serial]) for w in targets}
+                frames = {
+                    w.status.serial: self._card(w).photo(pictures[w.status.serial], self._placements[w.status.serial])
+                    for w in targets
+                }
             elif mode == "identify":
                 frames = {w.status.serial: self._card(w).identify(w.status.label, w.status.serial, w.status.index) for w in targets}
             elif mode == "stats":
@@ -416,10 +429,65 @@ class ScreenManager:
                 else:
                     w.submit(frames[w.status.serial])
 
+    def set_pick(self, serial: str, image_id: str | None = None, placement: Placement | None = None, *,
+                 keep_image: bool = False) -> None:
+        """Choose the library picture `image_id` and its `placement` for one screen, and save that choice.
+
+        `keep_image` keeps the picture the screen has (a file from --image or state/screens.toml too)
+        and changes only where it sits. A screen showing Photo gets the new frame at once, through the
+        same latest-only slot as any other card; any other screen just keeps the choice for its next Photo.
+        Nothing changes, on screen or on disk, if the picture cannot be read or the choice cannot be saved.
+        """
+        if self.library is None:
+            raise ValueError("this run keeps no picture library; pick pictures from `illuminate serve --screens`")
+        (w,) = self._pick([serial])
+        placement = placement or DEFAULT
+        with self._lock:
+            if keep_image:
+                image_id, path = self._image_ids[serial], self._images[serial]
+                if path is None:
+                    raise ValueError(f"no picture chosen for {w.status.label} yet: pick one from the library")
+            else:
+                if image_id is None:
+                    raise ValueError("name a library picture (image), or keep the screen's own")
+                path = self.library.path(image_id)
+            picture = self._photo(path)
+            frame = self._card(w).photo(picture, placement) if w.status.mode == "photo" else None
+            self.library.save_pick(serial, image_id, placement)
+            self._images[serial], self._image_ids[serial], self._placements[serial] = path, image_id, placement
+            if frame is not None:
+                w.submit(frame)
+
+    def preview(self, serial: str, image_id: str | None = None, placement: Placement | None = None) -> bytes:
+        """The JPEG `serial` would get in Photo mode with this picture and placement. Sends nothing.
+
+        It is drawn by the same `Card.photo` that draws the frames sent, from the same decoded picture.
+        With no `image_id`, the screen's own picture; with no `placement`, the screen's own placement.
+        """
+        (w,) = self._pick([serial])
+        with self._lock:
+            if image_id is not None:
+                if self.library is None:
+                    raise ValueError("this run keeps no picture library")
+                path = self.library.path(image_id)
+            else:
+                path = self._images[serial]
+                if path is None:
+                    raise ValueError(f"no picture chosen for {w.status.label} yet")
+            picture = self._photo(path)
+            if self._preview_card is None:
+                self._preview_card = self._card_factory()
+            return self._preview_card.photo(picture, placement or self._placements[serial])
+
     def _photo(self, path):
         image = self._photos.get(path)
         if image is None:
-            image = self._photos[path] = self._photo_loader(path)
+            image = self._photo_loader(path)
+            self._photos[path] = image
+            while len(self._photos) > DECODED:
+                self._photos.popitem(last=False)
+        else:
+            self._photos.move_to_end(path)
         return image
 
     def _pick(self, serials: list[str] | None) -> list[ScreenWorker]:
@@ -461,9 +529,21 @@ class ScreenManager:
 
     def state(self) -> dict:
         now = self._clock()
+        screens = []
+        for w in self.workers.values():
+            serial = w.status.serial
+            pid = self._image_ids.get(serial)
+            screens.append({
+                **w.status.as_dict(now),
+                # Which picture Photo shows: a library id, or "file" for --image / state/screens.toml.
+                "image": pid,
+                "picture": None if self._images.get(serial) is None else ("library" if pid else "file"),
+                "placement": self._placements[serial].as_dict(),
+            })
         return {
             "sending": bool(self.send_for_real),
-            "screens": [w.status.as_dict(now) for w in self.workers.values()],
+            "library": self.library is not None,  # the site can pick pictures and placements
+            "screens": screens,
             "readings": self._readings(),
             "notes": list(getattr(self.sensors, "notes", [])),
         }

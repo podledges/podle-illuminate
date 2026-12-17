@@ -10,6 +10,9 @@ from pathlib import Path, PureWindowsPath
 
 import numpy as np
 
+from podle.screens.placement import DEFAULT as DEFAULT_PLACEMENT
+from podle.screens.placement import Placement
+
 KINDS = ("pump", "fans", "strimer")
 POSITIONS = ("rear", "side", "bottom")  # where a fan group sits; the control site draws exactly these
 _HEX = re.compile(r"^#([0-9a-fA-F]{6})\Z")  # the one colour form the palette rewriter can write back
@@ -238,13 +241,17 @@ def load_devices(path: Path | None = None) -> list[Device]:
 class Screen:
     """One TL Wireless fan screen, by its USB serial. `label` says which fan it sits on.
 
-    `image` is the picture it shows in photo mode, chosen on this PC (`screen_image`), or None.
+    `image` is the picture it shows in photo mode, chosen on this PC (`screen_image`, or a pick in the
+    site's picture library, `podle.screens.library.chosen`), or None. `image_id` names that library
+    picture, and `placement` is where the picture sits on the screen.
     """
 
     serial: str
     label: str
     image: Path | None = None
     index: int = 0
+    image_id: str | None = None
+    placement: Placement = DEFAULT_PLACEMENT
 
 
 _SERIAL = re.compile(r"^[0-9A-F]{8,32}\Z")

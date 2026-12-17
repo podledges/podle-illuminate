@@ -17,6 +17,16 @@ the static site from `podle.web` and a small API.
                            report of what came back, what went, and what changed identity
     POST /api/screens      {"mode": "photo"|"identify"|"stats"|"off", "serials": ["69F1BC42741E1666"]}  (serials optional:
                            all screens, but a live write names exactly one); answers with the state, whose "screens" says what each one last did
+                           and which picture and placement each shows in Photo. With "image" (a library id) and/or
+                           "placement" ({"x", "y", "zoom", "rotate"}, docs/screens.md), picks and saves what one
+                           screen shows in Photo (and refreshes it if already in Photo); needs exactly one serial,
+                           and loopback only (mode changes are separate requests)
+    GET  /api/screens/library            the picture library: [{"id", "name", "width", "height"}], newest first (loopback only)
+    POST /api/screens/library            {"remove": "<id>"}  take a picture out of the library (loopback only)
+    POST /api/screens/upload?name=<file> the raw bytes of a JPEG, PNG or WebP picture: adds it to the library (loopback only)
+    GET  /api/screens/picture/<id>       a library picture (?thumb=1 for its small copy); ids only, never a path (loopback only)
+    GET  /api/screens/preview?serial=..  the JPEG that screen would get in Photo (&image=<id>&x=&y=&zoom=&rotate=
+                                         to try another picture or placement); drawn as the sent frame is, sends nothing (loopback only)
     POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
     POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)
     GET  /layout, /stream  device layout and live frames (as in the preview)
@@ -34,13 +44,17 @@ import ipaddress
 import json
 import threading
 from importlib import resources
+from urllib.parse import parse_qs
 
 from podle.config import list_profiles, load_profile, rgb_to_hex
 from podle.control import Controller
 from podle.outputs.preview import PreviewOutput, _Handler, _Server
+from podle.screens.library import MAX_UPLOAD
+from podle.screens.placement import Placement
 from podle.themes import load_theme
 
 MAX_BODY = 4096
+UPLOAD_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "application/octet-stream"})
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/site.css": ("site.css", "text/css; charset=utf-8")}
 LOOPBACK = frozenset({"127.0.0.1", "localhost"})
 # Python binds an empty host to every interface, exactly as "0.0.0.0" does, so both need a loopback URL.
@@ -76,6 +90,20 @@ def selectable_profiles(active: str | None) -> list[str]:
     if active is not None and active not in slugs:
         slugs.append(active)
     return slugs
+
+
+def _split(target: str) -> tuple[str, dict]:
+    path, _, qs = target.partition("?")
+    return path, parse_qs(qs, keep_blank_values=True)
+
+
+def _one(query: dict, key: str) -> str | None:
+    values = query.get(key)
+    return values[-1] if values else None
+
+
+def _flag(query: dict, key: str) -> bool:
+    return (_one(query, key) or "") not in ("", "0", "false")
 
 
 def _hostname(value: str) -> tuple[str, str]:
@@ -152,7 +180,7 @@ class _SiteHandler(_Handler):
     def do_GET(self):
         if not self._trusted():
             return
-        path = self.path.split("?", 1)[0]
+        path, query = _split(self.path)
         ctl = self.server.controller
         if path in STATIC:
             name, ctype = STATIC[path]
@@ -160,8 +188,11 @@ class _SiteHandler(_Handler):
         elif path == "/api/profiles":
             self._json(200, profile_summaries(ctl.profile.slug if ctl.profile else None))
         elif path == "/api/state":
-            state = ctl.state()
+            state = self._state()
             self._json(200, {**state, "profiles": selectable_profiles(state["profile"])})
+        elif path.startswith("/api/screens/"):
+            if self._local_only():
+                self._screens_get(path, query)
         elif path == "/layout":
             self._reply(200, "application/json", self.server.preview._layout)
         elif path == "/stream":
@@ -169,10 +200,98 @@ class _SiteHandler(_Handler):
         else:
             self._reply(404, "text/plain", b"not found")
 
+    def _screens_get(self, path: str, query: dict) -> None:
+        """The picture library, one of its pictures, or a screen's preview. Library ids only: never a path."""
+        ctl = self.server.controller
+        try:
+            screens = ctl.screens_with_library()
+            if path == "/api/screens/library":
+                return self._json(200, screens.library.pictures())
+            if path.startswith("/api/screens/picture/"):
+                pid = path.removeprefix("/api/screens/picture/")
+                data = screens.library.path(pid, thumb=_flag(query, "thumb")).read_bytes()
+                return self._reply(200, "image/jpeg", data)
+            if path == "/api/screens/preview":
+                serial = _one(query, "serial")
+                if not serial:
+                    raise ValueError("name the screen: ?serial=<serial>")
+                fields = {k: _one(query, k) for k in ("x", "y", "zoom", "rotate") if _one(query, k) is not None}
+                placement = None
+                if fields:
+                    placement = Placement.parse({k: (int if k == "rotate" else float)(v) for k, v in fields.items()})
+                return self._reply(200, "image/jpeg", screens.preview(serial, _one(query, "image"), placement))
+        except FileNotFoundError as e:
+            return self._json(404, {"error": str(e)})
+        except (KeyError, ValueError, TypeError) as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:  # e.g. a stored picture that no longer decodes
+            return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+        self._reply(404, "text/plain", b"not found")
+
+    def _upload(self, query: dict) -> None:
+        """POST /api/screens/upload: one picture's raw bytes, checked and stored under a content id.
+
+        A body of an acceptable length is always read in full before any other refusal, so the
+        error reply is not lost to a connection reset (Windows resets a socket closed with unread data).
+        """
+        raw = self.headers.get("Content-Length")
+        if raw is None or not raw.isdigit():
+            return self._refuse_unread(400, "the upload needs a Content-Length")
+        n = int(raw)
+        if n > MAX_UPLOAD:
+            return self._refuse_unread(413, f"the picture is larger than {MAX_UPLOAD >> 20} MB")
+        data = self.rfile.read(n)
+        ctl = self.server.controller
+        try:
+            screens = ctl.screens_with_library()
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype not in UPLOAD_TYPES:
+                raise ValueError("send a JPEG, PNG or WebP picture")
+            picture = screens.library.add(data, _one(query, "name"))
+        except (KeyError, ValueError, TypeError) as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:
+            return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+        self._json(200, {"picture": picture, "pictures": screens.library.pictures()})
+
+    def _is_local(self) -> bool:
+        try:
+            addr = ipaddress.ip_address(self.client_address[0].split("%", 1)[0])
+            return (getattr(addr, "ipv4_mapped", None) or addr).is_loopback
+        except ValueError:
+            return False
+
+    def _state(self) -> dict:
+        state = self.server.controller.state()
+        if state.get("screens") is not None and not self._is_local():
+            # Pictures stay on this PC: never advertise the editor to a LAN client, or it would poll 403s.
+            state = {**state, "screens": {**state["screens"], "library": False}}
+        return state
+
+    def _local_only(self, unread: bool = False) -> bool:
+        """Personal pictures stay on this PC: refuse a picture request from any non-loopback client, whatever the bind."""
+        local = self._is_local()
+        if not local:
+            message = "forbidden: pictures stay on this PC, so they can only be used from the PC running illuminate serve"
+            if unread:
+                self._refuse_unread(403, message)
+            else:
+                self._json(403, {"error": message})
+        return local
+
+    def _refuse_unread(self, code: int, message: str) -> None:
+        """Answer an upload whose body we will not read, and close the connection after it."""
+        self.close_connection = True
+        self._json(code, {"error": message})
+
     def do_POST(self):
         if not self._trusted():
             return
-        path = self.path.split("?", 1)[0]
+        path, query = _split(self.path)
+        if path == "/api/screens/upload":
+            if not self._local_only(unread=True):
+                return
+            return self._upload(query)
         ctl = self.server.controller
         refresh = None
         try:
@@ -201,10 +320,26 @@ class _SiteHandler(_Handler):
                 else:
                     raise ValueError("name the fans to hold, or pass release")
             elif path == "/api/screens":
+                if ("image" in body or "placement" in body) and not self._local_only():
+                    return
                 serials = body.get("serials")
                 if serials is not None and not (isinstance(serials, list) and all(isinstance(x, str) for x in serials)):
                     raise ValueError("serials must be a list of screen serials")
-                ctl.set_screens(str(body.get("mode", "")), serials)
+                if "image" in body or "placement" in body:
+                    image = body.get("image")
+                    if image is not None and not isinstance(image, str):
+                        raise ValueError("image must be a library picture id")
+                    placement = Placement.parse(body.get("placement")) if "placement" in body else None
+                    ctl.pick_screen(serials, image, placement)
+                else:
+                    ctl.set_screens(str(body.get("mode", "")), serials)
+            elif path == "/api/screens/library":
+                if not self._local_only():
+                    return
+                if not isinstance(body.get("remove"), str):
+                    raise ValueError("name the picture to remove: {\"remove\": \"<id>\"}")
+                ctl.screens_with_library().library.remove(body["remove"])
+                return self._json(200, ctl.screens.library.pictures())
             elif path == "/api/palette":
                 slug = body.get("slug")
                 colors = body.get("colors")
@@ -224,7 +359,7 @@ class _SiteHandler(_Handler):
             return self._json(400, {"error": str(e)})
         except Exception as e:  # e.g. a signal failed to start
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
-        state = ctl.state()
+        state = self._state()
         self._json(200, state if refresh is None else {**state, "refresh": refresh})
 
     def _trusted(self) -> bool:

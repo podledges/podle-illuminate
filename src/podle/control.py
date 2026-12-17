@@ -487,6 +487,24 @@ class Controller:
             raise ValueError("the fan screens are off; start `illuminate serve` with --screens")
         self.screens.set_mode(mode, serials)
 
+    def screens_with_library(self):
+        """The screen manager, when it keeps a picture library (`illuminate serve --screens`)."""
+        if self.screens is None:
+            raise ValueError("the fan screens are off; start `illuminate serve` with --screens")
+        if getattr(self.screens, "library", None) is None:
+            raise ValueError("this run keeps no picture library")
+        return self.screens
+
+    def pick_screen(self, serials: list[str] | None, image: str | None, placement) -> None:
+        """Choose what one screen shows in Photo (a library picture, where it sits) and save it.
+
+        A pick always names exactly one screen, sending or not; a screen already in Photo gets the new frame.
+        """
+        screens = self.screens_with_library()
+        if not serials or len(serials) != 1:
+            raise ValueError("picking a picture names exactly one screen (serials: [one serial])")
+        screens.set_pick(serials[0], image, placement, keep_image=image is None)
+
     def close(self) -> None:
         if self.screens is not None:
             self.screens.close()
