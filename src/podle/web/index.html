@@ -109,7 +109,7 @@
         </label>
       </div>
 
-      <div class="divider my-0 text-xs font-mono opacity-60">per group · 100% = as the profile has it</div>
+      <div class="divider my-0 max-[359px]:h-auto max-[359px]:whitespace-normal max-[359px]:text-center text-xs font-mono opacity-60">per group · 100% = as the profile has it</div>
       <div class="grid gap-4">
         <label class="ctl"><span>Fans <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="fans"></label>
         <label class="ctl"><span>Strimers <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="strimer"></label>
@@ -169,7 +169,7 @@
                 <button class="join-item btn btn-xs btn-outline" id="screens-reset" title="Fill the screen, centred" disabled>Reset</button>
               </div>
             </div>
-            <div class="grid grid-cols-4 gap-2" id="screens-gallery" role="group" aria-label="Picture library">
+            <div class="grid grid-cols-[repeat(auto-fill,minmax(4rem,5.5rem))] justify-center gap-2" id="screens-gallery" role="group" aria-label="Picture library">
               <label class="thumb add" title="Add pictures from this PC (JPEG, PNG or WebP)">
                 <input type="file" accept="image/jpeg,image/png,image/webp" multiple id="screens-upload" class="sr-only">
                 <span aria-hidden="true">+</span><span class="sr-only">Add pictures</span>
