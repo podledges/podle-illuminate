@@ -1134,8 +1134,12 @@ test("when the server withholds the picture library, polls and screen modes neve
   p.posts[0].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
   await settle();
   await p.poll();
+  p.elements["screens-pick"].value = REAR;
+  p.elements["screens-pick"].listeners.change();
+  await settle();
   assert.equal(p.elements["screens-editor"].hidden, true);
   assert.ok(!p.gets.some((g) => g.startsWith("/api/screens/")));
+  assert.equal(p.elements["screens-error"].textContent, "");
 });
 
 test("wheel zoom updates the zoom slider even while it holds focus", async () => {

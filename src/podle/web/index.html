@@ -535,6 +535,7 @@
       list.append(li);
     }
     $("screens-editor").hidden = !sc.library || !sc.screens.length;
+    if (!sc.library) previewWant = previewShown = null;
     if (sc.library) {
       if (library === null) loadLibrary();
       showEditor();
@@ -600,6 +601,7 @@
     }
   }
   function showEditor() {
+    if ($("screens-editor").hidden) return;
     const s = pickedScreen();
     if (!s) return;
     const c = choice(s);
