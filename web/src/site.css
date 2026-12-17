@@ -206,6 +206,79 @@
   .place.off { cursor: default; fill-opacity: .3; }
   .place.off:hover { fill: currentColor; fill-opacity: .3; }
 
+  /* A fan screen, drawn round as the panel is. The picture inside is the server's own frame. */
+  .screen-face {
+    position: relative;
+    justify-self: center;
+    width: min(100%, 15rem);
+    aspect-ratio: 1;
+    border-radius: 9999px;
+    overflow: hidden;
+    background: oklch(12% 0.03 300);
+    border: 1px solid var(--color-base-300);
+    box-shadow: 0 0 0 4px var(--color-base-300), 0 0 28px -6px var(--color-secondary);
+    touch-action: none;
+    user-select: none;
+    outline: none;
+  }
+  .screen-face.ready { cursor: grab; }
+  .screen-face.ready:active { cursor: grabbing; }
+  .screen-face:focus-visible { box-shadow: 0 0 0 4px var(--color-secondary), 0 0 28px -6px var(--color-secondary); }
+  .screen-face img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .screen-face .empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: .75rem;
+    opacity: .55;
+  }
+  /* The picture library: square thumbnails, the first tile adds pictures. */
+  .thumb {
+    position: relative;
+    aspect-ratio: 1;
+    border-radius: var(--radius-field);
+    overflow: hidden;
+    background: var(--color-base-300);
+    border: 1px solid var(--color-base-300);
+  }
+  .thumb .pick { display: block; width: 100%; height: 100%; padding: 0; cursor: pointer; outline: none; }
+  .thumb .pick img { width: 100%; height: 100%; object-fit: cover; }
+  .thumb:has(.pick:hover), .thumb:has(.pick:focus-visible) { border-color: var(--color-secondary); }
+  .thumb:has(.pick.chosen) {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 1px var(--color-primary), 0 0 16px -4px var(--color-primary);
+  }
+  .thumb .remove {
+    position: absolute;
+    top: .15rem;
+    right: .15rem;
+    width: 1.25rem;
+    height: 1.25rem;
+    line-height: 1;
+    border-radius: 9999px;
+    background: oklch(14% 0.04 300 / .8);
+    font-size: .85rem;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms;
+  }
+  .thumb:hover .remove, .thumb .remove:focus-visible { opacity: 1; }
+  @media (hover: none) { .thumb .remove { opacity: .85; } }
+  .thumb .remove:hover, .thumb .remove:focus-visible { color: var(--color-error); outline: none; }
+  .thumb.add {
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    background: transparent;
+    border: 1px dashed color-mix(in oklch, var(--color-secondary) 60%, transparent);
+    color: var(--color-secondary);
+    font-size: 1.5rem;
+  }
+  .thumb.add:hover, .thumb.add:has(input:focus-visible) { background: color-mix(in oklch, var(--color-secondary) 12%, transparent); }
+
   .scanlines::after {
     content: "";
     position: absolute;
@@ -221,4 +294,5 @@
   .neon-edge { transition: none; }
   .swatch .chip { transition: none; }
   .fan .body { transition: none; }
+  .thumb .remove { transition: none; }
 }

@@ -148,6 +148,35 @@
             <span class="opacity-60">screen</span>
             <select class="select select-sm select-bordered" id="screens-pick" aria-label="Screen the buttons act on"></select>
           </label>
+          <!-- Picture and placement for the screen picked above: GET /api/screens/library, POST /api/screens/upload,
+               and POST /api/screens with image/placement. The round view is the server's own frame
+               (GET /api/screens/preview), so it is exactly what Photo sends. Shown when the run keeps a library. -->
+          <div class="grid gap-3" id="screens-editor" hidden>
+            <div class="screen-face" id="screens-face" tabindex="0" role="group"
+                 aria-label="Picture position. Drag or use the arrow keys to move it, the wheel or plus and minus to zoom"
+                 aria-describedby="screens-face-hint">
+              <img id="screens-preview" alt="" draggable="false" hidden>
+              <span class="empty" id="screens-empty">No picture yet.<br>Add one below.</span>
+            </div>
+            <p class="text-center text-xs font-mono opacity-60" id="screens-face-hint">drag to move · wheel to zoom · arrows when focused</p>
+            <div class="flex items-center gap-3">
+              <label class="ctl grow">
+                <span>Zoom <output></output></span>
+                <input type="range" class="range range-secondary range-xs" min="25" max="400" value="100" data-unit="%" id="screens-zoom" disabled>
+              </label>
+              <div class="join self-end">
+                <button class="join-item btn btn-xs btn-outline" id="screens-rotate" title="Turn the picture a quarter clockwise" disabled>Rotate</button>
+                <button class="join-item btn btn-xs btn-outline" id="screens-reset" title="Fill the screen, centred" disabled>Reset</button>
+              </div>
+            </div>
+            <div class="grid grid-cols-4 gap-2" id="screens-gallery" role="group" aria-label="Picture library">
+              <label class="thumb add" title="Add pictures from this PC (JPEG, PNG or WebP)">
+                <input type="file" accept="image/jpeg,image/png,image/webp" multiple id="screens-upload" class="sr-only">
+                <span aria-hidden="true">+</span><span class="sr-only">Add pictures</span>
+              </label>
+            </div>
+            <p class="text-xs font-mono opacity-70 empty:hidden" id="screens-note" role="status"></p>
+          </div>
           <ul class="grid gap-1 text-xs font-mono" id="screens-list"></ul>
           <p class="text-xs font-mono text-error empty:hidden" id="screens-error" role="alert"></p>
         </div>
@@ -507,7 +536,251 @@
       li.className = "opacity-50";
       list.append(li);
     }
+    $("screens-editor").hidden = !sc.library || !sc.screens.length;
+    if (sc.library) {
+      if (library === null) loadLibrary();
+      showEditor();
+    }
   }
+
+  // --- picture and placement for the picked screen ---------------------------------------------
+  // A placement is relative to the default fit (the picture fills the round screen, centred):
+  // x and y move the picture's centre by a fraction of the screen's width, zoom multiplies the fit,
+  // rotate turns it clockwise in quarters. The server owns the drawing: the round view is the JPEG
+  // GET /api/screens/preview returns, which is drawn exactly as the frame Photo sends.
+  const FIT = { x: 0, y: 0, zoom: 1, rotate: 0 };
+  const ZOOM = [0.25, 4], SHIFT = 1;
+  let library = null, libraryBusy = false;
+  // Edits made here and not yet confirmed by the server, per screen serial: { image, placement }.
+  const drafts = {};
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const round = (v) => Math.round(v * 1000) / 1000;
+  const pickedScreen = () => screensShown.find((s) => s.serial === $("screens-pick").value) || null;
+  // What the picked screen shows in Photo: the draft on top of what the server says.
+  function choice(s) {
+    const d = drafts[s.serial] || {};
+    return {
+      image: d.image !== undefined ? d.image : s.image,
+      has: d.image !== undefined ? !!d.image : !!s.picture,
+      placement: { ...FIT, ...(d.placement || s.placement) },
+    };
+  }
+  function previewUrl(s, c) {
+    const q = new URLSearchParams({ serial: s.serial });
+    if (c.image) q.set("image", c.image);
+    for (const [k, v] of Object.entries(c.placement)) q.set(k, String(v));
+    return "/api/screens/preview?" + q;
+  }
+  // Newest wins: one preview fetch at a time, and the view only ever moves to the latest one asked for.
+  let previewWant = null, previewShown = null, previewBusy = false, previewBlob = null;
+  async function loadPreview() {
+    if (previewBusy || previewWant === null || previewWant === previewShown) return;
+    const url = previewWant;
+    previewBusy = true;
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error((await r.json()).error || r.statusText);
+      const blob = await r.blob();
+      if (url === previewWant || previewShown === null) {
+        if (previewBlob) URL.revokeObjectURL(previewBlob);
+        previewBlob = URL.createObjectURL(blob);
+        $("screens-preview").src = previewBlob;
+        $("screens-preview").hidden = false;
+        $("screens-empty").hidden = true;
+      }
+      previewShown = url;
+    } catch (e) {
+      previewShown = url;  // not retried until something changes
+      $("screens-error").textContent = `Preview: ${e.message}`;
+    } finally {
+      previewBusy = false;
+      loadPreview();
+    }
+  }
+  function showEditor() {
+    const s = pickedScreen();
+    if (!s) return;
+    const c = choice(s);
+    const p = c.placement;
+    const zoom = $("screens-zoom");
+    for (const el of [zoom, $("screens-rotate"), $("screens-reset")]) el.disabled = !c.has;
+    if (zoom !== document.activeElement) zoom.value = Math.round(p.zoom * 100);
+    readout(zoom);
+    $("screens-reset").disabled = !c.has || JSON.stringify(p) === JSON.stringify(FIT);
+    $("screens-face").classList.toggle("ready", c.has);
+    $("screens-face").setAttribute("aria-disabled", String(!c.has));
+    for (const t of document.querySelectorAll("[data-picture]")) {
+      const on = t.dataset.picture === c.image;
+      t.classList.toggle("chosen", on);
+      t.setAttribute("aria-pressed", String(on));
+    }
+    if (!c.has) {
+      previewWant = previewShown = null;
+      $("screens-preview").hidden = true;
+      $("screens-empty").hidden = false;
+      return;
+    }
+    previewWant = previewUrl(s, c);
+    loadPreview();
+  }
+  // Change the picked screen's picture and/or placement: shown at once, saved through the queue.
+  function edit(change) {
+    const s = pickedScreen();
+    if (!s) return;
+    const c = choice(s);
+    if (!c.has && change.image === undefined) return;
+    const d = drafts[s.serial] = drafts[s.serial] || {};
+    if (change.image !== undefined) d.image = change.image;
+    const p = { ...c.placement, ...(change.placement || {}) };
+    p.x = round(clamp(p.x, -SHIFT, SHIFT));
+    p.y = round(clamp(p.y, -SHIFT, SHIFT));
+    p.zoom = round(clamp(p.zoom, ZOOM[0], ZOOM[1]));
+    d.placement = p;
+    const body = { serials: [s.serial], placement: p };
+    if (d.image !== undefined) body.image = d.image;
+    want.pick = body;
+    showEditor();
+    changed(150, false);
+  }
+  // Zoom by `k`, keeping the picture point under (fx, fy) - fractions of the screen - where it is.
+  function zoomBy(k, fx = 0.5, fy = 0.5) {
+    const s = pickedScreen();
+    if (!s) return;
+    const p = choice(s).placement;
+    const zoom = clamp(p.zoom * k, ZOOM[0], ZOOM[1]);
+    k = zoom / p.zoom;
+    edit({ placement: { zoom, x: fx - 0.5 + (0.5 + p.x - fx) * k, y: fy - 0.5 + (0.5 + p.y - fy) * k } });
+  }
+  // Drafts the server has now confirmed are dropped, so the server's word is shown from then on.
+  function confirmed(body, state) {
+    const serial = body.serials && body.serials[0];
+    const d = drafts[serial];
+    if (!d || (want.pick && want.pick.serials[0] === serial)) return;
+    const now = state.screens && state.screens.screens.find((s) => s.serial === serial);
+    if (!now) return;
+    if (JSON.stringify(now.placement) === JSON.stringify(d.placement) && (d.image === undefined || d.image === now.image)) {
+      delete drafts[serial];
+    }
+  }
+
+  async function loadLibrary() {
+    if (libraryBusy) return;
+    libraryBusy = true;
+    try {
+      showLibrary(await api("/api/screens/library"));
+    } catch (e) {
+      $("screens-error").textContent = `Picture library: ${e.message}`;
+    } finally {
+      libraryBusy = false;
+    }
+  }
+  function showLibrary(list) {
+    library = list;
+    const box = $("screens-gallery");
+    const add = box.children[0];
+    box.replaceChildren(add);
+    for (const pic of list) {
+      const tile = document.createElement("div");
+      tile.className = "thumb";
+      tile.innerHTML = '<button class="pick"><img alt="" loading="lazy"></button><button class="remove" title="Remove from the library">×</button>';
+      const pick = tile.querySelector(".pick");
+      pick.dataset.picture = pic.id;
+      pick.title = `${pic.name} · ${pic.width}×${pic.height}`;
+      pick.setAttribute("aria-label", `Show ${pic.name}`);
+      pick.querySelector("img").src = `/api/screens/picture/${pic.id}?thumb=1`;
+      pick.addEventListener("click", () => edit({ image: pic.id, placement: FIT }));
+      const remove = tile.querySelector(".remove");
+      remove.setAttribute("aria-label", `Remove ${pic.name} from the library`);
+      remove.addEventListener("click", async () => {
+        $("screens-error").textContent = "";
+        try {
+          showLibrary(await api("/api/screens/library", { remove: pic.id }));
+        } catch (e) {
+          $("screens-error").textContent = e.message;
+        }
+      });
+      box.append(tile);
+    }
+    $("screens-note").textContent = list.length ? "" : "The library is empty: + adds pictures from this PC.";
+    showEditor();
+  }
+  const MAX_UPLOAD = 25 * 1024 * 1024;
+  async function upload(files) {
+    $("screens-error").textContent = "";
+    let last = null;
+    const failed = [];
+    for (const [i, file] of files.entries()) {
+      $("screens-note").textContent = `Adding ${file.name} (${i + 1} of ${files.length})…`;
+      try {
+        if (file.size > MAX_UPLOAD) throw new Error("larger than 25 MB");
+        const r = await fetch(`/api/screens/upload?name=${encodeURIComponent(file.name)}`, {
+          method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file,
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || r.statusText);
+        last = data.picture;
+        showLibrary(data.pictures);
+      } catch (e) {
+        failed.push(`${file.name}: ${e.message}`);
+      }
+    }
+    $("screens-note").textContent = last ? `Added ${last.name}.` : "";
+    $("screens-error").textContent = failed.join(" · ");
+    // A screen with no picture yet takes the one just added, so the view shows something to frame.
+    const s = pickedScreen();
+    if (last && s && !choice(s).has) edit({ image: last.id, placement: FIT });
+  }
+
+  // Dragging, the wheel and the keyboard all move the same placement.
+  const face = $("screens-face");
+  let drag = null;
+  face.addEventListener("pointerdown", (e) => {
+    const s = pickedScreen();
+    if (!s || !choice(s).has || e.button !== 0) return;
+    face.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, from: choice(s).placement, w: face.getBoundingClientRect().width };
+  });
+  face.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    edit({ placement: { x: drag.from.x + (e.clientX - drag.x) / drag.w, y: drag.from.y + (e.clientY - drag.y) / drag.w } });
+  });
+  for (const end of ["pointerup", "pointercancel"]) face.addEventListener(end, () => { drag = null; });
+  face.addEventListener("wheel", (e) => {
+    const s = pickedScreen();
+    if (!s || !choice(s).has) return;
+    e.preventDefault();
+    const r = face.getBoundingClientRect();
+    zoomBy(Math.exp(-clamp(e.deltaY, -100, 100) * 0.002), (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  }, { passive: false });
+  const KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  face.addEventListener("keydown", (e) => {
+    const s = pickedScreen();
+    if (!s || !choice(s).has) return;
+    const step = e.shiftKey ? 0.1 : 0.02;
+    if (KEYS[e.key]) {
+      const p = choice(s).placement;
+      edit({ placement: { x: p.x + KEYS[e.key][0] * step, y: p.y + KEYS[e.key][1] * step } });
+    } else if (e.key === "+" || e.key === "=") zoomBy(1.1);
+    else if (e.key === "-" || e.key === "_") zoomBy(1 / 1.1);
+    else if (e.key === "0") edit({ placement: FIT });
+    else return;
+    e.preventDefault();
+  });
+  $("screens-zoom").addEventListener("input", () => {
+    readout($("screens-zoom"));
+    const s = pickedScreen();
+    if (s) zoomBy($("screens-zoom").value / 100 / choice(s).placement.zoom);
+  });
+  $("screens-rotate").addEventListener("click", () => {
+    const s = pickedScreen();
+    if (s) edit({ placement: { rotate: (choice(s).placement.rotate + 90) % 360 } });
+  });
+  $("screens-reset").addEventListener("click", () => edit({ placement: FIT }));
+  $("screens-upload").addEventListener("change", () => {
+    const files = [...$("screens-upload").files];
+    $("screens-upload").value = "";
+    if (files.length) upload(files);
+  });
 
   // Cooling is shown, never controlled from here: the policy only replays a trace.
   const COOLING_BADGE = {
@@ -585,11 +858,12 @@
   }
 
   // Changes go out one request at a time, newest wins, so quick clicks and drags can't land out of order.
+  // A screen's picture or placement (pick) goes before a screen mode, so Photo shows the newest pick and Off still has the last word.
   // Profile clicks, the power switch and Save send immediately; sliders and swatches send at most every 80 ms while dragging.
   // Save is queued last, so a colour still waiting here is on the server before the file is written.
-  const want = { profile: null, refresh: null, power: null, masters: null, fans: null, screens: null, palette: null, save: null };
+  const want = { profile: null, refresh: null, power: null, masters: null, fans: null, pick: null, screens: null, palette: null, save: null };
   const pending = () =>
-    want.profile || want.refresh || want.power !== null || want.masters || want.fans || want.screens || want.palette || want.save;
+    want.profile || want.refresh || want.power !== null || want.masters || want.fans || want.pick || want.screens || want.palette || want.save;
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
@@ -606,6 +880,7 @@
     else if (want.power !== null) { [path, body] = ["/api/power", { on: want.power }]; want.power = null; }
     else if (want.masters) { [path, body] = ["/api/masters", want.masters]; want.masters = null; }
     else if (want.fans) { [path, body] = ["/api/fans", want.fans]; want.fans = null; }
+    else if (want.pick) { [path, body] = ["/api/screens", want.pick]; want.pick = null; }
     else if (want.screens) { [path, body] = ["/api/screens", want.screens]; want.screens = null; }
     else if (want.palette) { [path, body] = ["/api/palette", want.palette]; want.palette = null; }
     else if (want.save) { [path, body] = ["/api/save", { slug: want.save }]; want.save = null; }
@@ -618,6 +893,7 @@
     try {
       const state = await api(path, body);
       if (path === "/api/refresh") $("refresh-note").textContent = refreshed(state.refresh);
+      if (path === "/api/screens") confirmed(body, state);
       showProfile(state);  // this install is real even if a subsequent selection fails
       const settled = !pending() && !timer;  // a newer change is on its way
       if (path === "/api/save") {
@@ -632,7 +908,12 @@
       }
       if (path === "/api/refresh") $("refresh-note").textContent = `Could not re-read L-Connect: ${e.message}`;
       if (path === "/api/fans") $("fan-error").textContent = e.message;
-      if (path === "/api/screens") $("screens-error").textContent = e.message;
+      if (path === "/api/screens") {
+        $("screens-error").textContent = e.message;
+        // A pick the server refused is not what the screen shows: go back to the server's word.
+        if (body.placement && !want.pick) delete drafts[body.serials[0]];
+        if (body.placement) showEditor();
+      }
       if (path === "/api/palette") want.save = null;  // never write a colour the server refused
       if (path === "/api/palette" || path === "/api/save") {
         $("save-note").textContent = "";
@@ -690,7 +971,10 @@
     want.refresh = true;
     changed(0, true);
   });
-  $("screens-pick").addEventListener("change", lightScreenButtons);
+  $("screens-pick").addEventListener("change", () => {
+    lightScreenButtons();
+    showEditor();
+  });
   for (const b of document.querySelectorAll("[data-screens]")) {
     b.addEventListener("click", () => {
       const mode = b.dataset.screens;
