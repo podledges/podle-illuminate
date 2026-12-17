@@ -95,7 +95,7 @@ def test_a_placement_round_trips_and_fills_in_the_default():
     p = Placement.parse({"x": 0.1, "zoom": 2, "rotate": 270})
     assert p.as_dict() == {"x": 0.1, "y": 0.0, "zoom": 2.0, "rotate": 270}
     assert Placement.parse(p.as_dict()) == p
-    assert Placement.parse(None) == DEFAULT and Placement.parse({}).is_default
+    assert Placement.parse(None) == DEFAULT and Placement.parse({}) == DEFAULT
 
 
 # --- the drawn frame -----------------------------------------------------------------------------
@@ -204,6 +204,38 @@ def test_an_animated_or_oversized_upload_is_refused(tmp_path, monkeypatch):
         ScreenLibrary(tmp_path).add(png())
 
 
+def test_a_decompression_bomb_or_an_extreme_aspect_upload_is_a_refusal_not_a_crash(tmp_path, monkeypatch):
+    from PIL import Image as PILImage
+
+    from podle.screens import library
+
+    monkeypatch.setattr(PILImage, "MAX_IMAGE_PIXELS", 1000)  # Pillow's own bomb limit, lowered so the test stays small
+    with pytest.raises(ValueError, match="more than"):
+        ScreenLibrary(tmp_path / "a").add(png((900, 900)))
+    monkeypatch.setattr(PILImage, "MAX_IMAGE_PIXELS", None)
+    monkeypatch.setattr(library, "MAX_SIDE", 500)
+    with pytest.raises(ValueError, match="longer side is at most 500"):
+        ScreenLibrary(tmp_path / "b").add(png((600, 100)))
+    assert not (tmp_path / "a").exists() and not (tmp_path / "b").exists()
+
+
+def test_a_pick_cannot_name_a_picture_that_was_removed(tmp_path):
+    lib = ScreenLibrary(tmp_path)
+    pic = lib.add(png())
+    lib.remove(pic["id"])
+    with pytest.raises(FileNotFoundError):
+        lib.save_pick(REAR, pic["id"], DEFAULT)
+    assert lib.picks() == {}
+
+
+def test_a_file_picture_never_replaces_a_saved_library_pick(tmp_path):
+    lib = ScreenLibrary(tmp_path)
+    pic = lib.add(png())
+    lib.save_pick(REAR, pic["id"], Placement(zoom=2))
+    lib.save_pick(REAR, None, Placement(x=0.5))
+    assert lib.picks() == {REAR: (pic["id"], Placement(zoom=2))}
+
+
 @pytest.mark.parametrize("pid", ["../index", "..\\x", "C:/Windows/win.ini", "0123456789ABCDEF", "abc", "", None])
 def test_only_well_formed_ids_name_a_stored_file(tmp_path, pid):
     with pytest.raises(ValueError, match="not a library picture id"):
@@ -226,8 +258,12 @@ def test_the_library_lives_in_the_git_ignored_state_folder(monkeypatch, tmp_path
 
     monkeypatch.setenv("PODLE_HOME", str(tmp_path))
     assert library_root() == tmp_path / "state" / "screen-images"
-    ignore = (Path(__file__).parents[1] / ".gitignore").read_text().split()
-    assert "state/" in ignore
+    import subprocess
+
+    root = Path(__file__).parents[1]
+    for name in ("0123456789abcdef.jpg", "0123456789abcdef.thumb.jpg", "index.json", "picks.json"):
+        r = subprocess.run(["git", "check-ignore", "-q", f"state/screen-images/{name}"], cwd=root)
+        assert r.returncode == 0, name
 
 
 # --- picks and what Photo shows ------------------------------------------------------------------
@@ -443,7 +479,9 @@ def test_upload_list_pick_preview_and_send_through_the_site(site):
     assert status == 200 and prev[:3] == b"\xff\xd8\xff"
     assert call(site, "GET", f"/api/screens/preview?serial={REAR}&image={pid}")[2] != prev
     assert not site.rec.made  # a preview sends nothing
-    status, _, state = call(site, "POST", "/api/screens", {"serials": [REAR], "image": pid, "placement": placement, "mode": "photo"})
+    status, _, _ = call(site, "POST", "/api/screens", {"serials": [REAR], "image": pid, "placement": placement})
+    assert status == 200 and not site.rec.made  # chosen, not shown: the screen was off
+    status, _, state = call(site, "POST", "/api/screens", {"mode": "photo", "serials": [REAR]})
     assert status == 200
     for w in site.controller.screens.workers.values():
         assert w.wait_idle(5)
@@ -474,7 +512,6 @@ def test_moving_the_picture_alone_keeps_the_screen_and_its_picture(site):
     ({"serials": [REAR], "image": 3}, "library picture id"),
     ({"serials": [REAR], "placement": {"zoom": 10}}, "zoom"),
     ({"serials": [REAR], "placement": "big"}, "placement must be an object"),
-    ({"serials": [REAR], "placement": {}, "mode": "stats"}, "only come with mode photo"),
     ({"serials": [REAR], "placement": {}}, "no picture chosen"),
 ])
 def test_a_bad_pick_is_refused_and_writes_nothing(site, body, message):
@@ -535,6 +572,67 @@ def test_removing_a_picture_through_the_site(site):
     assert status == 400 and "shows that picture" in json.loads(data)["error"]
     status, _, data = call(site, "POST", "/api/screens/library", {"remove": b})
     assert status == 200 and [p["id"] for p in json.loads(data)] == [a]
+
+
+def test_pictures_are_served_to_this_pc_only_whatever_the_bind(devices, tmp_path):
+    """Binds every interface and connects from a non-loopback address of this PC: refused; loopback still works."""
+    import socket
+
+    from podle.control import Controller
+    from podle.outputs.preview import PreviewOutput
+    from podle.serve import SiteServer
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))  # no packet is sent: this only picks the outgoing interface
+        lan_ip = probe.getsockname()[0]
+    except OSError:
+        pytest.skip("this machine has no non-loopback IPv4 address")
+    finally:
+        probe.close()
+    if lan_ip.startswith("127."):
+        pytest.skip("this machine has no non-loopback IPv4 address")
+    ctl = Controller(devices)
+    preview = PreviewOutput(devices, serve=False)
+    ctl.engine.outputs.append(preview)
+    lib = ScreenLibrary(tmp_path / "lib")
+    pid = lib.add(patterned())["id"]
+    ctl.screens = ScreenManager(load_screens(), send=True, transport_factory=Recorder(), library=lib)
+    ctl.screens.start()
+    srv = SiteServer(ctl, preview, host="0.0.0.0", port=0)
+    srv.open()
+    port = srv._server.server_address[1]
+
+    def ask(ip, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection(ip, port, timeout=10, source_address=(ip, 0))
+        if isinstance(body, dict):
+            body, headers = json.dumps(body), {"Content-Type": "application/json", **(headers or {})}
+        conn.request(method, path, body=body, headers={"Host": f"{ip}:{port}", **(headers or {})})
+        r = conn.getresponse()
+        data = r.read()
+        conn.close()
+        return r.status, data
+
+    try:
+        for method, path, body, headers in (
+            ("GET", "/api/screens/library", None, None),
+            ("GET", f"/api/screens/picture/{pid}", None, None),
+            ("GET", f"/api/screens/preview?serial={REAR}&image={pid}", None, None),
+            ("POST", "/api/screens/upload?name=x.png", png(), {"Content-Type": "image/png"}),
+            ("POST", "/api/screens/library", {"remove": pid}, None),
+            ("POST", "/api/screens", {"serials": [REAR], "image": pid}, None),
+            ("POST", "/api/screens", {"serials": [REAR], "placement": {"zoom": 2}}, None),
+        ):
+            status, data = ask(lan_ip, method, path, body, headers)
+            assert status == 403 and b"stay on this PC" in data, (method, path)
+        assert [p["id"] for p in lib.pictures()] == [pid] and lib.picks() == {}
+        assert ask(lan_ip, "GET", "/api/state")[0] == 200  # lighting stays reachable on the LAN
+        assert ask(lan_ip, "POST", "/api/screens", {"mode": "off"})[0] == 200
+        assert ask("127.0.0.1", "GET", "/api/screens/library")[0] == 200
+        assert ask("127.0.0.1", "POST", "/api/screens", {"serials": [REAR], "image": pid})[0] == 200
+    finally:
+        srv.close()
+        ctl.close()
 
 
 def test_uploads_are_refused_from_another_origin(site):

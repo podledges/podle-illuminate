@@ -63,16 +63,8 @@ class Placement:
     def as_dict(self) -> dict:
         return {"x": self.x, "y": self.y, "zoom": self.zoom, "rotate": self.rotate}
 
-    @property
-    def is_default(self) -> bool:
-        return self == DEFAULT
-
 
 DEFAULT = Placement()
-
-
-def rotated_size(width: int, height: int, rotate: int) -> tuple[int, int]:
-    return (height, width) if rotate in (90, 270) else (width, height)
 
 
 def layout(width: int, height: int, placement: Placement, size: int = SIZE):

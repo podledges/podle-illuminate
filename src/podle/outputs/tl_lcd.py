@@ -430,13 +430,12 @@ class ScreenManager:
                     w.submit(frames[w.status.serial])
 
     def set_pick(self, serial: str, image_id: str | None = None, placement: Placement | None = None, *,
-                 keep_image: bool = False, refresh: bool = True) -> None:
+                 keep_image: bool = False) -> None:
         """Choose the library picture `image_id` and its `placement` for one screen, and save that choice.
 
         `keep_image` keeps the picture the screen has (a file from --image or state/screens.toml too)
         and changes only where it sits. A screen showing Photo gets the new frame at once, through the
-        same latest-only slot as any other card (unless `refresh` is False, for a caller about to switch
-        it to Photo anyway); any other screen just keeps the choice for its next Photo.
+        same latest-only slot as any other card; any other screen just keeps the choice for its next Photo.
         Nothing changes, on screen or on disk, if the picture cannot be read or the choice cannot be saved.
         """
         if self.library is None:
@@ -453,7 +452,7 @@ class ScreenManager:
                     raise ValueError("name a library picture (image), or keep the screen's own")
                 path = self.library.path(image_id)
             picture = self._photo(path)
-            frame = self._card(w).photo(picture, placement) if refresh and w.status.mode == "photo" else None
+            frame = self._card(w).photo(picture, placement) if w.status.mode == "photo" else None
             self.library.save_pick(serial, image_id, placement)
             self._images[serial], self._image_ids[serial], self._placements[serial] = path, image_id, placement
             if frame is not None:

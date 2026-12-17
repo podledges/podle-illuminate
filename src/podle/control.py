@@ -495,21 +495,15 @@ class Controller:
             raise ValueError("this run keeps no picture library")
         return self.screens
 
-    def pick_screen(self, serials: list[str] | None, image: str | None, placement, mode: str | None = None) -> None:
+    def pick_screen(self, serials: list[str] | None, image: str | None, placement) -> None:
         """Choose what one screen shows in Photo (a library picture, where it sits) and save it.
 
-        A pick always names exactly one screen, sending or not. With `mode` "photo" the screen is
-        switched to Photo too; a screen already in Photo gets the new frame either way.
+        A pick always names exactly one screen, sending or not; a screen already in Photo gets the new frame.
         """
         screens = self.screens_with_library()
         if not serials or len(serials) != 1:
             raise ValueError("picking a picture names exactly one screen (serials: [one serial])")
-        if mode not in (None, "", "photo"):
-            raise ValueError("a picture pick can only come with mode photo")
-        switch = mode == "photo"
-        screens.set_pick(serials[0], image, placement, keep_image=image is None, refresh=not switch)
-        if switch:
-            screens.set_mode("photo", serials)
+        screens.set_pick(serials[0], image, placement, keep_image=image is None)
 
     def close(self) -> None:
         if self.screens is not None:

@@ -190,7 +190,8 @@ class _SiteHandler(_Handler):
             state = ctl.state()
             self._json(200, {**state, "profiles": selectable_profiles(state["profile"])})
         elif path.startswith("/api/screens/"):
-            self._screens_get(path, query)
+            if self._local_only():
+                self._screens_get(path, query)
         elif path == "/layout":
             self._reply(200, "application/json", self.server.preview._layout)
         elif path == "/stream":
@@ -252,6 +253,21 @@ class _SiteHandler(_Handler):
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
         self._json(200, {"picture": picture, "pictures": screens.library.pictures()})
 
+    def _local_only(self, unread: bool = False) -> bool:
+        """Personal pictures stay on this PC: refuse a picture request from any non-loopback client, whatever the bind."""
+        try:
+            addr = ipaddress.ip_address(self.client_address[0].split("%", 1)[0])
+            local = (getattr(addr, "ipv4_mapped", None) or addr).is_loopback
+        except ValueError:
+            local = False
+        if not local:
+            message = "forbidden: pictures stay on this PC, so they can only be used from the PC running illuminate serve"
+            if unread:
+                self._refuse_unread(403, message)
+            else:
+                self._json(403, {"error": message})
+        return local
+
     def _refuse_unread(self, code: int, message: str) -> None:
         """Answer an upload whose body we will not read, and close the connection after it."""
         self.close_connection = True
@@ -262,6 +278,8 @@ class _SiteHandler(_Handler):
             return
         path, query = _split(self.path)
         if path == "/api/screens/upload":
+            if not self._local_only(unread=True):
+                return
             return self._upload(query)
         ctl = self.server.controller
         refresh = None
@@ -291,6 +309,8 @@ class _SiteHandler(_Handler):
                 else:
                     raise ValueError("name the fans to hold, or pass release")
             elif path == "/api/screens":
+                if ("image" in body or "placement" in body) and not self._local_only():
+                    return
                 serials = body.get("serials")
                 if serials is not None and not (isinstance(serials, list) and all(isinstance(x, str) for x in serials)):
                     raise ValueError("serials must be a list of screen serials")
@@ -299,10 +319,12 @@ class _SiteHandler(_Handler):
                     if image is not None and not isinstance(image, str):
                         raise ValueError("image must be a library picture id")
                     placement = Placement.parse(body.get("placement")) if "placement" in body else None
-                    ctl.pick_screen(serials, image, placement, body.get("mode"))
+                    ctl.pick_screen(serials, image, placement)
                 else:
                     ctl.set_screens(str(body.get("mode", "")), serials)
             elif path == "/api/screens/library":
+                if not self._local_only():
+                    return
                 if not isinstance(body.get("remove"), str):
                     raise ValueError("name the picture to remove: {\"remove\": \"<id>\"}")
                 ctl.screens_with_library().library.remove(body["remove"])

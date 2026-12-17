@@ -36,6 +36,9 @@ In the site, under **fan screens**, the round view is the screen picked in the l
 - Drag the round view to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.
   The **Zoom** slider, **Rotate** (a quarter turn clockwise) and **Reset** (fill the screen, centred) do the same.
 
+Personal pictures stay on this PC: every picture endpoint (library list, a picture by id, the preview, upload, removing a picture, and saving a pick or placement) answers only requests from a loopback client address, whatever `--host` the site is bound to.
+A client on the LAN gets `403` saying pictures stay on this PC; the lighting endpoints and the Off / Photo / Identify / Stats buttons keep working on a LAN bind.
+
 A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the round screen with the picture's centre square, never stretched:
 `x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
 Picks are saved in `state/screen-images/picks.json`, by screen serial.

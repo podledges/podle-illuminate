@@ -159,16 +159,16 @@
               <span class="empty" id="screens-empty">No picture yet.<br>Add one below.</span>
             </div>
             <p class="text-center text-xs font-mono opacity-60" id="screens-face-hint">drag to move · wheel to zoom · arrows when focused</p>
-            <div class="flex items-center gap-3">
-              <label class="ctl grow">
-                <span>Zoom <output></output></span>
-                <input type="range" class="range range-secondary range-xs" min="25" max="400" value="100" data-unit="%" id="screens-zoom" disabled>
-              </label>
-              <div class="join self-end">
-                <button class="join-item btn btn-xs btn-outline" id="screens-rotate" title="Turn the picture a quarter clockwise" disabled>Rotate</button>
-                <button class="join-item btn btn-xs btn-outline" id="screens-reset" title="Fill the screen, centred" disabled>Reset</button>
+            <label class="ctl">
+              <span>Zoom <output></output></span>
+              <div class="flex items-center gap-3">
+                <input type="range" class="range range-secondary range-xs grow" min="25" max="400" value="100" data-unit="%" id="screens-zoom" disabled>
+                <div class="join">
+                  <button class="join-item btn btn-xs btn-outline" id="screens-rotate" title="Turn the picture a quarter clockwise" disabled>Rotate</button>
+                  <button class="join-item btn btn-xs btn-outline" id="screens-reset" title="Fill the screen, centred" disabled>Reset</button>
+                </div>
               </div>
-            </div>
+            </label>
             <div class="grid grid-cols-[repeat(auto-fill,minmax(4rem,5.5rem))] justify-center gap-2" id="screens-gallery" role="group" aria-label="Picture library">
               <label class="thumb add" title="Add pictures from this PC (JPEG, PNG or WebP)">
                 <input type="file" accept="image/jpeg,image/png,image/webp" multiple id="screens-upload" class="sr-only">
@@ -243,7 +243,7 @@
 
   function readout(input) {
     const v = input.value * (Number(input.dataset.scale) || 1);
-    input.parentElement.querySelector("output").textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
+    input.closest(".ctl").querySelector("output").textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
   }
 
   let catalog = null, activeProfile = null, paletteKeys = null, liveColors = {};
@@ -548,6 +548,7 @@
   // x and y move the picture's centre by a fraction of the screen's width, zoom multiplies the fit,
   // rotate turns it clockwise in quarters. The server owns the drawing: the round view is the JPEG
   // GET /api/screens/preview returns, which is drawn exactly as the frame Photo sends.
+  let zoomDragging = false;
   const FIT = { x: 0, y: 0, zoom: 1, rotate: 0 };
   const ZOOM = [0.25, 4], SHIFT = 1;
   let library = null, libraryBusy = false;
@@ -581,17 +582,20 @@
       const r = await fetch(url);
       if (!r.ok) throw new Error((await r.json()).error || r.statusText);
       const blob = await r.blob();
-      if (url === previewWant || previewShown === null) {
+      if (previewWant !== null && (url === previewWant || previewShown === null)) {
+        $("screens-error").textContent = "";
         if (previewBlob) URL.revokeObjectURL(previewBlob);
         previewBlob = URL.createObjectURL(blob);
         $("screens-preview").src = previewBlob;
         $("screens-preview").hidden = false;
         $("screens-empty").hidden = true;
       }
-      previewShown = url;
+      if (previewWant !== null) previewShown = url;
     } catch (e) {
-      previewShown = url;  // not retried until something changes
-      $("screens-error").textContent = `Preview: ${e.message}`;
+      if (url === previewWant) {
+        previewShown = url;  // not retried until something changes
+        $("screens-error").textContent = `Preview: ${e.message}`;
+      }
     } finally {
       previewBusy = false;
       loadPreview();
@@ -604,7 +608,7 @@
     const p = c.placement;
     const zoom = $("screens-zoom");
     for (const el of [zoom, $("screens-rotate"), $("screens-reset")]) el.disabled = !c.has;
-    if (zoom !== document.activeElement) zoom.value = Math.round(p.zoom * 100);
+    if (!zoomDragging) zoom.value = Math.round(p.zoom * 100);
     readout(zoom);
     $("screens-reset").disabled = !c.has || JSON.stringify(p) === JSON.stringify(FIT);
     $("screens-face").classList.toggle("ready", c.has);
@@ -638,7 +642,7 @@
     d.placement = p;
     const body = { serials: [s.serial], placement: p };
     if (d.image !== undefined) body.image = d.image;
-    want.pick = body;
+    want.picks[s.serial] = body;
     showEditor();
     changed(150, false);
   }
@@ -655,7 +659,7 @@
   function confirmed(body, state) {
     const serial = body.serials && body.serials[0];
     const d = drafts[serial];
-    if (!d || (want.pick && want.pick.serials[0] === serial)) return;
+    if (!d || want.picks[serial]) return;
     const now = state.screens && state.screens.screens.find((s) => s.serial === serial);
     if (!now) return;
     if (JSON.stringify(now.placement) === JSON.stringify(d.placement) && (d.image === undefined || d.image === now.image)) {
@@ -769,7 +773,12 @@
   $("screens-zoom").addEventListener("input", () => {
     readout($("screens-zoom"));
     const s = pickedScreen();
-    if (s) zoomBy($("screens-zoom").value / 100 / choice(s).placement.zoom);
+    zoomDragging = true;
+    try {
+      if (s) zoomBy($("screens-zoom").value / 100 / choice(s).placement.zoom);
+    } finally {
+      zoomDragging = false;
+    }
   });
   $("screens-rotate").addEventListener("click", () => {
     const s = pickedScreen();
@@ -861,9 +870,9 @@
   // A screen's picture or placement (pick) goes before a screen mode, so Photo shows the newest pick and Off still has the last word.
   // Profile clicks, the power switch and Save send immediately; sliders and swatches send at most every 80 ms while dragging.
   // Save is queued last, so a colour still waiting here is on the server before the file is written.
-  const want = { profile: null, refresh: null, power: null, masters: null, fans: null, pick: null, screens: null, palette: null, save: null };
+  const want = { profile: null, refresh: null, power: null, masters: null, fans: null, picks: {}, screens: null, palette: null, save: null };
   const pending = () =>
-    want.profile || want.refresh || want.power !== null || want.masters || want.fans || want.pick || want.screens || want.palette || want.save;
+    want.profile || want.refresh || want.power !== null || want.masters || want.fans || Object.keys(want.picks).length || want.screens || want.palette || want.save;
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
@@ -880,7 +889,11 @@
     else if (want.power !== null) { [path, body] = ["/api/power", { on: want.power }]; want.power = null; }
     else if (want.masters) { [path, body] = ["/api/masters", want.masters]; want.masters = null; }
     else if (want.fans) { [path, body] = ["/api/fans", want.fans]; want.fans = null; }
-    else if (want.pick) { [path, body] = ["/api/screens", want.pick]; want.pick = null; }
+    else if (Object.keys(want.picks).length) {
+      const serial = Object.keys(want.picks)[0];
+      [path, body] = ["/api/screens", want.picks[serial]];
+      delete want.picks[serial];
+    }
     else if (want.screens) { [path, body] = ["/api/screens", want.screens]; want.screens = null; }
     else if (want.palette) { [path, body] = ["/api/palette", want.palette]; want.palette = null; }
     else if (want.save) { [path, body] = ["/api/save", { slug: want.save }]; want.save = null; }
@@ -911,7 +924,7 @@
       if (path === "/api/screens") {
         $("screens-error").textContent = e.message;
         // A pick the server refused is not what the screen shows: go back to the server's word.
-        if (body.placement && !want.pick) delete drafts[body.serials[0]];
+        if (body.placement && !want.picks[body.serials[0]]) delete drafts[body.serials[0]];
         if (body.placement) showEditor();
       }
       if (path === "/api/palette") want.save = null;  // never write a colour the server refused

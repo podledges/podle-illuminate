@@ -32,6 +32,7 @@ FOLDER = "screen-images"  # in state/
 MAX_UPLOAD = 25 << 20  # bytes
 MIN_SIDE = 64  # pixels: anything smaller is not a picture worth a screen
 MAX_PIXELS = 64_000_000  # as podle.screens.render.MAX_SOURCE_PIXELS
+MAX_SIDE = 65_000  # pixels: JPEG, which the library stores, cannot hold more than 65,500
 MAX_PICTURES = 200
 STORE_SIDE = 1600  # the stored copy's shorter side: sharp at 4x zoom on a 400 px screen
 THUMB_SIDE = 400  # the gallery's and the drag preview's copy
@@ -76,6 +77,10 @@ def check_upload(data: bytes):
         im = Image.open(io.BytesIO(data))
     except UnidentifiedImageError:
         raise ValueError("not a picture: send a JPEG, PNG or WebP file") from None
+    except Image.DecompressionBombError:
+        raise ValueError(f"the picture has more than {MAX_PIXELS} pixels") from None
+    except (OSError, SyntaxError) as e:
+        raise ValueError(f"the picture could not be read: {e}") from None
     if im.format not in FORMATS:
         raise ValueError(f"{im.format or 'that'} pictures are not supported: send a JPEG, PNG or WebP file")
     if getattr(im, "n_frames", 1) > 1:
@@ -85,6 +90,8 @@ def check_upload(data: bytes):
         raise ValueError(f"the picture is {w}x{h}; at least {MIN_SIDE}x{MIN_SIDE} pixels")
     if w * h > MAX_PIXELS:
         raise ValueError(f"the picture is {w}x{h}; at most {MAX_PIXELS} pixels")
+    if max(w, h) > MAX_SIDE:
+        raise ValueError(f"the picture is {w}x{h}; its longer side is at most {MAX_SIDE} pixels")
     try:
         im.load()
     except (OSError, SyntaxError) as e:  # truncated or corrupt data behind a valid header
@@ -240,7 +247,12 @@ class ScreenLibrary:
 
     def save_pick(self, serial: str, pid: str | None, placement: Placement) -> None:
         with self._lock:
+            if pid is not None and (pid not in self._index() or not (self.root / f"{pid}.jpg").is_file()):
+                raise FileNotFoundError(f"no picture {pid} in the library")
             data = self._picks()
+            kept = data.get(serial)
+            if pid is None and isinstance(kept, dict) and kept.get("image"):
+                return  # a file picture (--image) never replaces a library pick
             data[serial] = {"image": pid, "placement": placement.as_dict()}
             self.root.mkdir(parents=True, exist_ok=True)
             _write_atomic(self.root / "picks.json", json.dumps(data, indent=1, sort_keys=True).encode())
