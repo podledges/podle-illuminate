@@ -288,8 +288,7 @@ class _SiteHandler(_Handler):
 
     def _refuse_unread(self, code: int, message: str) -> None:
         """Answer an upload whose body we will not read, and close the connection after it."""
-        self.close_connection = True
-        self._json(code, {"error": message})
+        self._refuse(code, "application/json", json.dumps({"error": message}).encode())
 
     def do_POST(self):
         if not self._trusted():
