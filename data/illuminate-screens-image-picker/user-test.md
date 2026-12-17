@@ -4,6 +4,7 @@ Goal: choose each fan screen's picture in the site, move and zoom it inside the 
 Steps 1 to 4 send nothing to any device; step 5 writes to the rear LCD alone.
 Lights, fans, pump and L-Connect are not part of this test.
 How it works: `docs/screens.md` (section "Picture library and placement").
+What the new controls look like, with generated test pictures: `pr-framed.png`, `pr-zoomed-out.png` and `pr-phone.png` beside this file.
 
 ## Before you start
 - The staged install `C:\Users\ayden\Documents\projects\PodleIlluminate-Neon` has been fast-forwarded to this change.
