@@ -554,6 +554,17 @@ def test_off_still_drops_a_pending_photo_after_a_pick(site):
     assert w._job is None and not site.rec.sent(REAR)
 
 
+def test_an_upload_with_no_usable_length_is_refused(site):
+    conn = http.client.HTTPConnection("127.0.0.1", site._server.server_address[1], timeout=10)
+    conn.putrequest("POST", "/api/screens/upload?name=x.png")
+    conn.putheader("Content-Type", "image/png")
+    conn.endheaders()
+    r = conn.getresponse()
+    assert r.status == 400 and "Content-Length" in json.loads(r.read())["error"]
+    conn.close()
+    assert site.lib.pictures() == []
+
+
 def test_the_library_needs_serve_with_screens(devices):
     from podle.control import Controller
     from podle.outputs.preview import PreviewOutput

@@ -227,26 +227,35 @@ class _SiteHandler(_Handler):
         self._reply(404, "text/plain", b"not found")
 
     def _upload(self, query: dict) -> None:
-        """POST /api/screens/upload: one picture's raw bytes, checked and stored under a content id."""
+        """POST /api/screens/upload: one picture's raw bytes, checked and stored under a content id.
+
+        A body of an acceptable length is always read in full before any other refusal, so the
+        error reply is not lost to a connection reset (Windows resets a socket closed with unread data).
+        """
+        raw = self.headers.get("Content-Length")
+        if raw is None or not raw.isdigit():
+            return self._refuse_unread(400, "the upload needs a Content-Length")
+        n = int(raw)
+        if n > MAX_UPLOAD:
+            return self._refuse_unread(413, f"the picture is larger than {MAX_UPLOAD >> 20} MB")
+        data = self.rfile.read(n)
         ctl = self.server.controller
         try:
             screens = ctl.screens_with_library()
             ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             if ctype not in UPLOAD_TYPES:
                 raise ValueError("send a JPEG, PNG or WebP picture")
-            raw = self.headers.get("Content-Length")
-            if raw is None or not raw.isdigit():
-                raise ValueError("the upload needs a Content-Length")
-            n = int(raw)
-            if n > MAX_UPLOAD:
-                self.close_connection = True  # do not read a body we refuse
-                return self._json(413, {"error": f"the picture is larger than {MAX_UPLOAD >> 20} MB"})
-            picture = screens.library.add(self.rfile.read(n), _one(query, "name"))
+            picture = screens.library.add(data, _one(query, "name"))
         except (KeyError, ValueError, TypeError) as e:
             return self._json(400, {"error": str(e)})
         except Exception as e:
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
         self._json(200, {"picture": picture, "pictures": screens.library.pictures()})
+
+    def _refuse_unread(self, code: int, message: str) -> None:
+        """Answer an upload whose body we will not read, and close the connection after it."""
+        self.close_connection = True
+        self._json(code, {"error": message})
 
     def do_POST(self):
         if not self._trusted():
