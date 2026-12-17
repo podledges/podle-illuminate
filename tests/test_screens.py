@@ -30,6 +30,10 @@ from podle.screens.render import Card  # noqa: E402
 FIXTURES = Path(__file__).parent / "fixtures" / "screens"
 JPEG = (FIXTURES / "cyan-400.jpg").read_bytes()
 CLOCK = 0x1234ABCD
+# How long a test waits for a screen worker to finish its queued frame. A worker that is working
+# finishes long before this, so it only bounds a hang; it is generous because a slow or busy CI
+# runner (or tracemalloc) can make one real card take several seconds.
+IDLE_S = 60.0
 SCREENS = [Screen("69F1BC42741E1666", "side 1"), Screen("B4835AD3CB160DA6", "side 2"), Screen("E6920940141F0866", "rear LCD")]
 
 
@@ -350,7 +354,7 @@ def test_identify_reaches_every_screen_once():
     try:
         m.set_mode("identify")
         for w in m.workers.values():
-            assert w.wait_idle(5)
+            assert w.wait_idle(IDLE_S)
         assert {s: sum(t.count for t in ts) for s, ts in f.made.items()} == {s.serial: 1 for s in SCREENS}
         assert all(st["mode"] == "identify" and st["frames"] == 1 for st in m.state()["screens"])
     finally:
@@ -365,7 +369,7 @@ def test_a_missing_screen_reports_its_error_and_never_blocks_the_others():
     try:
         m.set_mode("identify")
         for w in m.workers.values():
-            w.wait_idle(5)
+            w.wait_idle(IDLE_S)
         st = {s["serial"]: s for s in m.state()["screens"]}
         assert st["69F1BC42741E1666"]["frames"] == 0
         assert "not attached" in st["69F1BC42741E1666"]["error"]
@@ -387,11 +391,11 @@ def test_a_stuck_screen_holds_one_latest_frame_and_does_not_slow_the_others():
             m.set_mode("identify")  # returns at once: every submit is non-blocking
         assert time.perf_counter() - start < 1.0
         for serial in ("B4835AD3CB160DA6", "E6920940141F0866"):
-            assert m.workers[serial].wait_idle(5)
+            assert m.workers[serial].wait_idle(IDLE_S)
         stuck = m.workers["69F1BC42741E1666"]
         assert stuck._job is not None  # exactly one frame waiting, not twenty
         gate.set()
-        assert stuck.wait_idle(5)
+        assert stuck.wait_idle(IDLE_S)
         assert sum(t.count for t in f.made["69F1BC42741E1666"]) == 2  # the one in flight + the latest
         # Latest-only slots may coalesce the 20 submits on a free screen, so what is certain is that
         # each free screen went idle with a frame sent while the stuck one was still blocked.
@@ -427,7 +431,7 @@ def test_a_failed_one_shot_frame_is_retried_after_the_back_off_without_another_c
         while not w.status.error and time.monotonic() < deadline:
             time.sleep(0.01)
         assert w.status.error and w.status.frames == 0
-        assert w.wait_idle(5)  # held for the retry, not work in flight
+        assert w.wait_idle(IDLE_S)  # held for the retry, not work in flight
         f.per_serial = {}
         clock.t += 5.0
         w._wake.set()
@@ -544,7 +548,7 @@ def test_a_live_manager_writes_only_to_one_named_screen():
         assert not f.made and all(s["mode"] == "off" for s in m.state()["screens"])
         m.set_mode("identify", [SCREENS[2].serial])
         for w in m.workers.values():
-            assert w.wait_idle(5)
+            assert w.wait_idle(IDLE_S)
         assert list(f.made) == [SCREENS[2].serial]
         m.set_mode("off")  # off reaches every screen: it only stops sending
         assert all(s["mode"] == "off" for s in m.state()["screens"])
@@ -613,7 +617,7 @@ def test_the_screens_never_send_unless_asked(monkeypatch):
     try:
         m.set_mode("identify")
         for w in m.workers.values():
-            assert w.wait_idle(5)
+            assert w.wait_idle(IDLE_S)
         assert all(s["frames"] == 1 and s["error"] is None for s in m.state()["screens"])
         assert m.state()["sending"] is False
     finally:
@@ -686,14 +690,16 @@ def test_stats_ticks_do_not_grow_memory():
             frame.check_frame(f)
             self.count += 1
 
-    m = ScreenManager(SCREENS, transport_factory=Counting)  # real cards and frames, no USB
+    # Real cards and frames, no USB. The test drives every tick itself: the manager's own stats loop
+    # would keep feeding the workers in the background, so on a slow machine they would never go idle.
+    m = ScreenManager(SCREENS, transport_factory=Counting, stats_interval=3600.0)
     m.start()
 
     def run(n):
         for _ in range(n):
             m.tick()
             for w in m.workers.values():
-                assert w.wait_idle(5)
+                assert w.wait_idle(IDLE_S)
 
     try:
         m.set_mode("stats")
@@ -703,12 +709,15 @@ def test_stats_ticks_do_not_grow_memory():
             # Those are bounded; what must not happen is growth from one window of ticks to the next.
             run(20)
             before = tracemalloc.get_traced_memory()[0]
+            sent = [w.status.frames for w in m.workers.values()]
             run(40)
             grown = tracemalloc.get_traced_memory()[0] - before
         finally:
             tracemalloc.stop()
     finally:
         m.close()
+    # Every measured tick really rendered and framed a card on every screen, so the window measured work.
+    assert [w.status.frames - n for w, n in zip(m.workers.values(), sent)] == [40] * len(SCREENS)
     assert grown < 64 * 1024, f"stats ticks grew memory by {grown} bytes"
 
 
@@ -840,7 +849,7 @@ def test_photo_mode_sends_the_picture_to_every_screen_and_decodes_it_once(tmp_pa
     try:
         m.set_mode("photo")
         for w in m.workers.values():
-            assert w.wait_idle(5)
+            assert w.wait_idle(IDLE_S)
         assert loads == [path]
         sent = [t.frames[-1][frame.ENCRYPTED_HEADER_LEN:] for ts in f.made.values() for t in ts]
         assert len(sent) == 3 and len(set(sent)) == 1  # the same picture on all three (headers carry a clock)
