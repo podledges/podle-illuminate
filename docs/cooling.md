@@ -68,3 +68,16 @@ The pump speed comes from exactly one source:
 - `--no-lcd`: no block at all, so the pump speed really is left alone.
 Refused, so nothing can quietly fight over the pump: a second owner, in the same output or another one; an `[lcd]` `pump_code` while the pump is managed, or managing while the profile sets one; `[lcd]` settings or a managed pump under `--no-lcd`; a retarget that stops sending a managed pump's block; and any code above `MAX_SAFE_PUMP_CODE` (330), checked by the settings, the builder and again by the transport.
 Nothing calls the managed path yet: it is built and tested offline only.
+
+## Fan reference and dry-run encoder
+L-Connect sets fan speed with `0x12 0x10`, which is also its binding command: target MAC, master, rx, channel, a one-based slot (0 unbinds) and four duties.
+The slot is a counter over L-Connect's whole device list, non-fans included, so no saved index proves it (`docs/inventory.md`).
+`src/podle/cooling/fan_reference.py` therefore takes its envelopes only from L-Connect's own packets.
+- `compare(captures, snapshot)` re-frames each passive capture of the sender's USB writes and refuses a missing, reordered, repeated or spliced fragment, or another command inside a payload.
+  Per bound fan group it requires every byte but the four duties, plus the USB route, to be identical in every write; four equal duties that are neither 0 nor 6; a nonzero slot no other group uses; the inventory's route; and at least two captures with two different duties.
+  The resulting map is tied to a fingerprint of every binding in saved order, so any re-binding or reorder makes it stale.
+- `encode_dry_run(map, snapshot, group, FanDuty(counts))` fills a proven envelope's duties and validates the result byte for byte against it.
+  It is dry run only: the module imports no transport, nothing in the product imports it, there is no CLI flag for it, and the transport guard still refuses every `0x12 0x10`.
+Capture file format: the docstring of `load_captures`.
+`tests/fixtures/fan-reference/synthetic.json` is synthetic, built from the inventory fixture with the plan's candidate slots 2/3/5; it tests the comparator and proves nothing about the real fans.
+No real capture exists yet; taking one is a separate, supervised step with L-Connect alone on the sender.
