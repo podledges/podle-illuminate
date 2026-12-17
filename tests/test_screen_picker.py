@@ -626,8 +626,20 @@ def test_pictures_are_served_to_this_pc_only_whatever_the_bind(devices, tmp_path
             status, data = ask(lan_ip, method, path, body, headers)
             assert status == 403 and b"stay on this PC" in data, (method, path)
         assert [p["id"] for p in lib.pictures()] == [pid] and lib.picks() == {}
-        assert ask(lan_ip, "GET", "/api/state")[0] == 200  # lighting stays reachable on the LAN
-        assert ask(lan_ip, "POST", "/api/screens", {"mode": "off"})[0] == 200
+        # State on the LAN preserves lighting and screen-mode access, but never advertises the picture editor.
+        status, data = ask(lan_ip, "GET", "/api/state")
+        body = json.loads(data)
+        assert status == 200 and body["screens"]["library"] is False and "profiles" in body and body["on"] is True
+        status, data = ask(lan_ip, "POST", "/api/screens", {"mode": "off"})
+        assert status == 200 and json.loads(data)["screens"]["library"] is False
+        status, data = ask(lan_ip, "POST", "/api/power", {"on": False})
+        body = json.loads(data)
+        assert status == 200 and body["on"] is False and body["screens"]["library"] is False
+        # Loopback still gets the editor advertised and full picture access.
+        status, data = ask("127.0.0.1", "GET", "/api/state")
+        assert status == 200 and json.loads(data)["screens"]["library"] is True
+        status, data = ask("127.0.0.1", "POST", "/api/screens", {"mode": "off"})
+        assert status == 200 and json.loads(data)["screens"]["library"] is True
         assert ask("127.0.0.1", "GET", "/api/screens/library")[0] == 200
         assert ask("127.0.0.1", "POST", "/api/screens", {"serials": [REAR], "image": pid})[0] == 200
     finally:

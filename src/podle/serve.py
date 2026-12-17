@@ -18,14 +18,15 @@ the static site from `podle.web` and a small API.
     POST /api/screens      {"mode": "photo"|"identify"|"stats"|"off", "serials": ["69F1BC42741E1666"]}  (serials optional:
                            all screens, but a live write names exactly one); answers with the state, whose "screens" says what each one last did
                            and which picture and placement each shows in Photo. With "image" (a library id) and/or
-                           "placement" ({"x", "y", "zoom", "rotate"}, docs/screens.md) it also picks, and saves, what one
-                           screen shows in Photo; that needs exactly one serial, and "mode" is then optional
-    GET  /api/screens/library            the picture library: [{"id", "name", "width", "height"}], newest first
-    POST /api/screens/library            {"remove": "<id>"}  take a picture out of the library
-    POST /api/screens/upload?name=<file> the raw bytes of a JPEG, PNG or WebP picture: adds it to the library
-    GET  /api/screens/picture/<id>       a library picture (?thumb=1 for its small copy); ids only, never a path
+                           "placement" ({"x", "y", "zoom", "rotate"}, docs/screens.md), picks and saves what one
+                           screen shows in Photo (and refreshes it if already in Photo); needs exactly one serial,
+                           and loopback only (mode changes are separate requests)
+    GET  /api/screens/library            the picture library: [{"id", "name", "width", "height"}], newest first (loopback only)
+    POST /api/screens/library            {"remove": "<id>"}  take a picture out of the library (loopback only)
+    POST /api/screens/upload?name=<file> the raw bytes of a JPEG, PNG or WebP picture: adds it to the library (loopback only)
+    GET  /api/screens/picture/<id>       a library picture (?thumb=1 for its small copy); ids only, never a path (loopback only)
     GET  /api/screens/preview?serial=..  the JPEG that screen would get in Photo (&image=<id>&x=&y=&zoom=&rotate=
-                                         to try another picture or placement); drawn as the sent frame is, sends nothing
+                                         to try another picture or placement); drawn as the sent frame is, sends nothing (loopback only)
     POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
     POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)
     GET  /layout, /stream  device layout and live frames (as in the preview)
@@ -187,7 +188,7 @@ class _SiteHandler(_Handler):
         elif path == "/api/profiles":
             self._json(200, profile_summaries(ctl.profile.slug if ctl.profile else None))
         elif path == "/api/state":
-            state = ctl.state()
+            state = self._state()
             self._json(200, {**state, "profiles": selectable_profiles(state["profile"])})
         elif path.startswith("/api/screens/"):
             if self._local_only():
@@ -253,13 +254,23 @@ class _SiteHandler(_Handler):
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
         self._json(200, {"picture": picture, "pictures": screens.library.pictures()})
 
-    def _local_only(self, unread: bool = False) -> bool:
-        """Personal pictures stay on this PC: refuse a picture request from any non-loopback client, whatever the bind."""
+    def _is_local(self) -> bool:
         try:
             addr = ipaddress.ip_address(self.client_address[0].split("%", 1)[0])
-            local = (getattr(addr, "ipv4_mapped", None) or addr).is_loopback
+            return (getattr(addr, "ipv4_mapped", None) or addr).is_loopback
         except ValueError:
-            local = False
+            return False
+
+    def _state(self) -> dict:
+        state = self.server.controller.state()
+        if state.get("screens") is not None and not self._is_local():
+            # Pictures stay on this PC: never advertise the editor to a LAN client, or it would poll 403s.
+            state = {**state, "screens": {**state["screens"], "library": False}}
+        return state
+
+    def _local_only(self, unread: bool = False) -> bool:
+        """Personal pictures stay on this PC: refuse a picture request from any non-loopback client, whatever the bind."""
+        local = self._is_local()
         if not local:
             message = "forbidden: pictures stay on this PC, so they can only be used from the PC running illuminate serve"
             if unread:
@@ -348,7 +359,7 @@ class _SiteHandler(_Handler):
             return self._json(400, {"error": str(e)})
         except Exception as e:  # e.g. a signal failed to start
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
-        state = ctl.state()
+        state = self._state()
         self._json(200, state if refresh is None else {**state, "refresh": refresh})
 
     def _trusted(self) -> bool:

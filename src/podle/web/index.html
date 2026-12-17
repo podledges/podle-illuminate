@@ -159,16 +159,14 @@
               <span class="empty" id="screens-empty">No picture yet.<br>Add one below.</span>
             </div>
             <p class="text-center text-xs font-mono opacity-60" id="screens-face-hint">drag to move · wheel to zoom · arrows when focused</p>
-            <label class="ctl">
-              <span>Zoom <output></output></span>
-              <div class="flex items-center gap-3">
-                <input type="range" class="range range-secondary range-xs grow" min="25" max="400" value="100" data-unit="%" id="screens-zoom" disabled>
-                <div class="join">
-                  <button class="join-item btn btn-xs btn-outline" id="screens-rotate" title="Turn the picture a quarter clockwise" disabled>Rotate</button>
-                  <button class="join-item btn btn-xs btn-outline" id="screens-reset" title="Fill the screen, centred" disabled>Reset</button>
-                </div>
+            <div class="ctl grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2">
+              <span class="col-span-2"><label for="screens-zoom">Zoom</label><output for="screens-zoom"></output></span>
+              <input type="range" class="range range-secondary range-xs" min="25" max="400" value="100" data-unit="%" id="screens-zoom" disabled>
+              <div class="join">
+                <button class="join-item btn btn-xs btn-outline" id="screens-rotate" title="Turn the picture a quarter clockwise" disabled>Rotate</button>
+                <button class="join-item btn btn-xs btn-outline" id="screens-reset" title="Fill the screen, centred" disabled>Reset</button>
               </div>
-            </label>
+            </div>
             <div class="grid grid-cols-[repeat(auto-fill,minmax(4rem,5.5rem))] justify-center gap-2" id="screens-gallery" role="group" aria-label="Picture library">
               <label class="thumb add" title="Add pictures from this PC (JPEG, PNG or WebP)">
                 <input type="file" accept="image/jpeg,image/png,image/webp" multiple id="screens-upload" class="sr-only">
@@ -243,7 +241,7 @@
 
   function readout(input) {
     const v = input.value * (Number(input.dataset.scale) || 1);
-    input.closest(".ctl").querySelector("output").textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
+    input.parentElement.querySelector("output").textContent = v.toFixed(Number(input.dataset.fixed) || 0) + (input.dataset.unit || "");
   }
 
   let catalog = null, activeProfile = null, paletteKeys = null, liveColors = {};
@@ -583,7 +581,7 @@
       if (!r.ok) throw new Error((await r.json()).error || r.statusText);
       const blob = await r.blob();
       if (previewWant !== null && (url === previewWant || previewShown === null)) {
-        $("screens-error").textContent = "";
+        if ($("screens-error").textContent.startsWith("Preview: ")) $("screens-error").textContent = "";
         if (previewBlob) URL.revokeObjectURL(previewBlob);
         previewBlob = URL.createObjectURL(blob);
         $("screens-preview").src = previewBlob;

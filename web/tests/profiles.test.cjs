@@ -1123,3 +1123,25 @@ test("a refused pick shows the server's reason and the view goes back to what th
   assert.equal(p.elements["screens-error"].textContent, "placement zoom must be between 0.25 and 4");
   assert.equal(p.elements["screens-zoom"].value, 100);
 });
+
+test("when the server withholds the picture library, polls and screen modes never touch picture endpoints", async () => {
+  const p = await page();
+  const lanScreens = pickerState({ image: "aaaaaaaaaaaaaaaa", picture: "library" });
+  lanScreens.library = false;
+  p.server.state = { ...p.server.state, screens: lanScreens };
+  await p.poll();
+  p.screen("photo").click();
+  p.posts[0].resolve({ ok: true, json: async () => structuredClone(p.server.state) });
+  await settle();
+  await p.poll();
+  assert.equal(p.elements["screens-editor"].hidden, true);
+  assert.ok(!p.gets.some((g) => g.startsWith("/api/screens/")));
+});
+
+test("wheel zoom updates the zoom slider even while it holds focus", async () => {
+  const p = await picker({ image: "aaaaaaaaaaaaaaaa", picture: "library" });
+  p.document.activeElement = p.elements["screens-zoom"];
+  p.elements["screens-face"].listeners.wheel({ deltaY: -100, clientX: 100, clientY: 100, preventDefault() {} });
+  assert.equal(p.elements["screens-zoom"].value, 122);
+  assert.equal(p.elements["screens-zoom"].parentElement.querySelector("output").textContent, "122");
+});
