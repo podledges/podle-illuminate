@@ -159,8 +159,18 @@ def test_slow_codes_are_refused_by_the_wireless_output(code):
     assert out.lcd.pump_code == 90  # the profile's own setting is untouched
 
 
-def test_every_managed_code_is_inside_the_safe_limit():
-    assert all(0 <= c <= MAX_SAFE_PUMP_CODE for c in MANAGED_PUMP_CODES)
+def test_managed_codes_are_the_documented_fast_ones_and_pass_the_transport():
+    # Oracle: data/hydroshift-lcd/report.md - H2S codes 0, 45, 90 are 3200, 3100, 3000 rpm.
+    assert MANAGED_PUMP_CODES == (0, 45, 90)
+    assert MAX_SAFE_PUMP_CODE == 330
+    for code in MANAGED_PUMP_CODES:
+        c = AioComposer(PUMP_MAC)
+        c.manage_pump("cooling")
+        c.request_pump(code, "cooling")
+        block = c.compose(None, ROUTE)
+        assert block.pump_code == code
+        check_effect_packet(block.usb_packets()[0])
+        c.release()
 
 
 # --- conflicting writers, on every path -----------------------------------------------------
@@ -186,6 +196,28 @@ def test_a_second_composer_for_the_same_pump_is_refused():
         second.compose(SAKURA, ROUTE)  # nor can it send a profile's pump code meanwhile
     first.release()
     assert second.compose(SAKURA, ROUTE).pump_code == 90
+
+
+def test_a_released_composer_cannot_write_beside_the_new_owner():
+    first = AioComposer(PUMP_MAC)
+    first.manage_pump("cooling")
+    first.release()
+    second = AioComposer(PUMP_MAC)
+    second.manage_pump("other")
+    with pytest.raises(PumpConflict, match="elsewhere"):
+        first.compose(SAKURA, ROUTE)
+    with pytest.raises(ValueError, match="nothing to compose"):
+        first.compose(None, ROUTE)
+    with pytest.raises(PumpConflict, match="does not manage"):
+        first.request_pump(45, "cooling")
+    with pytest.raises(PumpConflict, match="elsewhere"):
+        first.manage_pump("cooling")
+
+
+def test_check_display_refuses_a_pump_managed_elsewhere():
+    AioComposer(PUMP_MAC).manage_pump("cooling")
+    with pytest.raises(PumpConflict, match="elsewhere"):
+        AioComposer(PUMP_MAC).check_display(SAKURA)
 
 
 def test_request_without_management_is_refused():
@@ -295,6 +327,23 @@ def test_retarget_that_drops_a_managed_pump_is_refused():
     out.manage_pump("cooling")
     with pytest.raises(PumpConflict, match="keep the pump targeted"):
         out.prepare_retarget(None, lambda *a: None, {}, targets=["strimer"], release=frozenset({"HS II S1"}))
+
+
+def test_a_refused_update_render_changes_nothing():
+    out = make_output(lcd={"design": 2})
+    out.manage_pump("cooling")
+    theme, params, render = out.theme, out.params, out._looper.render
+    with pytest.raises(PumpConflict, match="conflicts with the managed pump"):
+        out.update_render("other", lambda *a: None, {"x": 1}, lcd={"pump_code": 90})
+    assert (out.theme, out.params, out._looper.render) == (theme, params, render)
+
+
+def test_retarget_that_drops_a_managed_pump_is_refused_even_while_it_is_unavailable():
+    out = make_output(lcd=None, targets=["pump", "strimer"])
+    out.manage_pump("cooling")
+    gone = {"HS II S1": "not bound in L-Connect"}
+    with pytest.raises(PumpConflict, match="keep the pump targeted"):
+        out.prepare_retarget(None, lambda *a: None, {}, targets=["strimer"], unavailable=gone)
 
 
 def test_a_second_output_cannot_manage_the_same_pump():

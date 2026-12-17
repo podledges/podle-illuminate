@@ -196,20 +196,33 @@ class AioComposer:
             self._request = code
 
     def release(self) -> None:
-        """Give up a managed pump's process-wide claim (on close). The composer stays managed."""
-        with _managed_lock:
+        """Give up a managed pump (on close): the process-wide claim and the owner go together."""
+        with self._lock, _managed_lock:
             if _managed.get(self.pump_mac) is self:
                 del _managed[self.pump_mac]
+            self._owner, self._request = None, PUMP_FULL
 
     def check_display(self, display: AioSettings | None) -> None:
         """Refuse a display intent that would be a second pump writer. Call it before installing one."""
+        with self._lock:
+            self._check_display_locked(display)
+
+    def _check_display_locked(self, display: AioSettings | None) -> None:
         if display is None:
             return
         if self.leave_pump:
             raise PumpConflict("this run promised to leave the pump alone (--no-lcd), but an [lcd] block was given")
-        if self._owner is not None and display.pump_code is not None:
+        if self._owner is not None:
+            if display.pump_code is not None:
+                raise PumpConflict(
+                    f"[lcd] pump_code {display.pump_code} conflicts with the managed pump ({self._owner!r} owns its speed)"
+                )
+            return
+        with _managed_lock:
+            other = _managed.get(self.pump_mac)
+        if other is not None:
             raise PumpConflict(
-                f"[lcd] pump_code {display.pump_code} conflicts with the managed pump ({self._owner!r} owns its speed)"
+                f"the pump is managed by {other._owner!r} elsewhere; a profile's [lcd] block can't also set its speed"
             )
 
     def compose(self, display: AioSettings | None, route: AioRoute, **readings) -> AioBlock:
@@ -217,14 +230,7 @@ class AioComposer:
         if route.mac != self.pump_mac:
             raise PumpConflict(f"route is for {route.mac.hex(':')}, not this composer's pump {self.pump_mac.hex(':')}")
         with self._lock:
-            self.check_display(display)
-            if self._owner is None:
-                with _managed_lock:
-                    other = _managed.get(self.pump_mac)
-                if other is not None:
-                    raise PumpConflict(
-                        f"the pump is managed by {other._owner!r} elsewhere; a profile's [lcd] block can't also set its speed"
-                    )
+            self._check_display_locked(display)
             if self._owner is not None:
                 code, source = self._request, f"managed:{self._owner}"
                 display = display or DISPLAY_PRESET

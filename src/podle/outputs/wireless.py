@@ -243,8 +243,9 @@ class WirelessOutput:
         display = self._lcd_settings(lcd) if lcd and pump else None
         self._check_display(display)
         # A managed pump must keep getting its block; one L-Connect no longer has bound can't anyway.
-        pump_lost = any(d.kind == "pump" and d.name in unavailable for d in self._all_devices)
-        if self.pump_owner is not None and pump is None and not pump_lost:
+        wanted = set(targets or ())
+        pump_targeted = any(d.kind == "pump" and (not wanted or d.selectors() & wanted) for d in self._all_devices)
+        if self.pump_owner is not None and not pump_targeted:
             raise PumpConflict(
                 f"wireless retarget would stop sending the pump speed {self.pump_owner!r} manages; keep the pump targeted"
             )
@@ -432,10 +433,10 @@ class WirelessOutput:
 
     def update_render(self, theme, render: Callable, params: dict, lcd: dict | None = None) -> None:
         """Refresh rendering settings without changing the selected devices or loop buffer."""
-        self.theme, self.params = theme, params
-        self._looper.render = render
         display = self._lcd_settings(lcd) if lcd and self.pump else None
         self._check_display(display)
+        self.theme, self.params = theme, params
+        self._looper.render = render
         self.lcd_cfg = lcd
         self.lcd = display
         self.lcd_slots = {k: (lcd or {}).get(k) for k in LCD_SLOTS}
@@ -470,18 +471,20 @@ class WirelessOutput:
             self._queue(("loop", self._render_loop(key)))
 
     def close(self) -> None:
-        if self.aio is not None:
-            self.aio.release()
         self._stop.set()
         self._wake.set()
         thread = self._thread
-        with self._transport_lock:
-            if self._transport is not None:
-                self._transport.close()
-                self._transport = None
-        if thread is not None:
-            thread.join(timeout=5.0)
-            self._thread = None
+        try:
+            with self._transport_lock:
+                if self._transport is not None:
+                    self._transport.close()
+                    self._transport = None
+            if thread is not None:
+                thread.join(timeout=5.0)
+                self._thread = None
+        finally:
+            if self.aio is not None:
+                self.aio.release()
 
     # -- rendering (engine thread) ------------------------------------------------
     def _tempo(self, signals: dict | None = None) -> tuple:
