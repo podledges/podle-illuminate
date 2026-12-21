@@ -58,7 +58,7 @@ They are dry runs unless `--send`, which takes one `--serial` at a time. Details
 Commands and flags: `docs/leddmx.md`.
 
 ## Control site
-`illuminate serve` runs one engine and the control site at `http://127.0.0.1:8765/`.
+`illuminate serve` runs one engine and the control site at `http://127.0.0.1:8877/`.
 Click a profile to switch live; the **Active** label follows the confirmed running profile.
 The list refreshes from `profiles/*.toml` every three seconds, including newly added files.
 `illuminate serve` starts `sakura-frost` by default; pass a profile name to start another one.
@@ -92,7 +92,7 @@ illuminate serve pink-nebula --host 0.0.0.0              # real lights, also rea
 ```
 
 `--host` only changes who can reach the site; it does not change the real-lights default.
-From another machine, open the site by the PC's IP address (`http://192.168.1.20:8765`), never by its hostname: a hostname URL is refused.
+From another machine, open the site by the PC's IP address (`http://192.168.1.20:8877`), never by its hostname: a hostname URL is refused.
 
 LAN exposure and the Home Assistant package: `docs/home-assistant.md`.
 

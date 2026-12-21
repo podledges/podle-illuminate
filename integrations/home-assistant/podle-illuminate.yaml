@@ -16,23 +16,23 @@
 
 rest_command:
   podle_illuminate_profile:
-    url: "http://192.168.1.20:8765/api/profile"
+    url: "http://192.168.1.20:8877/api/profile"
     method: post
     content_type: "application/json"
     payload: '{"slug": "{{ slug }}"}'
   podle_illuminate_power:
-    url: "http://192.168.1.20:8765/api/power"
+    url: "http://192.168.1.20:8877/api/power"
     method: post
     content_type: "application/json"
     payload: '{"on": {{ "true" if power else "false" }}}'
   podle_illuminate_brightness:
-    url: "http://192.168.1.20:8765/api/masters"
+    url: "http://192.168.1.20:8877/api/masters"
     method: post
     content_type: "application/json"
     payload: '{"brightness": {{ brightness }}}'
 
 rest:
-  - resource: "http://192.168.1.20:8765/api/state"
+  - resource: "http://192.168.1.20:8877/api/state"
     scan_interval: 10
     sensor:
       - name: "PodleIlluminate state"
