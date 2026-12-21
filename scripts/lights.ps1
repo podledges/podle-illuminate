@@ -16,7 +16,6 @@ param(
     [string]$Name = "cyberpunk",
     [Alias("Host")]
     [string]$BindAddress = "127.0.0.1",
-    [int]$Port = 8877,
     [switch]$DryRun,
     [switch]$NoBrowser
 )
@@ -66,7 +65,7 @@ if (([Security.Principal.WindowsPrincipal]$identity).IsInRole(
 # One launch site, so the server is started the same unelevated way in both modes and its real
 # process id is always the one the helper watches.
 function Start-Serve {
-    $serveArgs = @("serve", "`"$Name`"", "--host", "`"$BindAddress`"", "--port", "$Port")
+    $serveArgs = @("serve", "`"$Name`"", "--host", "`"$BindAddress`"")
     if ($DryRun) { $serveArgs += "--dry-run" }
     if (-not $NoBrowser) { $serveArgs += "--open" }
     return Start-Process -FilePath $illuminate -ArgumentList $serveArgs -NoNewWindow -PassThru
