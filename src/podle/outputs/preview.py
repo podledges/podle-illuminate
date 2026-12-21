@@ -21,7 +21,7 @@ from podle.outputs.base import Output
 class PreviewOutput(Output):
     name = "preview"
 
-    def __init__(self, devices: list[Device], host: str = "127.0.0.1", port: int = 8765, serve: bool = True):
+    def __init__(self, devices: list[Device], host: str = "127.0.0.1", port: int = 8877, serve: bool = True):
         self.host, self.port, self.serve = host, port, serve
         total = sum(d.led_count for d in devices)
         self._buf = np.zeros(total * 3, np.uint8)

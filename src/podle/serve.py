@@ -122,7 +122,7 @@ class SiteServer:
         controller: Controller,
         preview: PreviewOutput,
         host: str = "127.0.0.1",
-        port: int = 8765,
+        port: int = 8877,
     ):
         self.controller, self.preview = controller, preview
         self.host, self.port = host, port

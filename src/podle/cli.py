@@ -443,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="wireless: where the device bindings come from: lconnect (L-Connect's live file, default) "
                         "or snapshot (`illuminate inventory import`); Refresh re-reads the same one")
     r.add_argument("--fps", type=float, help="override the profile's frame rate")
-    r.add_argument("--port", type=int, default=8765, help="preview port (default 8765)")
+    r.add_argument("--port", type=int, default=8877, help="preview port (default 8877)")
     r.add_argument("--duration", type=float, help="stop after this many seconds")
     r.add_argument("--open", action="store_true", help="open the preview in the default browser")
     r.set_defaults(fn=cmd_run)
@@ -471,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "
                         "authentication (default 127.0.0.1, this PC only)")
-    v.add_argument("--port", type=int, default=8765, help="site port (default 8765)")
+    v.add_argument("--port", type=int, default=8877, help="site port (default 8877)")
     v.add_argument("--duration", type=float, help="stop after this many seconds")
     v.add_argument("--open", action="store_true", help="open the site in the default browser")
     v.add_argument("--cooling-replay", metavar="TRACE",

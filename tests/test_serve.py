@@ -1145,7 +1145,7 @@ def test_api_state_reports_power_and_profile_slugs(site):
 
 @pytest.mark.parametrize("headers", [
     {"Origin": "http://evil.example"},
-    {"Host": "evil.example:8765"},
+    {"Host": "evil.example:8877"},
 ])
 def test_api_rejects_other_sites(site, headers):
     status, _ = request(site, "POST", "/api/masters", {"brightness": 0}, headers)
@@ -1202,7 +1202,7 @@ def test_api_lan_bind_trusts_ip_literals_only(lan_site):
 
 
 def test_lan_bind_refusal_tells_the_browser_to_use_the_ip(lan_site):
-    """Browsing to http://podleputer:8765 must explain the refusal, not just say "forbidden"."""
+    """Browsing to http://podleputer:8877 must explain the refusal, not just say "forbidden"."""
     port = lan_site._server.server_address[1]
     status, body = request(lan_site, "GET", "/", headers={"Host": f"podleputer:{port}"})
     assert status == 403
