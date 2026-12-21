@@ -3,6 +3,8 @@
 import gc
 import http.client
 import json
+import queue
+import socket
 import threading
 import time
 import tomllib
@@ -21,6 +23,7 @@ from podle.outputs.wireless import (
     WirelessPartialUploadError,
     WirelessUploadError,
 )
+from podle import serve
 from podle.serve import SiteServer
 from podle.signals import make_signal
 from podle.signals.fake_audio import FakeAudio
@@ -1158,6 +1161,96 @@ def test_api_loopback_bind_rejects_lan_hosts(site):
     status, _ = request(site, "POST", "/api/masters", {"brightness": 0}, {"Host": f"192.168.0.9:{port}"})
     assert status == 403
     assert site.controller.masters.brightness == 1.0
+
+
+@pytest.fixture
+def discards(monkeypatch):
+    """How many bytes each refused request had discarded server-side, in the order the handlers finished."""
+    got = queue.Queue()
+    real = serve._SiteHandler._discard
+
+    def recorded(self):
+        got.put(real(self))
+
+    monkeypatch.setattr(serve._SiteHandler, "_discard", recorded)
+    return got
+
+
+def raw_post(srv, headers, body):
+    """Open a socket and send the request head for `body`; the caller sends the body when it likes."""
+    port = srv._server.server_address[1]
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    head = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json", "Content-Length": str(len(body)), **headers}
+    s.sendall(b"POST /api/masters HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in head.items()).encode() + b"\r\n")
+    return s
+
+
+def read_reply(s):
+    out = b""
+    while chunk := s.recv(65536):
+        out += chunk
+    return out
+
+
+@pytest.mark.parametrize("headers, size, status", [
+    ({"Host": "192.168.0.9:{port}"}, 20, 403),
+    ({"Origin": "http://evil.example"}, 20, 403),
+    ({}, serve.MAX_BODY + 1000, 400),
+])
+def test_api_refusals_reach_a_client_whose_body_arrives_late(site, discards, headers, size, status):
+    """The body lands after the server has refused the head: it is discarded unread, so the reply is not reset.
+
+    Closing with unread bytes makes Windows send RST, which lost the 403 under load (`ConnectionAbortedError`)."""
+    port = site._server.server_address[1]
+    body = json.dumps({"brightness": 0, "pad": "x" * size}).encode()
+    s = raw_post(site, {k: v.format(port=port) for k, v in headers.items()}, body)
+    try:
+        time.sleep(0.05)  # stands in for a slow client; any delay, or none, gives the same result
+        s.sendall(body)
+        reply = read_reply(s)
+    finally:
+        s.close()
+    assert reply.startswith(f"HTTP/1.0 {status} ".encode())
+    assert discards.get(timeout=5) == len(body)  # drained to the client's EOF, never parsed
+    assert site.controller.masters.brightness == 1.0
+
+
+def test_api_refusal_discards_at_most_the_byte_cap(site, discards, monkeypatch):
+    monkeypatch.setattr(serve, "DISCARD_BYTES", 1000)
+    monkeypatch.setattr(serve, "DISCARD_SECONDS", 30.0)
+    body = b"x" * 5000
+    s = raw_post(site, {"Host": "evil.example"}, body)
+    try:
+        assert read_reply(s).startswith(b"HTTP/1.0 403 ")
+        s.sendall(body)  # more than the cap, and the socket stays open: only the cap ends the discard
+        assert discards.get(timeout=5) == 1000
+    finally:
+        s.close()
+
+
+def test_api_refusal_gives_up_on_a_stalled_sender(site, discards, monkeypatch):
+    monkeypatch.setattr(serve, "DISCARD_SECONDS", 0.2)
+    s = raw_post(site, {"Host": "evil.example"}, b"x" * 100)
+    try:
+        assert read_reply(s).startswith(b"HTTP/1.0 403 ")
+        t0 = time.monotonic()
+        assert discards.get(timeout=5) == 0  # never sends its body and never closes: only the time limit ends it
+        assert time.monotonic() - t0 < 5
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("length", ["-1", "lots"])
+def test_api_refuses_an_unusable_content_length_unread(site, discards, length):
+    port = site._server.server_address[1]
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        s.sendall(f"POST /api/masters HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {length}\r\n\r\n".encode())
+        s.shutdown(socket.SHUT_WR)
+        assert read_reply(s).startswith(b"HTTP/1.0 400 ")
+    finally:
+        s.close()
+    assert discards.get(timeout=5) == 0
 
 
 @pytest.fixture

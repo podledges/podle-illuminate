@@ -42,7 +42,9 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import socket
 import threading
+import time
 from importlib import resources
 from urllib.parse import parse_qs
 
@@ -55,6 +57,11 @@ from podle.themes import load_theme
 
 MAX_BODY = 4096
 UPLOAD_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "application/octet-stream"})
+# A refused or oversized request is answered, then its unread bytes are discarded - never parsed - before the
+# socket closes: closing with unread data makes Windows send RST, which destroys the reply before the client reads
+# it. Both limits bound what one such request can cost: at most this many bytes, for at most this long in total.
+DISCARD_BYTES = 1 << 20
+DISCARD_SECONDS = 2.0
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/site.css": ("site.css", "text/css; charset=utf-8")}
 LOOPBACK = frozenset({"127.0.0.1", "localhost"})
 # Python binds an empty host to every interface, exactly as "0.0.0.0" does, so both need a loopback URL.
@@ -281,8 +288,7 @@ class _SiteHandler(_Handler):
 
     def _refuse_unread(self, code: int, message: str) -> None:
         """Answer an upload whose body we will not read, and close the connection after it."""
-        self.close_connection = True
-        self._json(code, {"error": message})
+        self._refuse(code, "application/json", json.dumps({"error": message}).encode())
 
     def do_POST(self):
         if not self._trusted():
@@ -355,6 +361,8 @@ class _SiteHandler(_Handler):
                 ctl.save_palette(slug)
             else:
                 return self._reply(404, "text/plain", b"not found")
+        except _Unread as e:
+            return self._refuse(400, "application/json", json.dumps({"error": str(e)}).encode())
         except (KeyError, ValueError, TypeError, FileNotFoundError) as e:
             return self._json(400, {"error": str(e)})
         except Exception as e:  # e.g. a signal failed to start
@@ -367,14 +375,48 @@ class _SiteHandler(_Handler):
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
         if not self.server.allows(host) or (origin is not None and origin.removeprefix("http://") != host):
-            self._reply(403, "text/plain", FORBIDDEN)
+            self._refuse(403, "text/plain", FORBIDDEN)
             return False
         return True
 
+    def _refuse(self, code: int, ctype: str, body: bytes) -> None:
+        """Answer a request whose body we will not read, so the answer still reaches the client.
+
+        Every request refused before its body is read goes through here (and so must any future upload handler):
+        reply, end our side, then discard what the client still sends, bounded by DISCARD_BYTES and DISCARD_SECONDS.
+        """
+        self._reply(code, ctype, body)
+        self.close_connection = True
+        self._discard()
+
+    def _discard(self) -> int:
+        """Read and drop request bytes until the client closes or a limit is hit; returns how many were dropped."""
+        dropped = 0
+        deadline = time.monotonic() + DISCARD_SECONDS
+        try:
+            self.connection.shutdown(socket.SHUT_WR)  # the reply is complete: the client sees EOF and closes
+            while dropped < DISCARD_BYTES:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(min(65536, DISCARD_BYTES - dropped))
+                if not chunk:
+                    break
+                dropped += len(chunk)
+        except OSError:  # includes the timeout: give up, the limits are reached
+            pass
+        return dropped
+
     def _body(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise _Unread("bad Content-Length") from None
+        if n < 0:
+            raise _Unread("bad Content-Length")
         if n > MAX_BODY:
-            raise ValueError("request too large")
+            raise _Unread("request too large")
         data = json.loads(self.rfile.read(n) or b"{}")
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object")
@@ -382,3 +424,7 @@ class _SiteHandler(_Handler):
 
     def _json(self, code: int, obj) -> None:
         self._reply(code, "application/json", json.dumps(obj).encode())
+
+
+class _Unread(ValueError):
+    """A request body we refuse without reading (too large, or no usable length)."""
