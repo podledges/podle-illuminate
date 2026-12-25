@@ -51,14 +51,11 @@ from urllib.parse import parse_qs
 from podle.config import list_profiles, load_profile, rgb_to_hex
 from podle.control import Controller
 from podle.outputs.preview import PreviewOutput, _Handler, _Server
-from podle.screens.library import MAX_UPLOAD
+from podle.screens.library import MAX_UPLOAD, check_upload_type
 from podle.screens.placement import Placement
 from podle.themes import load_theme
 
 MAX_BODY = 4096
-UPLOAD_TYPES = frozenset({
-    "image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "application/octet-stream",
-})
 # A refused or oversized request is answered, then its unread bytes are discarded - never parsed - before the
 # socket closes: closing with unread data makes Windows send RST, which destroys the reply before the client reads
 # it. Both limits bound what one such request can cost: at most this many bytes, for at most this long in total.
@@ -183,7 +180,40 @@ class _SiteHTTPServer(_Server):
         return True
 
 
-class _SiteHandler(_Handler):
+class RefusingHandler:
+    """Answer a request whose body is not read, then drop what the client still sends (see `_refuse`)."""
+
+    def _refuse(self, code: int, ctype: str, body: bytes) -> None:
+        """Answer a request whose body we will not read, so the answer still reaches the client.
+
+        Every request refused before its body is read goes through here (and so must any future upload handler):
+        reply, end our side, then discard what the client still sends, bounded by DISCARD_BYTES and DISCARD_SECONDS.
+        """
+        self._reply(code, ctype, body)
+        self.close_connection = True
+        self._discard()
+
+    def _discard(self) -> int:
+        """Read and drop request bytes until the client closes or a limit is hit; returns how many were dropped."""
+        dropped = 0
+        deadline = time.monotonic() + DISCARD_SECONDS
+        try:
+            self.connection.shutdown(socket.SHUT_WR)  # the reply is complete: the client sees EOF and closes
+            while dropped < DISCARD_BYTES:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(min(65536, DISCARD_BYTES - dropped))
+                if not chunk:
+                    break
+                dropped += len(chunk)
+        except OSError:  # includes the timeout: give up, the limits are reached
+            pass
+        return dropped
+
+
+class _SiteHandler(RefusingHandler, _Handler):
     server: _SiteHTTPServer
 
     def do_GET(self):
@@ -253,9 +283,7 @@ class _SiteHandler(_Handler):
         ctl = self.server.controller
         try:
             screens = ctl.screens_with_library()
-            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-            if ctype not in UPLOAD_TYPES:
-                raise ValueError("send a JPEG, PNG, WebP, GIF or MP4 file")
+            check_upload_type(self.headers.get("Content-Type"))
             picture = screens.library.add(data, _one(query, "name"))
         except (KeyError, ValueError, TypeError) as e:
             return self._json(400, {"error": str(e)})
@@ -363,7 +391,7 @@ class _SiteHandler(_Handler):
                 ctl.save_palette(slug)
             else:
                 return self._reply(404, "text/plain", b"not found")
-        except _Unread as e:
+        except Unread as e:
             return self._refuse(400, "application/json", json.dumps({"error": str(e)}).encode())
         except (KeyError, ValueError, TypeError, FileNotFoundError) as e:
             return self._json(400, {"error": str(e)})
@@ -381,44 +409,15 @@ class _SiteHandler(_Handler):
             return False
         return True
 
-    def _refuse(self, code: int, ctype: str, body: bytes) -> None:
-        """Answer a request whose body we will not read, so the answer still reaches the client.
-
-        Every request refused before its body is read goes through here (and so must any future upload handler):
-        reply, end our side, then discard what the client still sends, bounded by DISCARD_BYTES and DISCARD_SECONDS.
-        """
-        self._reply(code, ctype, body)
-        self.close_connection = True
-        self._discard()
-
-    def _discard(self) -> int:
-        """Read and drop request bytes until the client closes or a limit is hit; returns how many were dropped."""
-        dropped = 0
-        deadline = time.monotonic() + DISCARD_SECONDS
-        try:
-            self.connection.shutdown(socket.SHUT_WR)  # the reply is complete: the client sees EOF and closes
-            while dropped < DISCARD_BYTES:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    break
-                self.connection.settimeout(left)
-                chunk = self.rfile.read1(min(65536, DISCARD_BYTES - dropped))
-                if not chunk:
-                    break
-                dropped += len(chunk)
-        except OSError:  # includes the timeout: give up, the limits are reached
-            pass
-        return dropped
-
     def _body(self) -> dict:
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            raise _Unread("bad Content-Length") from None
+            raise Unread("bad Content-Length") from None
         if n < 0:
-            raise _Unread("bad Content-Length")
+            raise Unread("bad Content-Length")
         if n > MAX_BODY:
-            raise _Unread("request too large")
+            raise Unread("request too large")
         data = json.loads(self.rfile.read(n) or b"{}")
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object")
@@ -428,5 +427,5 @@ class _SiteHandler(_Handler):
         self._reply(code, "application/json", json.dumps(obj).encode())
 
 
-class _Unread(ValueError):
+class Unread(ValueError):
     """A request body we refuse without reading (too large, or no usable length)."""

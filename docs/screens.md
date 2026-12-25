@@ -29,9 +29,9 @@ With none of them set, Photo refuses and names the ways to set one.
 ## Picture library and placement
 
 In the site, under **fan screens**, the round view is the screen picked in the list, showing exactly the JPEG Photo would send it: the server draws it with the same `Card.photo` as the frame (`GET /api/screens/preview`).
-- **+** adds pictures from this PC (JPEG, PNG or WebP stills, GIF or MP4, at most 25 MB, 64x64 to 64 megapixels).
+- **+** adds pictures from this PC (JPEG, PNG or WebP stills, at most 25 MB, 64x64 to 64 megapixels; GIF or MP4 clips, at most 25 MB, 64x64 up to 4096x2160 and 4096 px per side).
   Each still is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
-  A GIF or MP4 is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps for at most 10 s; Photo then streams those frames as ordinary `PushJpg` transfers.
+  A GIF or MP4 is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps; whatever is longer than 10 s, or past the first 600 source frames, is dropped; Photo then streams those frames as ordinary `PushJpg` transfers.
   The upload's file name is kept only as a label in `index.json`, never as a path, and the site serves library pictures by id alone, never a filesystem path.
 - A thumbnail picks that picture for the screen, at the default fit; **×** on a thumbnail removes it, unless a screen shows it.
 - Drag the round view to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.
@@ -39,7 +39,7 @@ In the site, under **fan screens**, the round view is the screen picked in the l
 
 Personal pictures stay on this PC: every picture endpoint on `illuminate serve` (library list, a picture by id, the preview, upload, removing a picture, and saving a pick or placement) answers only requests from a loopback client address, whatever `--host` the site is bound to.
 A client on the LAN gets `403` saying pictures stay on this PC, and state responses report `screens.library` as `false` so the page hides the editor instead of polling it; the lighting endpoints and the Off / Photo / Identify / Stats buttons keep working on a LAN bind.
-A phone on Tailscale (or an explicit `--host`) uses a separate command, `illuminate screens phone`, which never shares that socket.
+A phone on Tailscale uses a separate command, `illuminate screens phone`, which never shares that socket.
 
 A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the round screen with the picture's centre square, never stretched:
 `x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
@@ -71,15 +71,16 @@ In the site the screens start **Off** (nothing sent; each keeps whatever it last
 
 ## From a phone
 
-`illuminate screens phone` is the link bridge for a phone on the same Tailscale tailnet (home Wi-Fi is not enough on its own).
+`illuminate screens phone` is the link bridge for a phone on the same Tailscale tailnet (home Wi-Fi alone cannot reach it).
 It is a separate process from `illuminate serve`: no lighting, no L-Connect handoff, USB screens only.
-It binds `0.0.0.0:8878` by default so the Tailscale interface can accept the phone, then prints a URL that already contains a per-launch secret (`/p/<secret>/`).
+It binds only this PC's Tailscale IPv4 address (found with `tailscale ip -4`, else the route to `100.64.0.1`) on port 8878 (`--port`), never `0.0.0.0`, then prints a URL that already contains a per-launch secret (`/p/<secret>/`).
+With no Tailscale address it refuses to start and says so: install Tailscale, sign in, and check that `tailscale ip -4` prints an address.
 Without that secret the page 404s; restarting prints a new URL.
 The control site's picture library stays loopback-only, so a phone on the LAN still gets `403` there.
 
 The round view on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement.
 **Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
-A GIF or MP4 is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs; the screens have no on-device animation command on this USB path.
+A GIF or MP4 is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
 `--send` is still required for a live write.
 
 ## What they show

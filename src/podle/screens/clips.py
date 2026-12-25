@@ -91,9 +91,9 @@ def normalise(data: bytes, gif, flatten, jpeg) -> Loop:
     ticks = total = 0
     is_gif = gif is not None
     for count, (end, frame) in enumerate(_gif_timeline(gif) if is_gif else _mp4_timeline(data), 1):
-        if count > MAX_INPUT_FRAMES or not math.isfinite(end) or end < 0:
-            raise ValueError(f"use a clip up to {MAX_SECONDS} seconds and {MAX_INPUT_FRAMES} source frames")
-        if end > MAX_SECONDS + 0.001:
+        if not math.isfinite(end) or end < 0:
+            raise ValueError("the clip has unusable timestamps")
+        if count > MAX_INPUT_FRAMES or end > MAX_SECONDS + 0.001:
             break
         until = min(MAX_SECONDS * FPS, math.ceil(end * FPS - 1e-6))
         if until <= ticks:
@@ -119,22 +119,28 @@ def pack(frames: Loop) -> bytes:
     return out.getvalue()
 
 
-def render(path, card, placement, index=None) -> Loop:
-    """Place the requested preview frame or the entire loop, never extracting files to disk."""
+def render(path, card, placement, first: bool = False, alive=None) -> Loop:
+    """Place the first frame (a preview) or the entire loop, never extracting files to disk.
+
+    `alive` is polled between frames: once it is false the render stops and returns an empty loop.
+    """
     from PIL import Image
 
     frames = []
     with ZipFile(path) as archive:
-        files = sorted(archive.infolist(), key=lambda f: f.filename)
+        files = archive.infolist()
         if any(not _NAME.match(f.filename) or f.file_size > MAX_BYTES for f in files):
+            raise ValueError("the stored clip is damaged")
+        files.sort(key=lambda f: int(f.filename.split("-")[0]))
+        if [int(f.filename.split("-")[0]) for f in files] != list(range(len(files))):
             raise ValueError("the stored clip is damaged")
         if len(files) > MAX_SECONDS * FPS or sum(f.file_size for f in files) > MAX_BYTES:
             raise ValueError("oversized stored clip")
-        if index is not None:
-            if not 0 <= index < len(files):
-                raise ValueError("no such clip frame")
-            files = [files[index]]
+        if first:
+            files = files[:1]
         for entry in files:
+            if alive is not None and not alive():
+                return ()
             ticks = int(entry.filename.split("-")[1].removesuffix(".jpg"))
             with Image.open(io.BytesIO(archive.read(entry)), formats=["JPEG"]) as image:
                 _size(*image.size)

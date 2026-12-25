@@ -1,8 +1,9 @@
 """A one-screen phone bridge for the TL fan LCDs.
 
 The control site's picture library stays loopback-only (`docs/screens.md`). This command is a
-separate bind for a phone on Tailscale (or an explicit host): it never shares `illuminate serve`'s
-socket, never drives lighting, and never answers without the per-launch secret in the URL.
+separate bind on this PC's Tailscale IPv4 address, never on every interface: it never shares
+`illuminate serve`'s socket, never drives lighting, and never answers without the per-launch secret
+in the URL.
 
 The secret lives only in that process. Restarting prints a new URL. The pages under `/p/<secret>/`
 are the only ones that can upload, preview, or pick; everything else 404s.
@@ -13,18 +14,19 @@ from __future__ import annotations
 import ipaddress
 import json
 import secrets
+import shutil
 import socket
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from podle.screens.library import MAX_UPLOAD
+from podle.screens.library import MAX_UPLOAD, check_upload_type
 from podle.screens.placement import Placement
+from podle.serve import MAX_BODY, RefusingHandler, Unread
 
 TOKEN_BYTES = 18
-UPLOAD_TYPES = frozenset({
-    "image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "application/octet-stream",
-})
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
 PAGE = """<!doctype html>
 <html lang="en">
 <head>
@@ -188,36 +190,46 @@ def new_secret() -> str:
     return secrets.token_urlsafe(TOKEN_BYTES)
 
 
-def advertise(host: str, port: int) -> str:
-    """A URL a phone can open: an explicit bind, else this PC's Tailscale IPv4 if we have one."""
-    if host not in {"", "0.0.0.0", "127.0.0.1", "::", "::1"}:
-        return f"http://{host}:{port}"
+def _tailnet_address(text: str) -> str | None:
     try:
-        infos = socket.getaddrinfo("tailscale0", None, socket.AF_INET, socket.SOCK_DGRAM)
-    except OSError:
-        infos = []
-    for _family, _, _, _, sockaddr in infos:
-        ip = sockaddr[0]
-        if not ipaddress.ip_address(ip).is_loopback:
-            return f"http://{ip}:{port}"
+        ip = ipaddress.ip_address(text.strip())
+    except ValueError:
+        return None
+    return str(ip) if ip in TAILNET else None
+
+
+def _from_cli() -> str | None:
+    exe = shutil.which("tailscale")
+    if exe is None:
+        return None
     try:
-        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            probe.connect(("100.64.0.1", 9))
-            ip = probe.getsockname()[0]
-        finally:
-            probe.close()
-        if not ipaddress.ip_address(ip).is_loopback:
-            return f"http://{ip}:{port}"
+        done = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return _tailnet_address(done.stdout.splitlines()[0]) if done.returncode == 0 and done.stdout.strip() else None
+
+
+def _from_route() -> str | None:
+    # A UDP connect sends nothing: it only asks the OS which local address routes to the tailnet.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("100.64.0.1", 9))
+        return _tailnet_address(probe.getsockname()[0])
     except OSError:
-        pass
-    return f"http://127.0.0.1:{port}"
+        return None
+    finally:
+        probe.close()
+
+
+def tailscale_ipv4() -> str | None:
+    """This PC's Tailscale IPv4 address (inside 100.64.0.0/10), or None when it is not on a tailnet."""
+    return _from_cli() or _from_route()
 
 
 class PhoneServer:
     """HTTP server for `illuminate screens phone`. One process, one secret, one ScreenManager."""
 
-    def __init__(self, manager, secret: str, host: str = "127.0.0.1", port: int = 8878):
+    def __init__(self, manager, secret: str, host: str, port: int = 8878):
         self.manager = manager
         self.secret = secret
         self.host, self.port = host, port
@@ -227,7 +239,7 @@ class PhoneServer:
     @property
     def url(self) -> str:
         port = self._server.server_address[1] if self._server else self.port
-        return f"{advertise(self.host, port)}/p/{self.secret}/"
+        return f"http://{self.host}:{port}/p/{self.secret}/"
 
     def open(self) -> None:
         self._server = _PhoneHTTPServer((self.host, self.port), _PhoneHandler)
@@ -247,14 +259,11 @@ class PhoneServer:
 
 class _PhoneHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = False  # on Windows, reuse would let two phone pages share a port silently
     phone: PhoneServer
 
-    def server_bind(self):
-        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        super().server_bind()
 
-
-class _PhoneHandler(BaseHTTPRequestHandler):
+class _PhoneHandler(RefusingHandler, BaseHTTPRequestHandler):
     server: _PhoneHTTPServer
     protocol_version = "HTTP/1.1"
 
@@ -287,7 +296,7 @@ class _PhoneHandler(BaseHTTPRequestHandler):
             return self._json(400, {"error": str(e)})
         except Exception as e:
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
-        self._reply(404, "text/plain", b"not found")
+        self._not_found()
 
     def do_POST(self):
         path, query = self._under_secret()
@@ -308,19 +317,32 @@ class _PhoneHandler(BaseHTTPRequestHandler):
                 placement = Placement.parse(body.get("placement")) if "placement" in body else None
                 mgr.set_pick(serial, image, placement, show=True)
                 return self._json(200, mgr.state())
+        except Unread as e:
+            return self._refuse(400, "application/json", json.dumps({"error": str(e)}).encode())
         except FileNotFoundError as e:
             return self._json(404, {"error": str(e)})
         except (KeyError, ValueError, TypeError) as e:
             return self._json(400, {"error": str(e)})
         except Exception as e:
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+        self._not_found()
+
+    def _not_found(self) -> None:
+        if self.command == "POST":
+            return self._refuse(404, "text/plain", b"not found")
         self._reply(404, "text/plain", b"not found")
 
     def _under_secret(self):
         parsed = urlparse(self.path)
         prefix = f"/p/{self.server.phone.secret}"
-        if parsed.path != prefix and not parsed.path.startswith(prefix + "/"):
-            self._reply(404, "text/plain", b"not found")
+        if parsed.path == prefix:  # the page's relative fetches need the trailing slash
+            self.send_response(308)
+            self.send_header("Location", prefix + "/" + (f"?{parsed.query}" if parsed.query else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None, None
+        if not parsed.path.startswith(prefix + "/"):
+            self._not_found()
             return None, None
         rest = parsed.path[len(prefix):] or "/"
         return rest, parse_qs(parsed.query, keep_blank_values=True)
@@ -328,21 +350,25 @@ class _PhoneHandler(BaseHTTPRequestHandler):
     def _upload(self, query):
         raw = self.headers.get("Content-Length")
         if raw is None or not raw.isdigit():
-            return self._json(400, {"error": "the upload needs a Content-Length"})
+            raise Unread("the upload needs a Content-Length")
         n = int(raw)
         if n > MAX_UPLOAD:
-            return self._json(413, {"error": f"the picture is larger than {MAX_UPLOAD >> 20} MB"})
+            return self._refuse(
+                413, "application/json",
+                json.dumps({"error": f"the picture is larger than {MAX_UPLOAD >> 20} MB"}).encode(),
+            )
         data = self.rfile.read(n)
-        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-        if ctype not in UPLOAD_TYPES:
-            raise ValueError("send a JPEG, PNG, WebP, GIF or MP4 file")
+        check_upload_type(self.headers.get("Content-Type"))
         picture = self.server.phone.manager.library.add(data, _one(query, "name"))
         return self._json(200, {"picture": picture, "pictures": self.server.phone.manager.library.pictures()})
 
     def _body(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 4096:
-            raise ValueError("request too large")
+        raw = self.headers.get("Content-Length") or "0"
+        if not raw.isdigit():
+            raise Unread("bad Content-Length")
+        n = int(raw)
+        if n > MAX_BODY:
+            raise Unread("request too large")
         data = json.loads(self.rfile.read(n) or b"{}")
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object")

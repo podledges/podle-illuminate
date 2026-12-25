@@ -652,7 +652,8 @@ def test_screens_phone_is_in_the_cli_help(capsys):
         main(["screens", "phone", "--help"])
     assert e.value.code == 0
     out = capsys.readouterr().out
-    assert "--send" in out and "--host" in out and "Tailscale" in out
+    assert "--send" in out and "--port" in out
+    assert "--host" not in out and "--open" not in out
 
 
 def test_screens_identify_is_a_dry_run_by_default(capsys, monkeypatch):

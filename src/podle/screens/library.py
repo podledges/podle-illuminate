@@ -38,6 +38,13 @@ MAX_PICTURES = 200
 STORE_SIDE = 1600  # the stored copy's shorter side: sharp at 4x zoom on a 400 px screen
 THUMB_SIDE = 400  # the gallery's and the drag preview's copy
 FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
+UPLOAD_TYPES = frozenset({*FORMATS.values(), "image/gif", "video/mp4", "application/octet-stream"})
+
+
+def check_upload_type(header: str | None) -> None:
+    """Refuse an upload whose Content-Type is not one of `UPLOAD_TYPES` (parameters ignored)."""
+    if (header or "").split(";", 1)[0].strip().lower() not in UPLOAD_TYPES:
+        raise ValueError("send a JPEG, PNG, WebP, GIF or MP4 file")
 _ID = re.compile(r"^[0-9a-f]{16}\Z")
 _UNSAFE = re.compile(r"[^\w .()\-]+")
 

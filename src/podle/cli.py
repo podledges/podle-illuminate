@@ -206,14 +206,23 @@ def cmd_screens_list(args) -> int:
 def cmd_screens_phone(args) -> int:
     """A phone-facing upload/preview/pick page, separate from `illuminate serve`.
 
-    The control site's picture library stays loopback-only. This command binds its own host:port,
-    prints a URL that already holds a per-launch secret, and drives one screen at a time over USB.
+    The control site's picture library stays loopback-only. This command binds this PC's Tailscale
+    IPv4 address (never every interface) on its own port, prints a URL that already holds a
+    per-launch secret, and drives one screen at a time over USB.
     Lighting and L-Connect are not involved.
     """
     from podle.config import load_screens
     from podle.screens.library import ScreenLibrary, chosen
-    from podle.screens.phone import PhoneServer, new_secret
+    from podle.screens.phone import PhoneServer, new_secret, tailscale_ipv4
 
+    host = tailscale_ipv4()
+    if host is None:
+        print(
+            "error: no Tailscale address found; the phone page binds only to this PC's Tailscale IPv4. "
+            "Install Tailscale, sign in, and make sure `tailscale ip -4` prints an address.",
+            file=sys.stderr,
+        )
+        return 1
     screens = chosen(load_screens())
     if not screens:
         print("error: devices.toml lists no [[screen]]", file=sys.stderr)
@@ -224,7 +233,7 @@ def cmd_screens_phone(args) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     secret = new_secret()
-    site = PhoneServer(mgr, secret, host=args.host, port=args.port)
+    site = PhoneServer(mgr, secret, host=host, port=args.port)
     try:
         mgr.start()
         site.open()
@@ -232,8 +241,6 @@ def cmd_screens_phone(args) -> int:
         print(f"screens phone -> {site.url}")
         print(f"  {len(screens)} fan screen(s)   {mode}")
         print("  open that URL on the phone; it is this launch only")
-        if args.open:
-            webbrowser.open(site.url)
         try:
             while True:
                 time.sleep(0.5)
@@ -540,13 +547,10 @@ def main(argv: list[str] | None = None) -> int:
         fn=cmd_screens_list)
     phone = scr_sub.add_parser(
         "phone",
-        help="phone upload/preview/pick page (Tailscale or --host, per-launch secret; USB screens only)",
+        help="phone upload/preview/pick page (binds this PC's Tailscale IP only, per-launch secret; USB screens only)",
     )
-    phone.add_argument("--host", default="0.0.0.0",
-                       help="bind address (default 0.0.0.0); the printed URL prefers this PC's Tailscale IP")
     phone.add_argument("--port", type=int, default=8878, help="phone page port (default 8878)")
     phone.add_argument("--send", action="store_true", help="really write to the named screen")
-    phone.add_argument("--open", action="store_true", help="open the page in the default browser")
     phone.set_defaults(fn=cmd_screens_phone)
     for mode, helptext in (("photo", "show a picture, cropped square and never stretched"),
                            ("identify", "show each screen's number, label and serial"),

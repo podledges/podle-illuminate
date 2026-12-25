@@ -223,14 +223,33 @@ class ScreenWorker:
             self._thread = threading.Thread(target=self._run, name=f"podle-screen-{self.status.serial[-4:]}", daemon=True)
             self._thread.start()
 
-    def submit(self, jpeg: bytes, loop: clips.Loop = ()) -> None:
-        """Replace the pending card and any playback, starting with the preview JPEG."""
+    def submit(self, jpeg: bytes, loop: clips.Loop = ()) -> int:
+        """Replace the pending card and any playback, starting with the preview JPEG. Returns its generation."""
         with self._lock:
             self._loop = loop
             self._next = 0
             self._job = jpeg
             self._gen += 1
+            gen = self._gen
             self._idle.clear()
+        self._wake.set()
+        return gen
+
+    def current(self, gen: int) -> bool:
+        with self._lock:
+            return self._gen == gen
+
+    def adopt(self, gen: int, loop: clips.Loop, error: str | None = None) -> None:
+        """Play `loop` behind the frame submitted as `gen`, or show `error`, unless something newer has arrived."""
+        with self._lock:
+            if self._gen != gen:
+                return
+            if error is not None:
+                self.status.error = error
+                return
+            self._loop = loop
+            self._next = 0
+            self._due = 0.0
         self._wake.set()
 
     def cancel(self) -> None:
@@ -434,11 +453,11 @@ class ScreenManager:
                 # Decode every picture before changing anything, so a bad file changes no screen.
                 pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
             frames = {}
-            loops = {}
+            clips_to_play = {}
             if mode == "photo":
                 for w in targets:
                     serial = w.status.serial
-                    frames[serial], loops[serial] = self._placed(
+                    frames[serial], clips_to_play[serial] = self._placed(
                         w, pictures[serial], self._images[serial], self._image_ids[serial], self._placements[serial]
                     )
             elif mode == "identify":
@@ -450,7 +469,9 @@ class ScreenManager:
                 if mode == "off":
                     w.cancel()
                 else:
-                    w.submit(frames[w.status.serial], loops.get(w.status.serial, ()))
+                    gen = w.submit(frames[w.status.serial])
+                    if clips_to_play.get(w.status.serial):
+                        self._play(w, gen, clips_to_play[w.status.serial], self._placements[w.status.serial])
 
     def set_pick(self, serial: str, image_id: str | None = None, placement: Placement | None = None, *,
                  keep_image: bool = False, show: bool = False) -> None:
@@ -478,22 +499,43 @@ class ScreenManager:
             picture = self._photo(path)
             playing = show or w.status.mode == "photo"
             if playing:
-                frame, loop = self._placed(w, picture, path, image_id, placement)
+                frame, clip = self._placed(w, picture, path, image_id, placement)
             self.library.save_pick(serial, image_id, placement)
             self._images[serial], self._image_ids[serial], self._placements[serial] = path, image_id, placement
             if playing:
                 w.status.mode = "photo"
-                w.submit(frame, loop)
+                gen = w.submit(frame)
+                if clip:
+                    self._play(w, gen, clip, placement)
 
     def _placed(self, worker, picture, path, image_id, placement):
+        """The frame to show now, and the clip file to loop behind it (None for a still)."""
         card = self._card(worker)
-        if image_id and path.with_suffix(".zip").is_file():
-            loop = clips.render(path.with_suffix(".zip"), card, placement)
-            return loop[0][0], loop
-        return card.photo(picture, placement), ()
+        clip = path.with_suffix(".zip")
+        if image_id and clip.is_file():
+            return clips.render(clip, card, placement, first=True)[0][0], clip
+        return card.photo(picture, placement), None
 
-    def preview(self, serial: str, image_id: str | None = None, placement: Placement | None = None,
-                *, frame: int = 0) -> bytes:
+    def _play(self, worker, gen: int, clip, placement) -> None:
+        """Render the whole loop off the caller's thread and manager lock, then start it behind the shown frame."""
+        threading.Thread(
+            target=self._render_loop, args=(worker, gen, clip, placement),
+            name=f"podle-clip-{worker.status.serial[-4:]}", daemon=True,
+        ).start()
+
+    def _render_loop(self, worker, gen: int, clip, placement) -> None:
+        try:
+            loop = clips.render(
+                clip, self._card_factory(), placement,
+                alive=lambda: not self._stop.is_set() and worker.current(gen),
+            )
+        except Exception as e:
+            worker.adopt(gen, (), error=f"clip: {type(e).__name__}: {e}")
+            return
+        if loop:
+            worker.adopt(gen, loop)
+
+    def preview(self, serial: str, image_id: str | None = None, placement: Placement | None = None) -> bytes:
         """The JPEG `serial` would get in Photo mode with this picture and placement. Sends nothing.
 
         It is drawn by the same `Card.photo` that draws the frames sent, from the same decoded picture.
@@ -514,9 +556,7 @@ class ScreenManager:
                 self._preview_card = self._card_factory()
             placement = placement or self._placements[serial]
             if path.with_suffix(".zip").is_file():
-                return clips.render(path.with_suffix(".zip"), self._preview_card, placement, frame)[0][0]
-            if frame:
-                raise ValueError("that picture is a still")
+                return clips.render(path.with_suffix(".zip"), self._preview_card, placement, first=True)[0][0]
             return self._preview_card.photo(picture, placement)
 
     def _photo(self, path):
