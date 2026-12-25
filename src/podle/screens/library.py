@@ -30,7 +30,8 @@ from podle.screens import clips
 from podle.screens.placement import DEFAULT, Placement
 
 FOLDER = "screen-images"  # in state/
-MAX_UPLOAD = 25 << 20  # bytes
+MAX_UPLOAD = 25 << 20  # bytes: a still
+MAX_CLIP_UPLOAD = 100 << 20  # bytes: a GIF or video, trimmed to its first 10 s on upload
 MIN_SIDE = 64  # pixels: anything smaller is not a picture worth a screen
 MAX_PIXELS = 64_000_000  # as podle.screens.render.MAX_SOURCE_PIXELS
 MAX_SIDE = 65_000  # pixels: JPEG, which the library stores, cannot hold more than 65,500
@@ -38,13 +39,34 @@ MAX_PICTURES = 200
 STORE_SIDE = 1600  # the stored copy's shorter side: sharp at 4x zoom on a 400 px screen
 THUMB_SIDE = 400  # the gallery's and the drag preview's copy
 FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
-UPLOAD_TYPES = frozenset({*FORMATS.values(), "image/gif", "video/mp4", "application/octet-stream"})
+UPLOAD_TYPES = frozenset({*FORMATS.values(), "image/gif", "video/mp4", "video/quicktime", "application/octet-stream"})
+ACCEPT = ",".join(sorted(UPLOAD_TYPES - {"application/octet-stream"}))
 
 
 def check_upload_type(header: str | None) -> None:
     """Refuse an upload whose Content-Type is not one of `UPLOAD_TYPES` (parameters ignored)."""
     if (header or "").split(";", 1)[0].strip().lower() not in UPLOAD_TYPES:
-        raise ValueError("send a JPEG, PNG, WebP, GIF or MP4 file")
+        raise ValueError("send a JPEG, PNG, WebP, GIF, MP4 or MOV file")
+
+
+def spool(rfile, n: int):
+    """Copy exactly `n` request-body bytes into a rewound temporary file, never holding the body whole in memory."""
+    import tempfile
+
+    out = tempfile.TemporaryFile()
+    try:
+        left = n
+        while left:
+            chunk = rfile.read(min(65536, left))
+            if not chunk:
+                raise ValueError("the upload was cut short")
+            out.write(chunk)
+            left -= len(chunk)
+        out.seek(0)
+    except BaseException:
+        out.close()
+        raise
+    return out
 _ID = re.compile(r"^[0-9a-f]{16}\Z")
 _UNSAFE = re.compile(r"[^\w .()\-]+")
 
@@ -73,14 +95,14 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def check_upload(data: bytes):
-    """Validate a still or open a GIF for clip sampling. MP4 is handled separately."""
+def check_upload(fp):
+    """Validate a still or open a GIF for clip sampling. MP4 and MOV are handled separately."""
     from PIL import Image, UnidentifiedImageError
 
     try:
-        im = Image.open(io.BytesIO(data), formats=[*FORMATS, "GIF"])
+        im = Image.open(fp, formats=[*FORMATS, "GIF"])
     except UnidentifiedImageError:
-        raise ValueError("not a picture: send a JPEG, PNG, WebP, GIF or MP4 file") from None
+        raise ValueError("not a picture: send a JPEG, PNG, WebP, GIF, MP4 or MOV file") from None
     except Image.DecompressionBombError:
         raise ValueError(f"the picture has more than {MAX_PIXELS} pixels") from None
     except (OSError, SyntaxError) as e:
@@ -174,23 +196,36 @@ class ScreenLibrary:
 
     def add(self, data: bytes, filename: str | None = None) -> dict:
         """Check, normalise and store an uploaded picture. The same upload twice is stored once."""
+        return self.add_file(io.BytesIO(data), len(data), filename)
+
+    def add_file(self, fp, size: int, filename: str | None = None) -> dict:
+        """`add` for a rewound binary file of `size` bytes, so a large clip never sits whole in memory."""
         from PIL import Image
 
-        if not data:
+        if not size:
             raise ValueError("the upload is empty")
-        if len(data) > MAX_UPLOAD:
+        head = fp.read(12)
+        fp.seek(0)
+        is_clip = head[4:8] == b"ftyp" or head[:4] == b"GIF8"
+        if is_clip and size > MAX_CLIP_UPLOAD:
+            raise ValueError(f"the clip is larger than {MAX_CLIP_UPLOAD >> 20} MB")
+        if not is_clip and size > MAX_UPLOAD:
             raise ValueError(f"the picture is larger than {MAX_UPLOAD >> 20} MB")
-        pid = hashlib.sha256(data).hexdigest()[:16]
+        digest = hashlib.sha256()
+        while chunk := fp.read(1 << 20):
+            digest.update(chunk)
+        fp.seek(0)
+        pid = digest.hexdigest()[:16]
         frames: clips.Loop | tuple = ()
         try:
-            if data[4:8] == b"ftyp":
-                frames = clips.normalise(data, None, _flatten, _jpeg)
+            if head[4:8] == b"ftyp":
+                frames = clips.normalise(fp, None, _flatten, _jpeg)
                 full = frames[0][0]
                 stored = Image.open(io.BytesIO(full))
             else:
-                im = check_upload(data)
+                im = check_upload(fp)
                 if im.format == "GIF" and getattr(im, "n_frames", 1) > 1:
-                    frames = clips.normalise(data, im, _flatten, _jpeg)
+                    frames = clips.normalise(fp, im, _flatten, _jpeg)
                     full = frames[0][0]
                     stored = Image.open(io.BytesIO(full))
                 else:

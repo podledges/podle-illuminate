@@ -20,7 +20,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from podle.screens.library import MAX_UPLOAD, check_upload_type
+from podle.screens.library import ACCEPT, MAX_CLIP_UPLOAD, check_upload_type, spool
 from podle.screens.placement import Placement
 from podle.serve import MAX_BODY, RefusingHandler, Unread
 
@@ -54,7 +54,7 @@ input[type=range] { width:100%; }
 <body>
 <main>
   <h1>Show a picture on a fan screen</h1>
-  <p class="note">JPEG, PNG, WebP, GIF or MP4. The round view is what the screen will show.</p>
+  <p class="note">JPEG, PNG, WebP, GIF, MP4 or MOV. The round view is what the screen will show.</p>
   <label class="row">Screen
     <select id="serial"></select>
   </label>
@@ -70,7 +70,7 @@ input[type=range] { width:100%; }
     <button type="button" id="show">Show on screen</button>
   </div>
   <label class="row">Add a file
-    <input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4">
+    <input id="file" type="file" accept="__ACCEPT__">
   </label>
   <p class="note" id="note"></p>
   <p class="error" id="error"></p>
@@ -181,8 +181,11 @@ face.addEventListener("pointermove", ev => {
   const box = face.getBoundingClientRect();
   state.placement.x = Math.max(-1, Math.min(1, state.dragging.px + (ev.clientX - state.dragging.x) / box.width));
   state.placement.y = Math.max(-1, Math.min(1, state.dragging.py + (ev.clientY - state.dragging.y) / box.height));
+  refreshPreview().catch(e => $("error").textContent = e.message);
 });
-face.addEventListener("pointerup", () => { state.dragging = null; refreshPreview().catch(e => $("error").textContent = e.message); });
+const endDrag = () => { state.dragging = null; };
+face.addEventListener("pointerup", endDrag);
+face.addEventListener("pointercancel", endDrag);
 load().catch(e => $("error").textContent = e.message);
 </script>
 </body>
@@ -202,7 +205,8 @@ def _tailnet_address(text: str) -> str | None:
     return str(ip) if ip in TAILNET else None
 
 
-def _from_cli() -> str | None:
+def tailscale_ipv4() -> str | None:
+    """The Tailscale IPv4 address `tailscale ip -4` reports, or None when Tailscale is missing, stopped or logged out."""
     exe = shutil.which("tailscale")
     if exe is None:
         return None
@@ -211,11 +215,6 @@ def _from_cli() -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return _tailnet_address(done.stdout.splitlines()[0]) if done.returncode == 0 and done.stdout.strip() else None
-
-
-def tailscale_ipv4() -> str | None:
-    """The Tailscale IPv4 address `tailscale ip -4` reports, or None when Tailscale is missing, stopped or logged out."""
-    return _from_cli()
 
 
 class PhoneServer:
@@ -269,7 +268,7 @@ class _PhoneHandler(RefusingHandler, BaseHTTPRequestHandler):
         mgr = self.server.phone.manager
         try:
             if path in ("", "/"):
-                return self._reply(200, "text/html; charset=utf-8", PAGE.encode())
+                return self._reply(200, "text/html; charset=utf-8", PAGE.replace("__ACCEPT__", ACCEPT).encode())
             if path == "/state":
                 return self._json(200, mgr.state())
             if path == "/preview":
@@ -344,14 +343,17 @@ class _PhoneHandler(RefusingHandler, BaseHTTPRequestHandler):
         if raw is None or not raw.isdigit():
             raise Unread("the upload needs a Content-Length")
         n = int(raw)
-        if n > MAX_UPLOAD:
+        if n > MAX_CLIP_UPLOAD:
             return self._refuse(
                 413, "application/json",
-                json.dumps({"error": f"the picture is larger than {MAX_UPLOAD >> 20} MB"}).encode(),
+                json.dumps({"error": f"the upload is larger than {MAX_CLIP_UPLOAD >> 20} MB"}).encode(),
             )
-        data = self.rfile.read(n)
-        check_upload_type(self.headers.get("Content-Type"))
-        picture = self.server.phone.manager.library.add(data, _one(query, "name"))
+        body = spool(self.rfile, n)
+        try:
+            check_upload_type(self.headers.get("Content-Type"))
+            picture = self.server.phone.manager.library.add_file(body, n, _one(query, "name"))
+        finally:
+            body.close()
         return self._json(200, {"picture": picture, "pictures": self.server.phone.manager.library.pictures()})
 
     def _body(self) -> dict:

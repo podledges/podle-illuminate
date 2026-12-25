@@ -29,9 +29,10 @@ With none of them set, Photo refuses and names the ways to set one.
 ## Picture library and placement
 
 In the site, under **fan screens**, the round view is the screen picked in the list, showing exactly the JPEG Photo would send it: the server draws it with the same `Card.photo` as the frame (`GET /api/screens/preview`).
-- **+** adds pictures from this PC (JPEG, PNG or WebP stills, at most 25 MB, 64x64 to 64 megapixels; GIF or MP4 clips, at most 25 MB, 64x64 up to 4096x2160 and 4096 px per side).
+- **+** adds pictures from this PC (JPEG, PNG or WebP stills, at most 25 MB, 64x64 to 64 megapixels; GIF, MP4 or iPhone MOV clips, at most 100 MB, 64x64 up to 4096x2160 and 4096 px per side).
+  An upload is streamed to a temporary file, not held whole in memory.
   Each still is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
-  A GIF or MP4 is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps; whatever is longer than 10 s, or past the first 600 source frames, is dropped; Photo then streams those frames as ordinary `PushJpg` transfers.
+  A GIF, MP4 or MOV is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps; whatever is longer than 10 s, past the first 600 source frames, or past 32 MB of sampled JPEGs is dropped; Photo then streams those frames as ordinary `PushJpg` transfers.
   The upload's file name is kept only as a label in `index.json`, never as a path, and the site serves library pictures by id alone, never a filesystem path.
 - A thumbnail picks that picture for the screen, at the default fit; **×** on a thumbnail removes it, unless a screen shows it.
 - Drag the round view to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.

@@ -528,7 +528,7 @@ def test_a_pick_for_an_unknown_picture_is_not_found(site):
 
 @pytest.mark.parametrize(("data", "ctype", "status", "message"), [
     (b"plain text", "image/png", 400, "not a picture"),
-    (png(), "text/html", 400, "JPEG, PNG, WebP, GIF or MP4"),
+    (png(), "text/html", 400, "JPEG, PNG, WebP, GIF, MP4 or MOV"),
     (b"plain-not-a-gif", "image/gif", 400, "not a picture"),
 ])
 def test_a_bad_upload_is_refused_by_the_site(site, data, ctype, status, message):
@@ -540,7 +540,7 @@ def test_a_bad_upload_is_refused_by_the_site(site, data, ctype, status, message)
 def test_an_oversized_upload_is_refused_before_it_is_read(site, monkeypatch):
     import podle.serve as serve
 
-    monkeypatch.setattr(serve, "MAX_UPLOAD", 1000)
+    monkeypatch.setattr(serve, "MAX_CLIP_UPLOAD", 1000)
     got, body = upload(site, png((900, 900)))
     assert got == 413 and "larger than" in body["error"]
 
@@ -814,6 +814,29 @@ def test_a_high_frame_rate_clip_is_trimmed_not_refused(tmp_path):
     assert 1 <= pic["frames"] <= clips.MAX_SECONDS * clips.FPS
 
 
+def test_a_clip_over_the_byte_budget_is_trimmed_not_refused(tmp_path, monkeypatch):
+    from podle.screens import clips
+
+    probe = ScreenLibrary(tmp_path / "probe").add(gif(colors=[(200, 0, 0)] * 1 + [(0, 200, 0)], duration=250, size=(64, 64)))
+    one_frame = len(clips.render.__globals__["ZipFile"](tmp_path / "probe" / f"{probe['id']}.zip").read("0-2.jpg"))
+    monkeypatch.setattr(clips, "MAX_BYTES", one_frame * 2 + 1)
+    pic = ScreenLibrary(tmp_path / "lib").add(gif(colors=[(i * 40, 0, 0) for i in range(6)], duration=250, size=(64, 64)))
+    assert 1 <= pic["frames"] < 6
+
+
+def test_a_quicktime_clip_is_accepted_and_a_clip_may_exceed_the_still_cap(tmp_path, monkeypatch):
+    from podle.screens import library
+
+    monkeypatch.setattr(library, "MAX_UPLOAD", 100)
+    lib = ScreenLibrary(tmp_path)
+    data = mp4()
+    assert len(data) > 100
+    library.check_upload_type("video/quicktime")
+    assert lib.add(data, "IMG_0001.MOV")["frames"] >= 2
+    with pytest.raises(ValueError, match="larger than"):
+        lib.add(png())
+
+
 def test_a_first_frame_longer_than_the_cap_is_trimmed_not_refused(tmp_path):
     from podle.screens import clips
 
@@ -976,14 +999,14 @@ def test_the_phone_secret_url_without_a_slash_redirects_to_the_page(devices, tmp
 def test_an_oversized_phone_upload_gets_its_refusal_and_leaves_no_request_behind(devices, tmp_path):
     import socket
 
-    from podle.screens.library import MAX_UPLOAD
+    from podle.screens.library import MAX_CLIP_UPLOAD
 
     srv = _phone(devices, tmp_path, secret="big-token")
     try:
         s = socket.create_connection(("127.0.0.1", srv._server.server_address[1]), timeout=10)
         s.sendall(
             f"POST /p/big-token/upload HTTP/1.1\r\nHost: x\r\nContent-Type: image/png\r\n"
-            f"Content-Length: {MAX_UPLOAD + 1}\r\n\r\n".encode()
+            f"Content-Length: {MAX_CLIP_UPLOAD + 1}\r\n\r\n".encode()
         )
         s.sendall(b"GET /p/big-token/state HTTP/1.1\r\nHost: x\r\n\r\n" * 4)  # would be parsed as requests if left unread
         reply = b""
@@ -991,7 +1014,22 @@ def test_an_oversized_phone_upload_gets_its_refusal_and_leaves_no_request_behind
             reply += chunk
         s.close()
         assert reply.startswith(b"HTTP/1.0 413 ") or reply.startswith(b"HTTP/1.1 413 ")
-        assert reply.count(b"HTTP/1.") == 1 and b"25 MB" in reply
+        assert reply.count(b"HTTP/1.") == 1 and b"100 MB" in reply
+    finally:
+        srv.close()
+        srv.mgr.close()
+
+
+def test_the_phone_page_accepts_a_quicktime_clip(devices, tmp_path):
+    srv = _phone(devices, tmp_path, secret="mov-token")
+    try:
+        status, _, page = _phone_call(srv, "GET", "/p/mov-token/")
+        assert status == 200 and b"video/quicktime" in page
+        status, _, body = _phone_call(
+            srv, "POST", "/p/mov-token/upload?name=IMG_1.MOV", mp4(), {"Content-Type": "video/quicktime"},
+        )
+        assert status == 200, body
+        assert json.loads(body)["picture"]["frames"] > 1
     finally:
         srv.close()
         srv.mgr.close()

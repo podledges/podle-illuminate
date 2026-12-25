@@ -40,7 +40,7 @@ def _gif_timeline(image):
         yield elapsed, frame
 
 
-def _mp4_timeline(data):
+def _mp4_timeline(fp):
     try:
         import av
     except ImportError:
@@ -48,7 +48,7 @@ def _mp4_timeline(data):
 
     # Bytes in, no probing, no playlists, no data references, no URL inputs.
     with av.open(
-        io.BytesIO(data),
+        fp,
         format="mp4",
         options={"enable_drefs": "0", "max_pixels": str(MAX_PIXELS)},
     ) as video:
@@ -85,12 +85,12 @@ def _as_image(frame, flatten, is_gif: bool):
     return image
 
 
-def normalise(data: bytes, gif, flatten, jpeg) -> Loop:
-    """Sample on the source timeline, discarding audio, metadata and unsampled frames."""
+def normalise(fp, gif, flatten, jpeg) -> Loop:
+    """Sample the clip in `fp` on its source timeline, discarding audio, metadata and unsampled frames."""
     frames = []
     ticks = total = 0
     is_gif = gif is not None
-    for count, (end, frame) in enumerate(_gif_timeline(gif) if is_gif else _mp4_timeline(data), 1):
+    for count, (end, frame) in enumerate(_gif_timeline(gif) if is_gif else _mp4_timeline(fp), 1):
         if not math.isfinite(end) or end < 0:
             raise ValueError("the clip has unusable timestamps")
         if count > MAX_INPUT_FRAMES:
@@ -99,9 +99,11 @@ def normalise(data: bytes, gif, flatten, jpeg) -> Loop:
         if until <= ticks:
             continue
         encoded = jpeg(_as_image(frame, flatten, is_gif), 90)
+        if total + len(encoded) > MAX_BYTES:
+            if not frames:
+                raise ValueError("the first frame is too large after decoding")
+            break
         total += len(encoded)
-        if total > MAX_BYTES:
-            raise ValueError("the clip is too large after decoding; try a shorter one")
         frames.append((encoded, until - ticks))
         ticks = until
         if ticks >= MAX_SECONDS * FPS:

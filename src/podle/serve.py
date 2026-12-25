@@ -51,7 +51,7 @@ from urllib.parse import parse_qs
 from podle.config import list_profiles, load_profile, rgb_to_hex
 from podle.control import Controller
 from podle.outputs.preview import PreviewOutput, _Handler, _Server
-from podle.screens.library import MAX_UPLOAD, check_upload_type
+from podle.screens.library import MAX_CLIP_UPLOAD, check_upload_type, spool
 from podle.screens.placement import Placement
 from podle.themes import load_theme
 
@@ -277,14 +277,17 @@ class _SiteHandler(RefusingHandler, _Handler):
         if raw is None or not raw.isdigit():
             return self._refuse_unread(400, "the upload needs a Content-Length")
         n = int(raw)
-        if n > MAX_UPLOAD:
-            return self._refuse_unread(413, f"the picture is larger than {MAX_UPLOAD >> 20} MB")
-        data = self.rfile.read(n)
+        if n > MAX_CLIP_UPLOAD:
+            return self._refuse_unread(413, f"the upload is larger than {MAX_CLIP_UPLOAD >> 20} MB")
         ctl = self.server.controller
         try:
-            screens = ctl.screens_with_library()
-            check_upload_type(self.headers.get("Content-Type"))
-            picture = screens.library.add(data, _one(query, "name"))
+            body = spool(self.rfile, n)
+            try:
+                screens = ctl.screens_with_library()
+                check_upload_type(self.headers.get("Content-Type"))
+                picture = screens.library.add_file(body, n, _one(query, "name"))
+            finally:
+                body.close()
         except (KeyError, ValueError, TypeError) as e:
             return self._json(400, {"error": str(e)})
         except Exception as e:

@@ -223,10 +223,10 @@ class ScreenWorker:
             self._thread = threading.Thread(target=self._run, name=f"podle-screen-{self.status.serial[-4:]}", daemon=True)
             self._thread.start()
 
-    def submit(self, jpeg: bytes, loop: clips.Loop = ()) -> int:
-        """Replace the pending card and any playback, starting with the preview JPEG. Returns its generation."""
+    def submit(self, jpeg: bytes) -> int:
+        """Replace the pending card and any playback with this JPEG. Returns its generation."""
         with self._lock:
-            self._loop = loop
+            self._loop = ()
             self._next = 0
             self._job = jpeg
             self._gen += 1

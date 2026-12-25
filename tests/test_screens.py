@@ -1097,23 +1097,29 @@ def test_a_loop_holds_its_rate_and_off_stops_it():
     w.start()
     try:
         first, second = b"\xff\xd8\xff" + b"a" * 20, b"\xff\xd8\xff" + b"b" * 20
-        w.submit(first, ((first, 2), (second, 1)))  # 2 ticks then 1 at 8 fps
+        gen = w.submit(first)
         assert w.wait_idle(IDLE_S)
         assert rec.made["69F1BC42741E1666"][0].count == 1
-        clock.now += 0.24  # just under 2/8 s: still holding the first frame
-        w._wake.set()
-        time.sleep(0.05)
-        assert rec.made["69F1BC42741E1666"][0].count == 1
-        clock.now += 0.02
-        w._wake.set()
+        w.adopt(gen, ((first, 2), (second, 1)))  # 2 ticks then 1 at 8 fps
         deadline = time.monotonic() + 2
         while rec.made["69F1BC42741E1666"][0].count < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
+        assert rec.made["69F1BC42741E1666"][0].count == 2  # the shown frame, then the loop's first
+        assert w.wait_idle(IDLE_S)
+        clock.now += 0.24  # just under 2/8 s: still holding the first frame
+        w._wake.set()
+        time.sleep(0.05)
         assert rec.made["69F1BC42741E1666"][0].count == 2
+        clock.now += 0.02
+        w._wake.set()
+        deadline = time.monotonic() + 2
+        while rec.made["69F1BC42741E1666"][0].count < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert rec.made["69F1BC42741E1666"][0].count == 3
         w.cancel()
         clock.now += 1
         w._wake.set()
         time.sleep(0.05)
-        assert rec.made["69F1BC42741E1666"][0].count == 2
+        assert rec.made["69F1BC42741E1666"][0].count == 3
     finally:
         w.stop()
