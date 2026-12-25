@@ -72,6 +72,7 @@ input[type=range] { width:100%; }
   <label class="row">Add a file
     <input id="file" type="file" accept="__ACCEPT__">
   </label>
+  <p class="note" id="mode"></p>
   <p class="note" id="note"></p>
   <p class="error" id="error"></p>
 </main>
@@ -83,7 +84,7 @@ const api = (path, opt) => fetch(path, opt).then(async r => {
   if (type.includes("json")) return JSON.parse(t);
   return t;
 });
-const state = { screens: [], image: null, placement: {x:0,y:0,zoom:1,rotate:0}, dragging: null };
+const state = { screens: [], unsaved: false, image: null, placement: {x:0,y:0,zoom:1,rotate:0}, dragging: null };
 const $ = id => document.getElementById(id);
 const serial = () => $("serial").value;
 function qs() {
@@ -120,6 +121,7 @@ function adopt(screen) {
 async function load() {
   const data = await api("state");
   state.screens = data.screens;
+  $("mode").textContent = data.sending ? "" : "Dry run: nothing is sent to the screens (restart with --send).";
   $("serial").innerHTML = data.screens.map(s =>
     `<option value="${s.serial}">${s.label}</option>`).join("");
   adopt(data.screens[0]);
@@ -153,6 +155,7 @@ $("file").onchange = async () => {
     const body = await r.json();
     if (!r.ok) throw new Error(body.error || "upload failed");
     state.image = body.picture.id;
+    state.unsaved = true;
     state.placement = {x:0,y:0,zoom:1,rotate:0};
     $("zoom").value = 100;
     $("zoom-out").textContent = "100%";
@@ -167,11 +170,13 @@ $("show").onclick = async () => {
     const next = await api("show", { method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({ serial: serial(), image: state.image, placement: state.placement }) });
     state.screens = next.screens;
-    $("note").textContent = "Showing on " + ($("serial").selectedOptions[0]?.textContent || "the screen") + ".";
+    state.unsaved = false;
+    const label = $("serial").selectedOptions[0]?.textContent || "the screen";
+    $("note").textContent = next.sending ? "Showing on " + label + "." : "Dry run: would show on " + label + " (restart with --send).";
   } catch (e) { $("error").textContent = e.message; }
 };
 $("serial").onchange = async () => {
-  adopt(state.screens.find(x => x.serial === serial()));
+  if (!state.unsaved) adopt(state.screens.find(x => x.serial === serial()));
   await refreshPreview().catch(e => $("error").textContent = e.message);
 };
 const face = $("face");

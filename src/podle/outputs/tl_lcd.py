@@ -510,11 +510,8 @@ class ScreenManager:
 
     def _placed(self, worker, picture, path, image_id, placement):
         """The frame to show now, and the clip file to loop behind it (None for a still)."""
-        card = self._card(worker)
         clip = path.with_suffix(".zip")
-        if image_id and clip.is_file():
-            return clips.render(clip, card, placement, first=True)[0][0], clip
-        return card.photo(picture, placement), None
+        return self._card(worker).photo(picture, placement), clip if image_id and clip.is_file() else None
 
     def _play(self, worker, gen: int, clip, placement) -> None:
         """Render the whole loop off the caller's thread and manager lock, then start it behind the shown frame."""
@@ -555,9 +552,6 @@ class ScreenManager:
             if self._preview_card is None:
                 self._preview_card = self._card_factory()
             placement = placement or self._placements[serial]
-            clip = path.with_suffix(".zip")
-            if (image_id if image_id is not None else self._image_ids[serial]) and clip.is_file():
-                return clips.render(clip, self._preview_card, placement, first=True)[0][0]
             return self._preview_card.photo(picture, placement)
 
     def _photo(self, path):

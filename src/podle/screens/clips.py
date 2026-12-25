@@ -121,8 +121,8 @@ def pack(frames: Loop) -> bytes:
     return out.getvalue()
 
 
-def render(path, card, placement, first: bool = False, alive=None) -> Loop:
-    """Place the first frame (a preview) or the entire loop, never extracting files to disk.
+def render(path, card, placement, alive=None) -> Loop:
+    """Place the entire loop, never extracting files to disk.
 
     `alive` is polled between frames: once it is false the render stops and returns an empty loop.
     """
@@ -138,8 +138,6 @@ def render(path, card, placement, first: bool = False, alive=None) -> Loop:
             raise ValueError("the stored clip is damaged")
         if len(files) > MAX_SECONDS * FPS or sum(f.file_size for f in files) > MAX_BYTES:
             raise ValueError("oversized stored clip")
-        if first:
-            files = files[:1]
         for entry in files:
             if alive is not None and not alive():
                 return ()
