@@ -2,7 +2,7 @@
 
 `state/` is git-ignored, so nothing here is ever committed: not the pictures, not their names.
 
-* Pictures are checked (a JPEG, PNG or WebP still, GIF or MP4, a sane size), turned
+* Pictures are checked (a JPEG, PNG or WebP still, GIF, MP4 or MOV, a sane size), turned
   upright by their EXIF rotation, stripped of every other EXIF field, scaled so their shorter side
   is at most `STORE_SIDE`, and stored as `<id>.jpg`, where `<id>` is 16 hex digits of the upload's
   SHA-256. A small `<id>.thumb.jpg` feeds the site's gallery. The upload's file name is kept only
@@ -108,7 +108,7 @@ def check_upload(fp):
     except (OSError, SyntaxError) as e:
         raise ValueError(f"the picture could not be read: {e}") from None
     if im.format != "GIF" and getattr(im, "n_frames", 1) > 1:
-        raise ValueError("animated pictures are not supported: send a still JPEG, PNG or WebP, a GIF or an MP4")
+        raise ValueError("animated pictures are not supported: send a still JPEG, PNG or WebP, a GIF, an MP4 or a MOV")
     w, h = im.size
     still = im.format != "GIF" or getattr(im, "n_frames", 1) == 1
     if still:

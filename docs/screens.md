@@ -8,7 +8,7 @@ Code: `src/podle/outputs/tl_lcd.py` (transport and workers) and `src/podle/scree
 ## Setup
 
 ```bash
-pip install -e ".[screens]"     # Pillow draws the cards, psutil reads CPU load, PyAV decodes MP4
+pip install -e ".[screens]"     # Pillow draws the cards, psutil reads CPU load, PyAV decodes MP4 and MOV
 ```
 
 Each screen is listed by USB serial in `devices.toml` under `[[screen]]`, with a label saying which fan it sits on.
@@ -81,13 +81,13 @@ The control site's picture library stays loopback-only, so a phone on the LAN st
 
 The round view on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement.
 **Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
-A GIF or MP4 is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
+A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
 `--send` is still required for a live write.
 
 ## What they show
 
 - **Photo**: the chosen picture placed as picked (by default centre-cropped to a square and scaled to 400x400, never stretched), with its EXIF rotation applied.
-  A still is decoded once and shared by every screen showing it (the last few pictures stay decoded); a GIF or MP4 is the sampled JPEG loop, held to 8 fps so a slow write never bursts catch-up frames.
+  A still is decoded once and shared by every screen showing it (the last few pictures stay decoded); a GIF, MP4 or MOV is the sampled JPEG loop, held to 8 fps so a slow write never bursts catch-up frames.
   A missing or unreadable file changes no screen and says why.
 - **Identify**: a big number (its place in `devices.toml`), its label, and the last eight characters of its serial.
 - **Stats**: CPU and GPU temperature and load, refreshed at most once a second.

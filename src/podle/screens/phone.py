@@ -92,20 +92,24 @@ function qs() {
   if (state.image) q.set("image", state.image);
   return q;
 }
-let previewSeq = 0, previewUrl = null;
-async function refreshPreview() {
-  const seq = ++previewSeq;
+let previewUrl = null, previewBusy = false, previewDirty = false;
+async function fetchPreview() {
   if (!serial() || !state.image) { $("preview").hidden = true; $("empty").hidden = false; return; }
   const r = await fetch("preview?" + qs());
   if (!r.ok) throw new Error((await r.json()).error || "preview failed");
-  const blob = await r.blob();
-  if (seq !== previewSeq) return;
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(await r.blob());
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = url;
   $("preview").src = url;
   $("preview").hidden = false;
   $("empty").hidden = true;
+}
+async function refreshPreview() {
+  if (previewBusy) { previewDirty = true; return; }
+  previewBusy = true;
+  try {
+    do { previewDirty = false; await fetchPreview(); } while (previewDirty);
+  } finally { previewBusy = false; }
 }
 function adopt(screen) {
   state.image = screen && screen.image || null;

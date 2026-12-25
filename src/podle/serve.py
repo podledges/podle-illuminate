@@ -23,7 +23,7 @@ the static site from `podle.web` and a small API.
                            and loopback only (mode changes are separate requests)
     GET  /api/screens/library            the picture library: [{"id", "name", "width", "height"}], newest first (loopback only)
     POST /api/screens/library            {"remove": "<id>"}  take a picture out of the library (loopback only)
-    POST /api/screens/upload?name=<file> the raw bytes of a JPEG, PNG, WebP, GIF or MP4: adds it to the library (loopback only)
+    POST /api/screens/upload?name=<file> the raw bytes of a JPEG, PNG, WebP, GIF, MP4 or MOV: adds it to the library (loopback only)
     GET  /api/screens/picture/<id>       a library picture (?thumb=1 for its small copy); ids only, never a path (loopback only)
     GET  /api/screens/preview?serial=..  the JPEG that screen would get in Photo (&image=<id>&x=&y=&zoom=&rotate=
                                          to try another picture or placement); drawn as the sent frame is, sends nothing (loopback only)

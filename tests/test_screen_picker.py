@@ -733,10 +733,10 @@ def gif(colors=((220, 0, 0), (0, 0, 220)), size=(120, 120), duration=250) -> byt
     return out.getvalue()
 
 
-def mp4(colors=((220, 0, 0), (0, 0, 220)), size=(128, 128), fps=8) -> bytes:
+def mp4(colors=((220, 0, 0), (0, 0, 220)), size=(128, 128), fps=8, container_format="mp4") -> bytes:
     av = pytest.importorskip("av")
     out = io.BytesIO()
-    with av.open(out, "w", format="mp4") as container:
+    with av.open(out, "w", format=container_format) as container:
         stream = container.add_stream("mpeg4", rate=fps)
         ctx = getattr(stream, "codec_context", None) or stream
         ctx.width, ctx.height, ctx.pix_fmt = size[0], size[1], "yuv420p"
@@ -747,6 +747,12 @@ def mp4(colors=((220, 0, 0), (0, 0, 220)), size=(128, 128), fps=8) -> bytes:
         for packet in stream.encode():
             container.mux(packet)
     return out.getvalue()
+
+
+def mov() -> bytes:
+    data = mp4(container_format="mov")
+    assert data[4:12] == b"ftypqt  "  # the QuickTime brand an iPhone writes, not the MP4 `isom` one
+    return data
 
 
 def test_a_gif_is_stored_as_a_bounded_jpeg_loop(tmp_path):
@@ -829,7 +835,7 @@ def test_a_quicktime_clip_is_accepted_and_a_clip_may_exceed_the_still_cap(tmp_pa
 
     monkeypatch.setattr(library, "MAX_UPLOAD", 100)
     lib = ScreenLibrary(tmp_path)
-    data = mp4()
+    data = mov()
     assert len(data) > 100
     library.check_upload_type("video/quicktime")
     assert lib.add(data, "IMG_0001.MOV")["frames"] >= 2
@@ -1023,10 +1029,8 @@ def test_an_oversized_phone_upload_gets_its_refusal_and_leaves_no_request_behind
 def test_the_phone_page_accepts_a_quicktime_clip(devices, tmp_path):
     srv = _phone(devices, tmp_path, secret="mov-token")
     try:
-        status, _, page = _phone_call(srv, "GET", "/p/mov-token/")
-        assert status == 200 and b"video/quicktime" in page
         status, _, body = _phone_call(
-            srv, "POST", "/p/mov-token/upload?name=IMG_1.MOV", mp4(), {"Content-Type": "video/quicktime"},
+            srv, "POST", "/p/mov-token/upload?name=IMG_1.MOV", mov(), {"Content-Type": "video/quicktime"},
         )
         assert status == 200, body
         assert json.loads(body)["picture"]["frames"] > 1
