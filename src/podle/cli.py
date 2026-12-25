@@ -218,8 +218,8 @@ def cmd_screens_phone(args) -> int:
     host = tailscale_ipv4()
     if host is None:
         print(
-            "error: no Tailscale address found; the phone page binds only to this PC's Tailscale IPv4. "
-            "Install Tailscale, sign in, and make sure `tailscale ip -4` prints an address.",
+            "error: no Tailscale address found; the phone page binds only to the address `tailscale ip -4` reports. "
+            "Turn Tailscale on (install it, sign in, connect) and check that `tailscale ip -4` prints an address.",
             file=sys.stderr,
         )
         return 1

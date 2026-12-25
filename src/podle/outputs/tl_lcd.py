@@ -555,8 +555,9 @@ class ScreenManager:
             if self._preview_card is None:
                 self._preview_card = self._card_factory()
             placement = placement or self._placements[serial]
-            if path.with_suffix(".zip").is_file():
-                return clips.render(path.with_suffix(".zip"), self._preview_card, placement, first=True)[0][0]
+            clip = path.with_suffix(".zip")
+            if (image_id if image_id is not None else self._image_ids[serial]) and clip.is_file():
+                return clips.render(clip, self._preview_card, placement, first=True)[0][0]
             return self._preview_card.photo(picture, placement)
 
     def _photo(self, path):

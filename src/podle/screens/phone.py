@@ -15,7 +15,6 @@ import ipaddress
 import json
 import secrets
 import shutil
-import socket
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,28 +92,33 @@ function qs() {
   if (state.image) q.set("image", state.image);
   return q;
 }
+let previewSeq = 0, previewUrl = null;
 async function refreshPreview() {
+  const seq = ++previewSeq;
   if (!serial() || !state.image) { $("preview").hidden = true; $("empty").hidden = false; return; }
   const r = await fetch("preview?" + qs());
   if (!r.ok) throw new Error((await r.json()).error || "preview failed");
-  const url = URL.createObjectURL(await r.blob());
-  $("preview").onload = () => URL.revokeObjectURL(url);
+  const blob = await r.blob();
+  if (seq !== previewSeq) return;
+  const url = URL.createObjectURL(blob);
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = url;
   $("preview").src = url;
   $("preview").hidden = false;
   $("empty").hidden = true;
+}
+function adopt(screen) {
+  state.image = screen && screen.image || null;
+  state.placement = screen && screen.image ? {...screen.placement} : {x:0,y:0,zoom:1,rotate:0};
+  $("zoom").value = Math.round(state.placement.zoom * 100);
+  $("zoom-out").textContent = $("zoom").value + "%";
 }
 async function load() {
   const data = await api("state");
   state.screens = data.screens;
   $("serial").innerHTML = data.screens.map(s =>
     `<option value="${s.serial}">${s.label}</option>`).join("");
-  const first = data.screens[0];
-  if (first && first.image) {
-    state.image = first.image;
-    state.placement = first.placement;
-    $("zoom").value = Math.round(first.placement.zoom * 100);
-    $("zoom-out").textContent = $("zoom").value + "%";
-  }
+  adopt(data.screens[0]);
   await refreshPreview();
 }
 $("zoom").addEventListener("input", () => {
@@ -156,14 +160,14 @@ $("file").onchange = async () => {
 $("show").onclick = async () => {
   $("error").textContent = "";
   try {
-    await api("show", { method: "POST", headers: {"Content-Type": "application/json"},
+    const next = await api("show", { method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({ serial: serial(), image: state.image, placement: state.placement }) });
+    state.screens = next.screens;
     $("note").textContent = "Showing on " + ($("serial").selectedOptions[0]?.textContent || "the screen") + ".";
   } catch (e) { $("error").textContent = e.message; }
 };
 $("serial").onchange = async () => {
-  const s = state.screens.find(x => x.serial === serial());
-  if (s && s.image) { state.image = s.image; state.placement = s.placement; }
+  adopt(state.screens.find(x => x.serial === serial()));
   await refreshPreview().catch(e => $("error").textContent = e.message);
 };
 const face = $("face");
@@ -209,21 +213,9 @@ def _from_cli() -> str | None:
     return _tailnet_address(done.stdout.splitlines()[0]) if done.returncode == 0 and done.stdout.strip() else None
 
 
-def _from_route() -> str | None:
-    # A UDP connect sends nothing: it only asks the OS which local address routes to the tailnet.
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.connect(("100.64.0.1", 9))
-        return _tailnet_address(probe.getsockname()[0])
-    except OSError:
-        return None
-    finally:
-        probe.close()
-
-
 def tailscale_ipv4() -> str | None:
-    """This PC's Tailscale IPv4 address (inside 100.64.0.0/10), or None when it is not on a tailnet."""
-    return _from_cli() or _from_route()
+    """The Tailscale IPv4 address `tailscale ip -4` reports, or None when Tailscale is missing, stopped or logged out."""
+    return _from_cli()
 
 
 class PhoneServer:

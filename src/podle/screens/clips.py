@@ -93,7 +93,7 @@ def normalise(data: bytes, gif, flatten, jpeg) -> Loop:
     for count, (end, frame) in enumerate(_gif_timeline(gif) if is_gif else _mp4_timeline(data), 1):
         if not math.isfinite(end) or end < 0:
             raise ValueError("the clip has unusable timestamps")
-        if count > MAX_INPUT_FRAMES or end > MAX_SECONDS + 0.001:
+        if count > MAX_INPUT_FRAMES:
             break
         until = min(MAX_SECONDS * FPS, math.ceil(end * FPS - 1e-6))
         if until <= ticks:

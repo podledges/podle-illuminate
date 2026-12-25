@@ -814,6 +814,29 @@ def test_a_high_frame_rate_clip_is_trimmed_not_refused(tmp_path):
     assert 1 <= pic["frames"] <= clips.MAX_SECONDS * clips.FPS
 
 
+def test_a_first_frame_longer_than_the_cap_is_trimmed_not_refused(tmp_path):
+    from podle.screens import clips
+
+    lib = ScreenLibrary(tmp_path)
+    assert lib.add(gif(colors=[(200, 0, 0), (0, 200, 0)], duration=12000, size=(64, 64)))["frames"] >= 1
+    pic = lib.add(gif(colors=[(200, 0, 0), (0, 200, 0), (0, 0, 200), (200, 200, 0)], duration=3000, size=(64, 64)))
+    assert pic["frames"] == 4
+    loop = clips.render(tmp_path / f"{pic['id']}.zip", Card(), DEFAULT)
+    assert sum(ticks for _, ticks in loop) == clips.MAX_SECONDS * clips.FPS
+
+
+def test_a_file_picture_next_to_a_zip_previews_the_still_photo_sends(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    photo = tmp_path / "photo.jpg"
+    photo.write_bytes(png(fmt="JPEG"))
+    (tmp_path / "photo.zip").write_bytes(b"not a zip")
+    m = ScreenManager([Screen(REAR, "rear LCD", photo, 3)], transport_factory=Recorder(), library=lib)
+    try:
+        assert m.preview(REAR)[:3] == b"\xff\xd8\xff"
+    finally:
+        m.close()
+
+
 def test_a_clip_over_ten_seconds_is_trimmed(tmp_path, monkeypatch):
     from podle.screens import clips
 
@@ -894,7 +917,7 @@ def test_the_phone_page_needs_the_secret_and_reuses_placement(devices, tmp_path)
         srv.mgr.close()
 
 
-def test_tailscale_ipv4_is_only_ever_a_tailnet_address(monkeypatch):
+def test_tailscale_ipv4_is_only_what_the_cli_reports(monkeypatch):
     from podle.screens import phone
 
     class Done:
@@ -904,11 +927,11 @@ def test_tailscale_ipv4_is_only_ever_a_tailnet_address(monkeypatch):
     monkeypatch.setattr(phone.subprocess, "run", lambda *a, **k: Done)
     assert phone.tailscale_ipv4() == "100.101.102.103"
     Done.stdout = "192.168.1.5\n"  # a LAN address is never a Tailscale one
-    monkeypatch.setattr(phone, "_from_route", lambda: None)
     assert phone.tailscale_ipv4() is None
-    monkeypatch.setattr(phone.shutil, "which", lambda name: None)
-    monkeypatch.setattr(phone, "_from_route", lambda: "100.64.7.7")
-    assert phone.tailscale_ipv4() == "100.64.7.7"
+    Done.returncode, Done.stdout = 1, ""  # Tailscale stopped or logged out
+    assert phone.tailscale_ipv4() is None
+    monkeypatch.setattr(phone.shutil, "which", lambda name: None)  # no CLI: never guess from the routes
+    assert phone.tailscale_ipv4() is None
 
 
 def test_the_phone_command_refuses_to_start_without_a_tailscale_address(capsys, monkeypatch):
@@ -920,10 +943,19 @@ def test_the_phone_command_refuses_to_start_without_a_tailscale_address(capsys, 
     assert "no Tailscale address" in capsys.readouterr().err
 
 
-def test_the_phone_server_does_not_share_its_port():
-    from podle.screens.phone import _PhoneHTTPServer
+def test_a_second_phone_server_cannot_share_the_port(devices, tmp_path):
+    from podle.screens.phone import PhoneServer
 
-    assert _PhoneHTTPServer.allow_reuse_address is False
+    first = _phone(devices, tmp_path)
+    second = PhoneServer(first.mgr, "other-token", "127.0.0.1", first._server.server_address[1])
+    try:
+        with pytest.raises(OSError):
+            second.open()
+        assert _phone_call(first, "GET", "/p/secret-token/state")[0] == 200
+    finally:
+        second.close()
+        first.close()
+        first.mgr.close()
 
 
 def test_the_phone_secret_url_without_a_slash_redirects_to_the_page(devices, tmp_path):

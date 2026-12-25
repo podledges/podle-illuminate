@@ -73,8 +73,8 @@ In the site the screens start **Off** (nothing sent; each keeps whatever it last
 
 `illuminate screens phone` is the link bridge for a phone on the same Tailscale tailnet (home Wi-Fi alone cannot reach it).
 It is a separate process from `illuminate serve`: no lighting, no L-Connect handoff, USB screens only.
-It binds only this PC's Tailscale IPv4 address (found with `tailscale ip -4`, else the route to `100.64.0.1`) on port 8878 (`--port`), never `0.0.0.0`, then prints a URL that already contains a per-launch secret (`/p/<secret>/`).
-With no Tailscale address it refuses to start and says so: install Tailscale, sign in, and check that `tailscale ip -4` prints an address.
+It binds only this PC's Tailscale IPv4 address (only what `tailscale ip -4` reports) on port 8878 (`--port`), never `0.0.0.0`, then prints a URL that already contains a per-launch secret (`/p/<secret>/`).
+With no Tailscale CLI, or Tailscale stopped or logged out, it refuses to start and says to turn Tailscale on.
 Without that secret the page 404s; restarting prints a new URL.
 The control site's picture library stays loopback-only, so a phone on the LAN still gets `403` there.
 
