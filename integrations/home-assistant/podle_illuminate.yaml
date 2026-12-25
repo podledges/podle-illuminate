@@ -1,0 +1,223 @@
+# PodleIlluminate as a Home Assistant package.
+# Install guide and the API contract this file relies on: docs/home-assistant.md in the repo.
+#
+# Before use: replace 192.168.1.20 with the Windows PC's LAN address (every occurrence), and
+# make sure the PC runs `.\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser`. That one command takes the
+# lights over from L-Connect and serves them; only its L-Connect helper is elevated, and the HTTP API
+# these entities talk to stays unprivileged. It serves nothing if the handoff cannot be confirmed,
+# the dongle is missing or busy, or the first upload fails - these entities stay unavailable until
+# it is serving. Append -DryRun to that same command to bring them up without wireless hardware -
+# keep -Host 0.0.0.0 either way, or nothing can reach them.
+#
+# Nothing here names a profile or a single device: profiles come from the PC's profiles/*.toml and
+# devices from its devices.toml, so adding either on the PC needs no edit here.
+#
+# Entities this creates:
+#   light.podleilluminate                   everything: on/off (black-out) + master brightness
+#   light.podleilluminate_fans              every fan group      } on/off + brightness for that
+#   light.podleilluminate_strimers          both Strimers        } kind of light, on top of the
+#   light.podleilluminate_pump_ring         the pump ring        } master
+#   select.podleilluminate_profile          switch the running profile
+#   sensor.podleilluminate_state            raw state, with profile/masters/profiles/lights attributes
+#   script.podleilluminate_light            one light by the id the PC gives it (any group or device)
+#
+# From a script or scene, a profile is one action:
+#   - action: select.select_option
+#     target: {entity_id: select.podleilluminate_profile}
+#     data: {option: cyberpunk}
+
+rest_command:
+  podle_illuminate_profile:
+    url: "http://192.168.1.20:8877/api/profile"
+    method: post
+    content_type: "application/json"
+    payload: '{{ {"slug": slug} | to_json }}'
+  podle_illuminate_power:
+    url: "http://192.168.1.20:8877/api/power"
+    method: post
+    content_type: "application/json"
+    payload: '{"on": {{ "true" if power else "false" }}}'
+  podle_illuminate_brightness:
+    url: "http://192.168.1.20:8877/api/masters"
+    method: post
+    content_type: "application/json"
+    payload: '{"brightness": {{ brightness }}}'
+  # One light switch: `scope` is "group" or "device", `id` the group (fans, strimer, pump) or the
+  # device id from sensor.podleilluminate_state's `lights` attribute. `on` and `brightness` (0-1)
+  # are each optional; one left out (or null) keeps what that light has.
+  podle_illuminate_light:
+    url: "http://192.168.1.20:8877/api/lights"
+    method: post
+    content_type: "application/json"
+    payload: >-
+      {{ {scope: id, "on": on | default(none), "brightness": brightness | default(none)} | to_json }}
+
+rest:
+  - resource: "http://192.168.1.20:8877/api/state"
+    scan_interval: 10
+    sensor:
+      - name: "PodleIlluminate state"
+        unique_id: podle_illuminate_state
+        value_template: "{{ value_json.profile }}"
+        json_attributes:
+          - profile
+          - name
+          - "on"
+          - masters
+          - profiles
+          - lights
+          - fps
+
+script:
+  podleilluminate_light:
+    alias: "PodleIlluminate light"
+    icon: mdi:led-strip-variant
+    mode: queued
+    description: >-
+      Switch one PC light on or off and/or set its brightness. The light is any group (fans,
+      strimer, pump) or any device id the PC lists in sensor.podleilluminate_state's `lights`.
+    fields:
+      light:
+        name: Light
+        description: >-
+          A group (fans, strimer, pump), or one device by the id the PC lists under
+          lights.devices in sensor.podleilluminate_state.
+        required: true
+        example: strimer
+        selector:
+          text:
+      "on":
+        name: "On"
+        description: "Leave out to keep it as it is."
+        selector:
+          boolean:
+      brightness:
+        name: Brightness
+        description: "0-100 %. Leave out to keep it as it is."
+        selector:
+          number:
+            min: 0
+            max: 100
+            unit_of_measurement: "%"
+    sequence:
+      - action: rest_command.podle_illuminate_light
+        data:
+          scope: "{{ 'group' if light in ['fans', 'strimer', 'pump'] else 'device' }}"
+          id: "{{ light }}"
+          "on": "{{ on if on is defined else none }}"
+          brightness: "{{ (brightness / 100) | round(3) if brightness is defined else none }}"
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.podleilluminate_state
+
+template:
+  - select:
+      - name: "PodleIlluminate profile"
+        unique_id: podle_illuminate_profile
+        icon: mdi:palette
+        state: "{{ state_attr('sensor.podleilluminate_state', 'profile') }}"
+        options: "{{ state_attr('sensor.podleilluminate_state', 'profiles') or [] }}"
+        availability: "{{ has_value('sensor.podleilluminate_state') }}"
+        select_option:
+          - action: rest_command.podle_illuminate_profile
+            data:
+              slug: "{{ option }}"
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+  - light:
+      - name: "PodleIlluminate"
+        unique_id: podle_illuminate_light
+        icon: mdi:desktop-tower
+        state: "{{ state_attr('sensor.podleilluminate_state', 'on') }}"
+        level: >-
+          {{ (((state_attr('sensor.podleilluminate_state', 'masters') or {}).get('brightness', 1) or 0) * 255) | round }}
+        availability: "{{ has_value('sensor.podleilluminate_state') }}"
+        turn_on:
+          - action: rest_command.podle_illuminate_power
+            data:
+              power: true
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+        turn_off:
+          - action: rest_command.podle_illuminate_power
+            data:
+              power: false
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+        set_level:
+          # Home Assistant routes turn_on-with-brightness here instead of turn_on, so power first.
+          - action: rest_command.podle_illuminate_power
+            data:
+              power: true
+          - action: rest_command.podle_illuminate_brightness
+            data:
+              brightness: "{{ (brightness / 255) | round(3) }}"
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+      # One light per kind of LED. Each reads and flips its own group switch, so turning the
+      # Strimers off leaves the fans and the master brightness exactly as they were.
+      - name: "PodleIlluminate fans"
+        unique_id: podle_illuminate_fans
+        icon: mdi:fan
+        variables: &group_vars
+          group: fans
+        state: &group_state >-
+          {{ (((state_attr('sensor.podleilluminate_state', 'lights') or {}).get('groups') or {}).get(group) or {}).get('on', false) }}
+        level: &group_level >-
+          {{ (((((state_attr('sensor.podleilluminate_state', 'lights') or {}).get('groups') or {}).get(group) or {}).get('brightness', 1) or 0) * 255) | round }}
+        availability: &group_availability >-
+          {{ has_value('sensor.podleilluminate_state') and group in ((state_attr('sensor.podleilluminate_state', 'lights') or {}).get('groups') or {}) }}
+        turn_on: &group_on
+          - action: rest_command.podle_illuminate_light
+            data:
+              scope: group
+              id: "{{ group }}"
+              "on": true
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+        turn_off: &group_off
+          - action: rest_command.podle_illuminate_light
+            data:
+              scope: group
+              id: "{{ group }}"
+              "on": false
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+        set_level: &group_set_level
+          - action: rest_command.podle_illuminate_light
+            data:
+              scope: group
+              id: "{{ group }}"
+              "on": true
+              brightness: "{{ (brightness / 255) | round(3) }}"
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.podleilluminate_state
+      - name: "PodleIlluminate strimers"
+        unique_id: podle_illuminate_strimers
+        icon: mdi:led-strip-variant
+        variables:
+          group: strimer
+        state: *group_state
+        level: *group_level
+        availability: *group_availability
+        turn_on: *group_on
+        turn_off: *group_off
+        set_level: *group_set_level
+      - name: "PodleIlluminate pump ring"
+        unique_id: podle_illuminate_pump_ring
+        icon: mdi:water-pump
+        variables:
+          group: pump
+        state: *group_state
+        level: *group_level
+        availability: *group_availability
+        turn_on: *group_on
+        turn_off: *group_off
+        set_level: *group_set_level

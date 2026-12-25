@@ -10,6 +10,18 @@ PodleIlluminate reads that answer from one of two sources, picked per run with `
 
 `illuminate run` and `illuminate serve` read the selected source at startup, and the control site's Refresh re-reads that same source, never the other one.
 A selected source that can't be read stops the run with the reason; nothing silently falls back.
+
+## When L-Connect's registry file is gone
+
+L-Connect writes `savedDevices.config` only while its **Lock bound devices** option is on (L-Connect > L-Wireless, the binding page), and deletes the file the moment the lock goes off.
+It can turn the lock off on its own: its service drops the lock when, after the dongle re-enumerates, none of the saved devices match the master any more (`MasterDevice` in its `slv3.dll`).
+On this PC that happened at 2026-12-22T07:10:58Z, and every `lconnect` run since stops with "no L-Connect registry" (`data/ha-control-cyberpunk-2026-12-25/report.md`).
+The bindings themselves are untouched when that happens: L-Connect keeps driving every device, and only the file is gone.
+
+Two ways back, either one enough:
+- Tick **Lock bound devices** again in L-Connect; it rewrites the file at once, and the default `--registry lconnect` works again.
+- Drive from our own snapshot: `illuminate inventory import` while the file exists, or `illuminate inventory import --from <folder>` from a copy of L-Connect's data folder that still has it (`backups/`, or `tests/fixtures/lconnect-2026-12-15` while the bindings are the ones recorded there), then `--registry snapshot` on `serve` (or `.\scripts\lights.ps1 -Registry snapshot`).
+  With no live file to compare against, the snapshot stands on its own, so check which fan answers to which label after any re-bind.
 Code: `src/podle/wireless/registry.py` (sources) and `src/podle/wireless/inventory.py` (import and snapshot).
 
 ## Commands

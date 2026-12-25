@@ -4,6 +4,7 @@
 #   .\scripts\lights.ps1 sakura-music                                # any profile
 #   .\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # also reachable from the LAN
 #   .\scripts\lights.ps1 -DryRun -NoBrowser                          # dry run, L-Connect left alone
+#   .\scripts\lights.ps1 -Registry snapshot                          # bindings from our own snapshot
 #
 # Admin is asked for once, and only a small helper gets it. That helper stops L-Connect, waits for
 # the server to finish, and starts back exactly what it stopped - it never runs the server itself.
@@ -17,7 +18,11 @@ param(
     [Alias("Host")]
     [string]$BindAddress = "127.0.0.1",
     [switch]$DryRun,
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    # Where the bindings come from: L-Connect's live file, or our snapshot (`illuminate inventory
+    # import`), which keeps working when L-Connect deletes its file (docs/inventory.md).
+    [ValidateSet("lconnect", "snapshot")]
+    [string]$Registry = "lconnect"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
@@ -65,7 +70,7 @@ if (([Security.Principal.WindowsPrincipal]$identity).IsInRole(
 # One launch site, so the server is started the same unelevated way in both modes and its real
 # process id is always the one the helper watches.
 function Start-Serve {
-    $serveArgs = @("serve", "`"$Name`"", "--host", "`"$BindAddress`"")
+    $serveArgs = @("serve", "`"$Name`"", "--host", "`"$BindAddress`"", "--registry", $Registry)
     if ($DryRun) { $serveArgs += "--dry-run" }
     if (-not $NoBrowser) { $serveArgs += "--open" }
     return Start-Process -FilePath $illuminate -ArgumentList $serveArgs -NoNewWindow -PassThru

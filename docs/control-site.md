@@ -57,7 +57,9 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   where the names and positions live.
 - **Behaviour controls**: one switch that turns audio reactivity on and off, plus live sliders for how the lights move.
   - Master **Brightness** and **Speed** for the whole case, applied by the engine on top of any profile (themes name their own brightness/speed params differently, so the masters must not depend on them).
-  - Per-group brightness: fans, Strimers, pump ring.
+  - Per-group brightness and an on/off switch: fans, Strimers, pump ring.
+  - Each light on its own: one row per device in `devices.toml`, with its own switch and brightness, and the reason when it is not driven.
+    These are the same switches Home Assistant flips (`POST /api/lights`, `docs/home-assistant.md`), so a change from either side shows in the other.
   - Reaction `smooth` (seconds; 0 = instant, for snappy response to fast changes).
   - Reaction intensity.
   - Theme speeds such as `fan_speed` and `pulse_speed`.

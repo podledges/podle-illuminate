@@ -116,10 +116,29 @@ def rf_device(row: dict, where: str = "savedDevices.config") -> RfDevice:
         raise ValueError(f"{where}: a device row has a malformed field: {e}") from e
 
 
+def missing_registry(path: Path) -> FileNotFoundError:
+    """The error for an absent `savedDevices.config`, with what keeps it away and the two ways back.
+
+    L-Connect writes the file only while its "Lock bound devices" option is on, and deletes it the
+    moment that turns off - including on its own, when the dongle re-enumerates and the bound devices
+    briefly stop matching the master (`data/ha-control-cyberpunk-2026-12-25/report.md`).
+    """
+    return FileNotFoundError(
+        f"no L-Connect registry at {path}. L-Connect keeps that file only while \"Lock bound devices\" "
+        "is on (L-Connect > L-Wireless > binding page) and deletes it when the lock goes off. Turn the lock "
+        "back on in L-Connect, or drive from our own snapshot instead: `illuminate inventory import` "
+        "(`--from` a copied L-Connect folder when this file is gone) and then `--registry snapshot`"
+    )
+
+
 def load(path: Path | None = None) -> dict[str, RfDevice]:
     """MAC (lowercase, colon-separated) -> RfDevice, read live from L-Connect's file."""
     path = path or lconnect_data() / "slv3" / "config" / "savedDevices.config"
-    return {d.mac: d for d in (rf_device(r, str(path)) for r in parse_rows(read_bounded(path), str(path)))}
+    try:
+        raw = read_bounded(path)
+    except FileNotFoundError:
+        raise missing_registry(path) from None
+    return {d.mac: d for d in (rf_device(r, str(path)) for r in parse_rows(raw, str(path)))}
 
 
 class RegistrySource(Protocol):

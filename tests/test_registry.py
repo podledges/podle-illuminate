@@ -84,3 +84,17 @@ def test_a_malformed_row_is_refused_with_where_it_is(tmp_path):
     broken = {k: v for k, v in REAR.items() if k != "rx_type"}
     with pytest.raises(ValueError, match="has no rx_type"):
         registry.load(write(tmp_path / "devices.config", [broken]))
+
+
+def test_a_missing_registry_says_what_removed_it_and_both_ways_back(tmp_path):
+    """L-Connect deletes savedDevices.config whenever its "Lock bound devices" option goes off, which
+    it can do on its own; a bare 'No such file' then left every run dead with no way forward."""
+    import pytest
+
+    path = tmp_path / "slv3/config/savedDevices.config"
+    with pytest.raises(FileNotFoundError) as caught:
+        registry.load(path)
+    message = str(caught.value)
+    assert str(path) in message
+    assert "Lock bound devices" in message
+    assert "illuminate inventory import" in message and "--registry snapshot" in message

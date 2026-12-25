@@ -1,6 +1,7 @@
 # Cyberpunk: Blade Runner neon. Violet night with cyan drifting through it,
-# thin magenta "neon sign" bands rolling the other way. Fans breathe with the music,
-# the Strimers flash amber on every beat.
+# thin magenta "neon sign" bands rolling the other way across every light: all three fan
+# groups, both Strimers and the pump ring. Fans breathe with the music, the Strimers flash
+# amber on every beat. No [wireless] targets, so every device in devices.toml is driven.
 name = "Cyberpunk"
 theme = "glacier_aurora"
 signals = ["clock", "audio"]
@@ -14,7 +15,7 @@ aurora = "#FF2BD6"   # neon magenta
 [params]
 brightness = 0.6
 drift = 0.04
-aurora_drift = 0.07
+aurora_drift = 0.34    # the magenta bands visibly travel round every fan ring
 aurora_amount = 0.9
 aurora_sharpness = 5   # thin, sharp bands like neon tubes
 
@@ -22,7 +23,7 @@ aurora_sharpness = 5   # thin, sharp bands like neon tubes
 type = "intensity"
 source = "level"
 targets = ["fans"]
-floor = 0.4
+floor = 0.7            # fans stay bright and moving in a quiet room, music lifts them to full
 curve = 1.2
 smooth = 0.06
 

@@ -25,7 +25,16 @@ from typing import Callable
 
 import numpy as np
 
-from podle.config import Device, Profile, fan_id, hex_to_rgb, load_profile, rgb_to_hex, save_profile_palette
+from podle.config import (
+    Device,
+    Profile,
+    device_id,
+    fan_id,
+    hex_to_rgb,
+    load_profile,
+    rgb_to_hex,
+    save_profile_palette,
+)
 from podle.cooling.replay import disabled_state
 from podle.engine import Engine
 from podle.outputs.wireless import WirelessPartialUploadError
@@ -40,17 +49,42 @@ APPLY_TIMEOUT_S = 5.0
 
 
 class Masters:
-    """Master brightness/speed and per-group brightness, applied to frames in place (no allocation)."""
+    """Master brightness/speed and the light switches, applied to frames in place (no allocation).
+
+    One device's LEDs are scaled by every layer above it: power, master brightness, its group
+    (the device kind: fans, strimer, pump) and the device itself. A group and a device each have
+    an on switch and a brightness of their own, so switching one off and on again brings back the
+    brightness it had - which is what a Home Assistant light entity expects.
+
+    The engine thread changes these while request threads read them in `as_dict`, so every change
+    replaces the dict it touches instead of editing one a reader may hold.
+    """
 
     def __init__(self, devices: list[Device]):
         self.on = True
         self.brightness = 1.0
         self.speed = 1.0
         self.groups = {g: 1.0 for g in GROUPS}
+        self.groups_on = {g: True for g in GROUPS}
         self._kind = {d.name: d.kind for d in devices}
+        self._id = {device_id(d): d.name for d in devices}
+        self.devices = {d.name: 1.0 for d in devices}
+        self.devices_on = {d.name: True for d in devices}
         self._scratch = {d.name: np.zeros((d.led_count, 3), np.uint16) for d in devices}
         self._k: dict[str, int] = {}
         self._update()
+
+    def copy(self) -> "Masters":
+        """Fresh masters with these settings, for a loop render being prepared off the engine thread."""
+        clone = Masters.__new__(Masters)
+        clone.on, clone.brightness, clone.speed = self.on, self.brightness, self.speed
+        clone.groups, clone.groups_on = dict(self.groups), dict(self.groups_on)
+        clone.devices, clone.devices_on = dict(self.devices), dict(self.devices_on)
+        clone._kind, clone._id = self._kind, self._id
+        clone._scratch = {name: np.zeros_like(s) for name, s in self._scratch.items()}
+        clone._k = {}
+        clone._update()
+        return clone
 
     @staticmethod
     def check(brightness=None, speed=None, groups=None) -> None:
@@ -68,8 +102,8 @@ class Masters:
             self.brightness = _clamp(float(brightness), 0.0, 1.0)
         if speed is not None:
             self.speed = _clamp(float(speed), *SPEED_RANGE)
-        for g, v in (groups or {}).items():
-            self.groups[g] = _clamp(float(v), 0.0, 1.0)
+        if groups:
+            self.groups = {**self.groups, **{g: _clamp(float(v), 0.0, 1.0) for g, v in groups.items()}}
         self._update()
 
     def set_power(self, on: bool) -> None:
@@ -77,10 +111,47 @@ class Masters:
         self.on = bool(on)
         self._update()
 
+    def check_light(self, group=None, device=None, on=None, brightness=None) -> None:
+        """Raise ValueError for input `set_light` would reject (lets callers validate off the engine thread)."""
+        if (group is None) == (device is None):
+            raise ValueError("name exactly one light: a group or a device")
+        if group is not None and group not in GROUPS:
+            raise ValueError(f"unknown group {group!r}; known: {', '.join(GROUPS)}")
+        if device is not None and device not in self._id:
+            raise ValueError(f"unknown device {device!r}; known: {', '.join(self._id)}")
+        if on is None and brightness is None:
+            raise ValueError("say what to change: on, brightness, or both")
+        if on is not None and not isinstance(on, bool):
+            raise ValueError("on must be true or false")
+        if brightness is not None:
+            if isinstance(brightness, bool) or not isinstance(brightness, (int, float)):
+                raise ValueError("brightness must be a number from 0 to 1")
+            if brightness != brightness:
+                raise ValueError("brightness is not a number")
+
+    def set_light(self, group=None, device=None, on: bool | None = None, brightness: float | None = None) -> None:
+        """Switch one group or one device on or off, and/or set its own brightness (0..1)."""
+        self.check_light(group, device, on, brightness)
+        if group is not None:
+            if on is not None:
+                self.groups_on = {**self.groups_on, group: on}
+            if brightness is not None:
+                self.groups = {**self.groups, group: _clamp(float(brightness), 0.0, 1.0)}
+        else:
+            name = self._id[device]
+            if on is not None:
+                self.devices_on = {**self.devices_on, name: on}
+            if brightness is not None:
+                self.devices = {**self.devices, name: _clamp(float(brightness), 0.0, 1.0)}
+        self._update()
+
     def _update(self) -> None:
         # Fixed-point factor per device: 256 = unchanged, 0 = off.
+        groups, groups_on = self.groups, self.groups_on
+        devices, devices_on = self.devices, self.devices_on
         self._k = {
-            name: int(round(self.brightness * self.groups.get(kind, 1.0) * 256)) if self.on else 0
+            name: int(round(self.brightness * groups.get(kind, 1.0) * devices[name] * 256))
+            if self.on and groups_on.get(kind, True) and devices_on[name] else 0
             for name, kind in self._kind.items()
         }
 
@@ -101,6 +172,32 @@ class Masters:
 
     def as_dict(self) -> dict:
         return {"brightness": self.brightness, "speed": self.speed, "groups": dict(self.groups)}
+
+    def lights(self, unavailable: dict[str, str] | None = None) -> dict:
+        """Every light switch: the groups, and each device by id, with why a device is not driven."""
+        unavailable = unavailable or {}
+        groups, groups_on = self.groups, self.groups_on
+        devices, devices_on = self.devices, self.devices_on
+        return {
+            "groups": {
+                g: {
+                    "on": groups_on[g],
+                    "brightness": groups[g],
+                    "devices": [i for i, name in self._id.items() if self._kind[name] == g],
+                }
+                for g in GROUPS
+            },
+            "devices": {
+                i: {
+                    "name": name,
+                    "group": self._kind[name],
+                    "on": devices_on[name],
+                    "brightness": devices[name],
+                    "unavailable": unavailable.get(name),
+                }
+                for i, name in self._id.items()
+            },
+        }
 
 
 def _clamp(x: float, lo: float, hi: float) -> float:
@@ -387,6 +484,17 @@ class Controller:
 
             self._apply(change)
 
+    def set_light(self, group=None, device=None, on: bool | None = None, brightness: float | None = None) -> None:
+        """Switch one group (fans, strimer, pump) or one device on or off, and/or set its brightness."""
+        with self._lock:
+            self.masters.check_light(group, device, on, brightness)
+
+            def change():
+                self.masters.set_light(group, device, on, brightness)
+                self._retarget_wireless()
+
+            self._apply(change)
+
     def hold_fans(self, ids, color: str | None = None, brightness: float | None = None) -> None:
         """Paint these fans one colour until they are released."""
         with self._lock:
@@ -559,6 +667,7 @@ class Controller:
             "colors": colors,
             "on": self.masters.on,
             "masters": self.masters.as_dict(),
+            "lights": self.masters.lights(getattr(w, "unavailable", None)),
             "fps": self.engine.fps,
             "ticks": self.engine.ticks,
             "screens": None if self.screens is None else self.screens.state(),
@@ -638,13 +747,7 @@ class Controller:
             cfg = p.wireless
             targets = self._loop_targets(self._base_targets(cfg), self.holds.held)
 
-            loop_masters = Masters(self.devices)
-            loop_masters.set(
-                brightness=self.masters.brightness,
-                speed=self.masters.speed,
-                groups=dict(self.masters.groups),
-            )
-            loop_masters.set_power(self.masters.on)
+            loop_masters = self.masters.copy()
             loop_holds = self.holds.copy()
 
             def wireless_render(t, values, loop_params, frames):
