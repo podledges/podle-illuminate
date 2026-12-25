@@ -177,7 +177,7 @@ def test_a_huge_picture_is_stored_smaller(tmp_path):
 @pytest.mark.parametrize(("data", "message"), [
     (b"", "empty"),
     (b"just some text", "not a picture"),
-    (png(fmt="GIF"), "GIF pictures are not supported"),
+    (png((40, 40), fmt="GIF"), "at least 64x64"),
     (png((40, 400)), "at least 64x64"),
     (png()[:200], "could not be read"),
 ])
@@ -527,8 +527,8 @@ def test_a_pick_for_an_unknown_picture_is_not_found(site):
 
 @pytest.mark.parametrize(("data", "ctype", "status", "message"), [
     (b"plain text", "image/png", 400, "not a picture"),
-    (png(), "text/html", 400, "JPEG, PNG or WebP"),
-    (png(fmt="GIF"), "image/png", 400, "GIF"),
+    (png(), "text/html", 400, "JPEG, PNG, WebP, GIF or MP4"),
+    (b"plain-not-a-gif", "image/gif", 400, "not a picture"),
 ])
 def test_a_bad_upload_is_refused_by_the_site(site, data, ctype, status, message):
     got, body = upload(site, data, ctype=ctype)
@@ -723,3 +723,158 @@ def test_screens_photo_honours_the_saved_pick_and_image_still_wins(tmp_path, mon
     assert near(sent[0].getpixel((200, 200)), (0, 200, 0)) and near(sent[0].getpixel((50, 200)), BACKGROUND, 12)
     assert near(sent[1].getpixel((200, 200)), (230, 230, 0)) and near(sent[1].getpixel((50, 200)), (230, 230, 0))
     assert lib.picks()[REAR] == (pick["id"], Placement(zoom=0.5))  # --image never overwrites the pick
+
+
+def gif(colors=((220, 0, 0), (0, 0, 220)), size=(120, 120), duration=250) -> bytes:
+    frames = [Image.new("RGB", size, c) for c in colors]
+    out = io.BytesIO()
+    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:], duration=duration, loop=0)
+    return out.getvalue()
+
+
+def mp4(colors=((220, 0, 0), (0, 0, 220)), size=(128, 128), fps=8) -> bytes:
+    av = pytest.importorskip("av")
+    out = io.BytesIO()
+    with av.open(out, "w", format="mp4") as container:
+        stream = container.add_stream("mpeg4", rate=fps)
+        ctx = getattr(stream, "codec_context", None) or stream
+        ctx.width, ctx.height, ctx.pix_fmt = size[0], size[1], "yuv420p"
+        for color in colors:
+            frame = av.VideoFrame.from_image(Image.new("RGB", size, color))
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return out.getvalue()
+
+
+def test_a_gif_is_stored_as_a_bounded_jpeg_loop(tmp_path):
+    from podle.screens import clips
+
+    lib = ScreenLibrary(tmp_path)
+    pic = lib.add(gif(), "pulse.gif")
+    assert pic["frames"] == 2  # one JPEG per source frame, held for 250 ms each
+    assert (tmp_path / f"{pic['id']}.zip").is_file()
+    assert lib.pictures()[0]["frames"] == 2
+    loop = clips.render(tmp_path / f"{pic['id']}.zip", Card(), DEFAULT)
+    assert len(loop) == 2 and all(jpeg[:3] == b"\xff\xd8\xff" for jpeg, _ in loop)
+
+
+def test_an_mp4_is_stored_as_a_bounded_jpeg_loop(tmp_path):
+    lib = ScreenLibrary(tmp_path)
+    pic = lib.add(mp4(), "pulse.mp4")
+    assert pic["frames"] >= 2
+    assert (tmp_path / f"{pic['id']}.zip").is_file()
+    assert Image.open(lib.path(pic["id"])).size == (128, 128)
+
+
+def test_a_single_frame_gif_is_a_still(tmp_path):
+    lib = ScreenLibrary(tmp_path)
+    pic = lib.add(gif(((10, 20, 30),), duration=100), "one.gif")
+    assert pic["frames"] == 1
+    assert not (tmp_path / f"{pic['id']}.zip").exists()
+
+
+def test_a_clip_over_ten_seconds_is_trimmed(tmp_path, monkeypatch):
+    from podle.screens import clips
+
+    monkeypatch.setattr(clips, "MAX_SECONDS", 1)
+    pic = ScreenLibrary(tmp_path).add(gif(colors=[(i, 0, 0) for i in range(8, 80, 8)], duration=250))
+    assert 1 <= pic["frames"] <= clips.FPS
+
+
+def test_the_preview_of_a_clip_is_the_first_placed_frame(tmp_path):
+    lib = ScreenLibrary(tmp_path)
+    pic = lib.add(gif(), "pulse.gif")
+    rec = Recorder()
+    m = ScreenManager(SCREENS, transport_factory=rec, library=lib)
+    m.start()
+    try:
+        preview = m.preview(REAR, pic["id"])
+        m.set_pick(REAR, pic["id"], show=True)
+        idle(m)
+        sent = rec.sent(REAR)
+        assert sent and sent[0][: len(preview)] == preview
+        assert {s["serial"]: s["mode"] for s in m.state()["screens"]}[REAR] == "photo"
+        assert not rec.sent(SIDE)
+    finally:
+        m.close()
+
+
+def _phone(devices, tmp_path, secret="secret-token"):
+    from podle.screens.phone import PhoneServer
+
+    lib = ScreenLibrary(tmp_path / "lib")
+    rec = Recorder()
+    mgr = ScreenManager(load_screens(), send=True, transport_factory=rec, library=lib)
+    mgr.start()
+    srv = PhoneServer(mgr, secret, host="127.0.0.1", port=0)
+    srv.open()
+    srv.rec, srv.lib, srv.mgr = rec, lib, mgr
+    return srv
+
+
+def _phone_call(srv, method, path, body=None, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", srv._server.server_address[1], timeout=10)
+    conn.request(method, path, body=body, headers=headers or {})
+    r = conn.getresponse()
+    data = r.read()
+    conn.close()
+    return r.status, r.getheader("Content-Type"), data
+
+
+def test_the_phone_page_needs_the_secret_and_reuses_placement(devices, tmp_path):
+    srv = _phone(devices, tmp_path)
+    try:
+        assert _phone_call(srv, "GET", "/")[0] == 404
+        status, ctype, page = _phone_call(srv, "GET", "/p/secret-token/")
+        assert status == 200 and "text/html" in ctype and b"Show a picture" in page
+        png_bytes = patterned()
+        status, _, body = _phone_call(
+            srv, "POST", "/p/secret-token/upload?name=frost.png", png_bytes, {"Content-Type": "image/png"},
+        )
+        assert status == 200
+        pid = json.loads(body)["picture"]["id"]
+        placement = {"x": 0.1, "y": -0.05, "zoom": 1.4, "rotate": 180}
+        q = f"serial={REAR}&image={pid}&x=0.1&y=-0.05&zoom=1.4&rotate=180"
+        status, _, prev = _phone_call(srv, "GET", f"/p/secret-token/preview?{q}")
+        assert status == 200 and prev[:3] == b"\xff\xd8\xff"
+        status, _, state = _phone_call(
+            srv, "POST", "/p/secret-token/show", json.dumps({"serial": REAR, "image": pid, "placement": placement}),
+            {"Content-Type": "application/json"},
+        )
+        assert status == 200
+        idle(srv.mgr)
+        by = {s["serial"]: s for s in json.loads(state)["screens"]}
+        assert by[REAR]["mode"] == "photo" and by[REAR]["image"] == pid and by[REAR]["placement"] == placement
+        sent = srv.rec.sent(REAR)
+        assert len(sent) == 1 and sent[0][: len(prev)] == prev
+        assert set(srv.rec.made) == {REAR}
+    finally:
+        srv.close()
+        srv.mgr.close()
+
+
+def test_the_phone_url_prefers_an_explicit_host_then_tailscale(monkeypatch):
+    from podle.screens.phone import advertise
+
+    assert advertise("100.64.1.8", 8878) == "http://100.64.1.8:8878"
+
+    def fake_addrinfo(name, *args, **kwargs):
+        assert name == "tailscale0"
+        return [(2, 2, 17, "", ("100.64.9.9", 0))]
+
+    monkeypatch.setattr("socket.getaddrinfo", fake_addrinfo)
+    assert advertise("0.0.0.0", 8878) == "http://100.64.9.9:8878"
+
+
+def test_the_phone_page_accepts_a_gif(devices, tmp_path):
+    srv = _phone(devices, tmp_path, secret="gif-token")
+    try:
+        status, _, body = _phone_call(
+            srv, "POST", "/p/gif-token/upload?name=pulse.gif", gif(), {"Content-Type": "image/gif"},
+        )
+        assert status == 200 and json.loads(body)["picture"]["frames"] > 1
+    finally:
+        srv.close()
+        srv.mgr.close()

@@ -8,7 +8,7 @@ Code: `src/podle/outputs/tl_lcd.py` (transport and workers) and `src/podle/scree
 ## Setup
 
 ```bash
-pip install -e ".[screens]"     # Pillow draws the cards, psutil reads CPU load
+pip install -e ".[screens]"     # Pillow draws the cards, psutil reads CPU load, PyAV decodes MP4
 ```
 
 Each screen is listed by USB serial in `devices.toml` under `[[screen]]`, with a label saying which fan it sits on.
@@ -29,15 +29,17 @@ With none of them set, Photo refuses and names the ways to set one.
 ## Picture library and placement
 
 In the site, under **fan screens**, the round view is the screen picked in the list, showing exactly the JPEG Photo would send it: the server draws it with the same `Card.photo` as the frame (`GET /api/screens/preview`).
-- **+** adds pictures from this PC (JPEG, PNG or WebP stills, at most 25 MB, 64x64 to 64 megapixels).
-  Each is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
+- **+** adds pictures from this PC (JPEG, PNG or WebP stills, GIF or MP4, at most 25 MB, 64x64 to 64 megapixels).
+  Each still is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
+  A GIF or MP4 is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps for at most 10 s; Photo then streams those frames as ordinary `PushJpg` transfers.
   The upload's file name is kept only as a label in `index.json`, never as a path, and the site serves library pictures by id alone, never a filesystem path.
 - A thumbnail picks that picture for the screen, at the default fit; **×** on a thumbnail removes it, unless a screen shows it.
 - Drag the round view to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.
   The **Zoom** slider, **Rotate** (a quarter turn clockwise) and **Reset** (fill the screen, centred) do the same.
 
-Personal pictures stay on this PC: every picture endpoint (library list, a picture by id, the preview, upload, removing a picture, and saving a pick or placement) answers only requests from a loopback client address, whatever `--host` the site is bound to.
+Personal pictures stay on this PC: every picture endpoint on `illuminate serve` (library list, a picture by id, the preview, upload, removing a picture, and saving a pick or placement) answers only requests from a loopback client address, whatever `--host` the site is bound to.
 A client on the LAN gets `403` saying pictures stay on this PC, and state responses report `screens.library` as `false` so the page hides the editor instead of polling it; the lighting endpoints and the Off / Photo / Identify / Stats buttons keep working on a LAN bind.
+A phone on Tailscale (or an explicit `--host`) uses a separate command, `illuminate screens phone`, which never shares that socket.
 
 A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the round screen with the picture's centre square, never stretched:
 `x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
@@ -56,6 +58,8 @@ illuminate screens photo --image <file> --send --serial E6920940141F0866   # tha
 illuminate screens identify                                  # dry run
 illuminate screens identify --send --serial E6920940141F0866 # one screen, for real
 illuminate screens stats --send --serial E6920940141F0866 --duration 30
+illuminate screens phone                                     # phone page: print a secret URL, dry run unless --send
+illuminate screens phone --send                              # the same, writing to the one screen the phone picks
 illuminate serve --screens                                   # control site: Off / Photo / Identify / Stats, and each screen's picture
 illuminate serve --screens --image <file>                    # the same, with this picture on every screen for this run
 ```
@@ -65,10 +69,24 @@ The site holds to the same rule: when it really sends, Photo, Identify and Stats
 `illuminate serve --screens` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
 In the site the screens start **Off** (nothing sent; each keeps whatever it last showed) until **Photo**, **Identify** or **Stats** is clicked.
 
+## From a phone
+
+`illuminate screens phone` is the link bridge for a phone on the same Tailscale tailnet (home Wi-Fi is not enough on its own).
+It is a separate process from `illuminate serve`: no lighting, no L-Connect handoff, USB screens only.
+It binds `0.0.0.0:8878` by default so the Tailscale interface can accept the phone, then prints a URL that already contains a per-launch secret (`/p/<secret>/`).
+Without that secret the page 404s; restarting prints a new URL.
+The control site's picture library stays loopback-only, so a phone on the LAN still gets `403` there.
+
+The round view on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement.
+**Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
+A GIF or MP4 is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs; the screens have no on-device animation command on this USB path.
+`--send` is still required for a live write.
+
 ## What they show
 
 - **Photo**: the chosen picture placed as picked (by default centre-cropped to a square and scaled to 400x400, never stretched), with its EXIF rotation applied.
-  It is decoded once and shared by every screen showing it (the last few pictures stay decoded); a missing or unreadable file changes no screen and says why.
+  A still is decoded once and shared by every screen showing it (the last few pictures stay decoded); a GIF or MP4 is the sampled JPEG loop, held to 8 fps so a slow write never bursts catch-up frames.
+  A missing or unreadable file changes no screen and says why.
 - **Identify**: a big number (its place in `devices.toml`), its label, and the last eight characters of its serial.
 - **Stats**: CPU and GPU temperature and load, refreshed at most once a second.
   A reading that is missing, stale (older than 3 s) or impossible shows `n/a`, never a zero or a cached value.

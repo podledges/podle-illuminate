@@ -16,8 +16,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-screens = ["Pillow>=10.1", "psutil>=5.9"]  # TL fan screens: cards (Pillow) and CPU load (psutil)
-dev = ["pytest>=8", "psutil>=5.9", "Pillow>=10.1"]
+screens = ["Pillow>=10.1", "psutil>=5.9", "av>=16"]  # cards and GIFs, CPU load, MP4 decoding
+dev = ["pytest>=8", "psutil>=5.9", "Pillow>=10.1", "av>=16"]
 
 [project.scripts]
 illuminate = "podle.cli:main"

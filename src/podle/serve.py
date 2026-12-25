@@ -23,7 +23,7 @@ the static site from `podle.web` and a small API.
                            and loopback only (mode changes are separate requests)
     GET  /api/screens/library            the picture library: [{"id", "name", "width", "height"}], newest first (loopback only)
     POST /api/screens/library            {"remove": "<id>"}  take a picture out of the library (loopback only)
-    POST /api/screens/upload?name=<file> the raw bytes of a JPEG, PNG or WebP picture: adds it to the library (loopback only)
+    POST /api/screens/upload?name=<file> the raw bytes of a JPEG, PNG, WebP, GIF or MP4: adds it to the library (loopback only)
     GET  /api/screens/picture/<id>       a library picture (?thumb=1 for its small copy); ids only, never a path (loopback only)
     GET  /api/screens/preview?serial=..  the JPEG that screen would get in Photo (&image=<id>&x=&y=&zoom=&rotate=
                                          to try another picture or placement); drawn as the sent frame is, sends nothing (loopback only)
@@ -56,7 +56,9 @@ from podle.screens.placement import Placement
 from podle.themes import load_theme
 
 MAX_BODY = 4096
-UPLOAD_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "application/octet-stream"})
+UPLOAD_TYPES = frozenset({
+    "image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "application/octet-stream",
+})
 # A refused or oversized request is answered, then its unread bytes are discarded - never parsed - before the
 # socket closes: closing with unread data makes Windows send RST, which destroys the reply before the client reads
 # it. Both limits bound what one such request can cost: at most this many bytes, for at most this long in total.
@@ -253,7 +255,7 @@ class _SiteHandler(_Handler):
             screens = ctl.screens_with_library()
             ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             if ctype not in UPLOAD_TYPES:
-                raise ValueError("send a JPEG, PNG or WebP picture")
+                raise ValueError("send a JPEG, PNG, WebP, GIF or MP4 file")
             picture = screens.library.add(data, _one(query, "name"))
         except (KeyError, ValueError, TypeError) as e:
             return self._json(400, {"error": str(e)})
