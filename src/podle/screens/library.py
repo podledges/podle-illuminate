@@ -2,11 +2,11 @@
 
 `state/` is git-ignored, so nothing here is ever committed: not the pictures, not their names.
 
-* Pictures added in the control site are checked (a JPEG, PNG or WebP still, a sane size), turned
+* Pictures are checked (a JPEG, PNG or WebP still, GIF, MP4 or MOV, a sane size), turned
   upright by their EXIF rotation, stripped of every other EXIF field, scaled so their shorter side
   is at most `STORE_SIDE`, and stored as `<id>.jpg`, where `<id>` is 16 hex digits of the upload's
   SHA-256. A small `<id>.thumb.jpg` feeds the site's gallery. The upload's file name is kept only
-  as a label in `index.json`; it never becomes a path.
+  as a label in `index.json`; it never becomes a path. Clips also keep a bounded JPEG loop in `<id>.zip`.
 * `picks.json` says which picture each screen shows and where it sits on it (`Placement`).
 
 Precedence when a screen shows Photo (`chosen`): `--image` on the command line, for every screen
@@ -26,10 +26,12 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+from podle.screens import clips
 from podle.screens.placement import DEFAULT, Placement
 
 FOLDER = "screen-images"  # in state/
-MAX_UPLOAD = 25 << 20  # bytes
+MAX_UPLOAD = 25 << 20  # bytes: a still
+MAX_CLIP_UPLOAD = 100 << 20  # bytes: a GIF or video, trimmed to its first 10 s on upload
 MIN_SIDE = 64  # pixels: anything smaller is not a picture worth a screen
 MAX_PIXELS = 64_000_000  # as podle.screens.render.MAX_SOURCE_PIXELS
 MAX_SIDE = 65_000  # pixels: JPEG, which the library stores, cannot hold more than 65,500
@@ -37,6 +39,34 @@ MAX_PICTURES = 200
 STORE_SIDE = 1600  # the stored copy's shorter side: sharp at 4x zoom on a 400 px screen
 THUMB_SIDE = 400  # the gallery's and the drag preview's copy
 FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
+UPLOAD_TYPES = frozenset({*FORMATS.values(), "image/gif", "video/mp4", "video/quicktime", "application/octet-stream"})
+ACCEPT = ",".join(sorted(UPLOAD_TYPES - {"application/octet-stream"}))
+
+
+def check_upload_type(header: str | None) -> None:
+    """Refuse an upload whose Content-Type is not one of `UPLOAD_TYPES` (parameters ignored)."""
+    if (header or "").split(";", 1)[0].strip().lower() not in UPLOAD_TYPES:
+        raise ValueError("send a JPEG, PNG, WebP, GIF, MP4 or MOV file")
+
+
+def spool(rfile, n: int):
+    """Copy exactly `n` request-body bytes into a rewound temporary file, never holding the body whole in memory."""
+    import tempfile
+
+    out = tempfile.TemporaryFile()
+    try:
+        left = n
+        while left:
+            chunk = rfile.read(min(65536, left))
+            if not chunk:
+                raise ValueError("the upload was cut short")
+            out.write(chunk)
+            left -= len(chunk)
+        out.seek(0)
+    except BaseException:
+        out.close()
+        raise
+    return out
 _ID = re.compile(r"^[0-9a-f]{16}\Z")
 _UNSAFE = re.compile(r"[^\w .()\-]+")
 
@@ -65,37 +95,33 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def check_upload(data: bytes):
-    """Decode an uploaded picture, or raise ValueError saying what is wrong with it. Returns a PIL image."""
+def check_upload(fp):
+    """Validate a still or open a GIF for clip sampling. MP4 and MOV are handled separately."""
     from PIL import Image, UnidentifiedImageError
 
-    if not data:
-        raise ValueError("the upload is empty")
-    if len(data) > MAX_UPLOAD:
-        raise ValueError(f"the picture is larger than {MAX_UPLOAD >> 20} MB")
     try:
-        im = Image.open(io.BytesIO(data))
+        im = Image.open(fp, formats=[*FORMATS, "GIF"])
     except UnidentifiedImageError:
-        raise ValueError("not a picture: send a JPEG, PNG or WebP file") from None
+        raise ValueError("not a picture: send a JPEG, PNG, WebP, GIF, MP4 or MOV file") from None
     except Image.DecompressionBombError:
         raise ValueError(f"the picture has more than {MAX_PIXELS} pixels") from None
     except (OSError, SyntaxError) as e:
         raise ValueError(f"the picture could not be read: {e}") from None
-    if im.format not in FORMATS:
-        raise ValueError(f"{im.format or 'that'} pictures are not supported: send a JPEG, PNG or WebP file")
-    if getattr(im, "n_frames", 1) > 1:
-        raise ValueError("animated pictures are not supported: send a still JPEG, PNG or WebP")
+    if im.format != "GIF" and getattr(im, "n_frames", 1) > 1:
+        raise ValueError("animated pictures are not supported: send a still JPEG, PNG or WebP, a GIF, an MP4 or a MOV")
     w, h = im.size
-    if w < MIN_SIDE or h < MIN_SIDE:
-        raise ValueError(f"the picture is {w}x{h}; at least {MIN_SIDE}x{MIN_SIDE} pixels")
-    if w * h > MAX_PIXELS:
-        raise ValueError(f"the picture is {w}x{h}; at most {MAX_PIXELS} pixels")
-    if max(w, h) > MAX_SIDE:
-        raise ValueError(f"the picture is {w}x{h}; its longer side is at most {MAX_SIDE} pixels")
-    try:
-        im.load()
-    except (OSError, SyntaxError) as e:  # truncated or corrupt data behind a valid header
-        raise ValueError(f"the picture could not be read: {e}") from None
+    still = im.format != "GIF" or getattr(im, "n_frames", 1) == 1
+    if still:
+        if w < MIN_SIDE or h < MIN_SIDE:
+            raise ValueError(f"the picture is {w}x{h}; at least {MIN_SIDE}x{MIN_SIDE} pixels")
+        if w * h > MAX_PIXELS:
+            raise ValueError(f"the picture is {w}x{h}; at most {MAX_PIXELS} pixels")
+        if max(w, h) > MAX_SIDE:
+            raise ValueError(f"the picture is {w}x{h}; its longer side is at most {MAX_SIDE} pixels")
+        try:
+            im.load()
+        except (OSError, SyntaxError) as e:  # truncated or corrupt data behind a valid header
+            raise ValueError(f"the picture could not be read: {e}") from None
     return im
 
 
@@ -156,34 +182,81 @@ class ScreenLibrary:
         for pid, meta in index.items():
             if not (self.root / f"{pid}.jpg").is_file():
                 continue
-            out.append({
+            item = {
                 "id": pid,
                 "name": str(meta.get("name", "picture")),
                 "width": int(meta.get("width", 0)),
                 "height": int(meta.get("height", 0)),
                 "added": float(meta.get("added", 0)),
-            })
+                "frames": int(meta.get("frames", 1)),
+            }
+            out.append(item)
         out.sort(key=lambda p: (-p["added"], p["id"]))
         return out
 
     def add(self, data: bytes, filename: str | None = None) -> dict:
         """Check, normalise and store an uploaded picture. The same upload twice is stored once."""
-        im = _flatten(check_upload(data))
-        pid = hashlib.sha256(data).hexdigest()[:16]
-        stored = _shrunk(im, STORE_SIDE)
-        full, thumb = _jpeg(stored, 92), _jpeg(_shrunk(stored, THUMB_SIDE), 85)
+        return self.add_file(io.BytesIO(data), len(data), filename)
+
+    def add_file(self, fp, size: int, filename: str | None = None) -> dict:
+        """`add` for a rewound binary file of `size` bytes, so a large clip never sits whole in memory."""
+        from PIL import Image
+
+        if not size:
+            raise ValueError("the upload is empty")
+        head = fp.read(12)
+        fp.seek(0)
+        is_clip = head[4:8] == b"ftyp" or head[:4] == b"GIF8"
+        if is_clip and size > MAX_CLIP_UPLOAD:
+            raise ValueError(f"the clip is larger than {MAX_CLIP_UPLOAD >> 20} MB")
+        if not is_clip and size > MAX_UPLOAD:
+            raise ValueError(f"the picture is larger than {MAX_UPLOAD >> 20} MB")
+        digest = hashlib.sha256()
+        while chunk := fp.read(1 << 20):
+            digest.update(chunk)
+        fp.seek(0)
+        pid = digest.hexdigest()[:16]
+        frames: clips.Loop | tuple = ()
+        try:
+            if head[4:8] == b"ftyp":
+                frames = clips.normalise(fp, None, _flatten, _jpeg)
+                full = frames[0][0]
+                stored = Image.open(io.BytesIO(full))
+            else:
+                im = check_upload(fp)
+                if im.format == "GIF" and getattr(im, "n_frames", 1) > 1:
+                    frames = clips.normalise(fp, im, _flatten, _jpeg)
+                    full = frames[0][0]
+                    stored = Image.open(io.BytesIO(full))
+                else:
+                    stored = _shrunk(_flatten(im), STORE_SIDE)
+                    full = _jpeg(stored, 92)
+            thumb = _jpeg(_shrunk(stored, THUMB_SIDE), 85)
+        except ValueError:
+            raise
+        except (OSError, EOFError, SyntaxError, OverflowError, Image.DecompressionBombError) as e:
+            raise ValueError(f"the picture or clip could not be read: {e}") from None
         with self._lock:
             index = self._index()
             if pid not in index and len(index) >= MAX_PICTURES:
                 raise ValueError(f"the library holds at most {MAX_PICTURES} pictures; remove one first")
             self.root.mkdir(parents=True, exist_ok=True)
+            if len(frames) > 1:
+                _write_atomic(self.root / f"{pid}.zip", clips.pack(frames))
+            else:
+                zip_path = self.root / f"{pid}.zip"
+                try:
+                    zip_path.unlink()
+                except FileNotFoundError:
+                    pass
             _write_atomic(self.root / f"{pid}.jpg", full)
             _write_atomic(self.root / f"{pid}.thumb.jpg", thumb)
             meta = index.get(pid) or {"name": _label(filename), "added": time.time()}
-            meta.update(width=stored.width, height=stored.height)
+            meta.update(width=stored.width, height=stored.height, frames=len(frames) or 1)
             index[pid] = meta
             self._save_index(index)
-        return {"id": pid, "name": meta["name"], "width": stored.width, "height": stored.height, "added": meta["added"]}
+        return {"id": pid, "name": meta["name"], "width": stored.width, "height": stored.height,
+                "added": meta["added"], "frames": int(meta["frames"])}
 
     def remove(self, pid: str) -> None:
         if not valid_id(pid):
@@ -197,7 +270,7 @@ class ScreenLibrary:
                 raise ValueError(f"screen {', '.join(users)} shows that picture; pick another for it first")
             del index[pid]
             self._save_index(index)
-            for name in (f"{pid}.jpg", f"{pid}.thumb.jpg"):
+            for name in (f"{pid}.jpg", f"{pid}.thumb.jpg", f"{pid}.zip"):
                 try:
                     (self.root / name).unlink()
                 except FileNotFoundError:

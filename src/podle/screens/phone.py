@@ -1,0 +1,394 @@
+"""A one-screen phone bridge for the TL fan LCDs.
+
+The control site's picture library stays loopback-only (`docs/screens.md`). This command is a
+separate bind on this PC's Tailscale IPv4 address, never on every interface: it never shares
+`illuminate serve`'s socket, never drives lighting, and never answers without the per-launch secret
+in the URL.
+
+The secret lives only in that process. Restarting prints a new URL. The pages under `/p/<secret>/`
+are the only ones that can upload, preview, or pick; everything else 404s.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import secrets
+import shutil
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from podle.screens.library import ACCEPT, MAX_CLIP_UPLOAD, check_upload_type, spool
+from podle.screens.placement import Placement
+from podle.serve import MAX_BODY, RefusingHandler, Unread
+
+TOKEN_BYTES = 18
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fan screen</title>
+<style>
+:root { color-scheme: dark; --bg:#120e16; --ink:#fff1e6; --dim:#8a7e8c; --pink:#ff9ed8; --cyan:#5ce1e6; }
+html,body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.4 system-ui,sans-serif; }
+main { max-width:28rem; margin:0 auto; padding:1rem 1rem 3rem; }
+h1 { font-size:1.1rem; font-weight:600; margin:0 0 .75rem; }
+label, p, button { font: inherit; }
+.face { width:min(80vw,20rem); aspect-ratio:1; margin:0 auto 1rem; border-radius:50%; overflow:hidden;
+        background:#0c0a12; border:3px solid var(--cyan); touch-action:none; position:relative; }
+.face img { width:100%; height:100%; object-fit:cover; display:block; }
+.face .empty { position:absolute; inset:0; display:grid; place-items:center; color:var(--dim); text-align:center; padding:1rem; pointer-events:none; }
+.face:has(img:not([hidden])) .empty { display:none; }
+.row { display:flex; gap:.5rem; flex-wrap:wrap; margin:.5rem 0; align-items:center; }
+select, input[type=file], button { background:#1c1620; color:var(--ink); border:1px solid #3a3040; border-radius:.5rem; padding:.5rem .7rem; }
+button { background:var(--pink); color:#120e16; border:0; font-weight:600; }
+input[type=range] { width:100%; }
+.note { color:var(--dim); font-size:.85rem; min-height:1.2em; }
+.error { color:#ff8aa0; min-height:1.2em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Show a picture on a fan screen</h1>
+  <p class="note">JPEG, PNG, WebP, GIF, MP4 or MOV. The round view is what the screen will show.</p>
+  <label class="row">Screen
+    <select id="serial"></select>
+  </label>
+  <div class="face" id="face" aria-label="What the screen will show">
+    <img id="preview" alt="" hidden>
+    <span class="empty" id="empty">Upload a picture</span>
+  </div>
+  <label class="row">Zoom <output id="zoom-out">100%</output></label>
+  <input id="zoom" type="range" min="25" max="400" value="100">
+  <div class="row">
+    <button type="button" id="rotate">Rotate</button>
+    <button type="button" id="reset">Reset</button>
+    <button type="button" id="show">Show on screen</button>
+  </div>
+  <label class="row">Add a file
+    <input id="file" type="file" accept="__ACCEPT__">
+  </label>
+  <p class="note" id="mode"></p>
+  <p class="note" id="note"></p>
+  <p class="error" id="error"></p>
+</main>
+<script>
+const api = (path, opt) => fetch(path, opt).then(async r => {
+  const t = await r.text();
+  if (!r.ok) throw new Error((() => { try { return JSON.parse(t).error } catch { return t || r.status } })());
+  const type = r.headers.get("content-type") || "";
+  if (type.includes("json")) return JSON.parse(t);
+  return t;
+});
+const state = { screens: [], unsaved: false, image: null, placement: {x:0,y:0,zoom:1,rotate:0}, dragging: null };
+const $ = id => document.getElementById(id);
+const serial = () => $("serial").value;
+function qs() {
+  const p = state.placement;
+  const q = new URLSearchParams({ serial: serial(), x: p.x, y: p.y, zoom: p.zoom, rotate: p.rotate });
+  if (state.image) q.set("image", state.image);
+  return q;
+}
+let previewUrl = null, previewBusy = false, previewDirty = false;
+async function fetchPreview() {
+  if (!serial() || !state.image) { $("preview").hidden = true; $("empty").hidden = false; return; }
+  const r = await fetch("preview?" + qs());
+  if (!r.ok) throw new Error((await r.json()).error || "preview failed");
+  const url = URL.createObjectURL(await r.blob());
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = url;
+  $("preview").src = url;
+  $("preview").hidden = false;
+  $("empty").hidden = true;
+}
+async function refreshPreview() {
+  if (previewBusy) { previewDirty = true; return; }
+  previewBusy = true;
+  try {
+    do { previewDirty = false; await fetchPreview(); } while (previewDirty);
+  } finally { previewBusy = false; }
+}
+function adopt(screen) {
+  state.image = screen && screen.image || null;
+  state.placement = screen && screen.image ? {...screen.placement} : {x:0,y:0,zoom:1,rotate:0};
+  $("zoom").value = Math.round(state.placement.zoom * 100);
+  $("zoom-out").textContent = $("zoom").value + "%";
+}
+async function load() {
+  const data = await api("state");
+  state.screens = data.screens;
+  $("mode").textContent = data.sending ? "" : "Dry run: nothing is sent to the screens (restart with --send).";
+  $("serial").innerHTML = data.screens.map(s =>
+    `<option value="${s.serial}">${s.label}</option>`).join("");
+  adopt(data.screens[0]);
+  await refreshPreview();
+}
+$("zoom").addEventListener("input", () => {
+  $("zoom-out").textContent = $("zoom").value + "%";
+  state.placement.zoom = Number($("zoom").value) / 100;
+  refreshPreview().catch(e => $("error").textContent = e.message);
+});
+$("rotate").onclick = () => {
+  state.placement.rotate = (state.placement.rotate + 90) % 360;
+  refreshPreview().catch(e => $("error").textContent = e.message);
+};
+$("reset").onclick = () => {
+  state.placement = {x:0,y:0,zoom:1,rotate:0};
+  $("zoom").value = 100;
+  $("zoom-out").textContent = "100%";
+  refreshPreview().catch(e => $("error").textContent = e.message);
+};
+$("file").onchange = async () => {
+  const file = $("file").files[0];
+  $("file").value = "";
+  if (!file) return;
+  $("note").textContent = "Adding " + file.name + "…";
+  $("error").textContent = "";
+  try {
+    const r = await fetch("upload?name=" + encodeURIComponent(file.name), {
+      method: "POST", body: file, headers: {"Content-Type": file.type || "application/octet-stream"},
+    });
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.error || "upload failed");
+    state.image = body.picture.id;
+    state.unsaved = true;
+    state.placement = {x:0,y:0,zoom:1,rotate:0};
+    $("zoom").value = 100;
+    $("zoom-out").textContent = "100%";
+    const extra = body.picture.frames > 1 ? (" (" + body.picture.frames + " frames)") : "";
+    $("note").textContent = "Added " + body.picture.name + extra + ".";
+    await refreshPreview();
+  } catch (e) { $("error").textContent = e.message; }
+};
+$("show").onclick = async () => {
+  $("error").textContent = "";
+  try {
+    const next = await api("show", { method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ serial: serial(), image: state.image, placement: state.placement }) });
+    state.screens = next.screens;
+    state.unsaved = false;
+    const label = $("serial").selectedOptions[0]?.textContent || "the screen";
+    $("note").textContent = next.sending ? "Showing on " + label + "." : "Dry run: would show on " + label + " (restart with --send).";
+  } catch (e) { $("error").textContent = e.message; }
+};
+$("serial").onchange = async () => {
+  if (!state.unsaved) adopt(state.screens.find(x => x.serial === serial()));
+  await refreshPreview().catch(e => $("error").textContent = e.message);
+};
+const face = $("face");
+face.addEventListener("pointerdown", ev => {
+  if (!state.image) return;
+  face.setPointerCapture(ev.pointerId);
+  state.dragging = { x: ev.clientX, y: ev.clientY, px: state.placement.x, py: state.placement.y };
+});
+face.addEventListener("pointermove", ev => {
+  if (!state.dragging) return;
+  const box = face.getBoundingClientRect();
+  state.placement.x = Math.max(-1, Math.min(1, state.dragging.px + (ev.clientX - state.dragging.x) / box.width));
+  state.placement.y = Math.max(-1, Math.min(1, state.dragging.py + (ev.clientY - state.dragging.y) / box.height));
+  refreshPreview().catch(e => $("error").textContent = e.message);
+});
+const endDrag = () => { state.dragging = null; };
+face.addEventListener("pointerup", endDrag);
+face.addEventListener("pointercancel", endDrag);
+load().catch(e => $("error").textContent = e.message);
+</script>
+</body>
+</html>
+"""
+
+
+def new_secret() -> str:
+    return secrets.token_urlsafe(TOKEN_BYTES)
+
+
+def _tailnet_address(text: str) -> str | None:
+    try:
+        ip = ipaddress.ip_address(text.strip())
+    except ValueError:
+        return None
+    return str(ip) if ip in TAILNET else None
+
+
+def tailscale_ipv4() -> str | None:
+    """The Tailscale IPv4 address `tailscale ip -4` reports, or None when Tailscale is missing, stopped or logged out."""
+    exe = shutil.which("tailscale")
+    if exe is None:
+        return None
+    try:
+        done = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return _tailnet_address(done.stdout.splitlines()[0]) if done.returncode == 0 and done.stdout.strip() else None
+
+
+class PhoneServer:
+    """HTTP server for `illuminate screens phone`. One process, one secret, one ScreenManager."""
+
+    def __init__(self, manager, secret: str, host: str, port: int = 8878):
+        self.manager = manager
+        self.secret = secret
+        self.host, self.port = host, port
+        self._server: _PhoneHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def url(self) -> str:
+        port = self._server.server_address[1] if self._server else self.port
+        return f"http://{self.host}:{port}/p/{self.secret}/"
+
+    def open(self) -> None:
+        self._server = _PhoneHTTPServer((self.host, self.port), _PhoneHandler)
+        self._server.phone = self
+        self._thread = threading.Thread(target=self._server.serve_forever, name="podle-screens-phone", daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        server, self._server = self._server, None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=2.0)
+
+
+class _PhoneHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # on Windows, reuse would let two phone pages share a port silently
+    phone: PhoneServer
+
+
+class _PhoneHandler(RefusingHandler, BaseHTTPRequestHandler):
+    server: _PhoneHTTPServer
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        path, query = self._under_secret()
+        if path is None:
+            return
+        mgr = self.server.phone.manager
+        try:
+            if path in ("", "/"):
+                return self._reply(200, "text/html; charset=utf-8", PAGE.replace("__ACCEPT__", ACCEPT).encode())
+            if path == "/state":
+                return self._json(200, mgr.state())
+            if path == "/preview":
+                serial = _one(query, "serial")
+                if not serial:
+                    raise ValueError("name the screen: ?serial=<serial>")
+                fields = {k: _one(query, k) for k in ("x", "y", "zoom", "rotate") if _one(query, k) is not None}
+                placement = None
+                if fields:
+                    placement = Placement.parse({k: (int if k == "rotate" else float)(v) for k, v in fields.items()})
+                jpeg = mgr.preview(serial, _one(query, "image"), placement)
+                return self._reply(200, "image/jpeg", jpeg)
+        except FileNotFoundError as e:
+            return self._json(404, {"error": str(e)})
+        except (KeyError, ValueError, TypeError) as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:
+            return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+        self._not_found()
+
+    def do_POST(self):
+        path, query = self._under_secret()
+        if path is None:
+            return
+        mgr = self.server.phone.manager
+        try:
+            if path == "/upload":
+                return self._upload(query)
+            if path == "/show":
+                body = self._body()
+                serial = body.get("serial")
+                image = body.get("image")
+                if not isinstance(serial, str) or not serial:
+                    raise ValueError("name the screen")
+                if not isinstance(image, str) or not image:
+                    raise ValueError("name the picture")
+                placement = Placement.parse(body.get("placement")) if "placement" in body else None
+                mgr.set_pick(serial, image, placement, show=True)
+                return self._json(200, mgr.state())
+        except Unread as e:
+            return self._refuse(400, "application/json", json.dumps({"error": str(e)}).encode())
+        except FileNotFoundError as e:
+            return self._json(404, {"error": str(e)})
+        except (KeyError, ValueError, TypeError) as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:
+            return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+        self._not_found()
+
+    def _not_found(self) -> None:
+        if self.command == "POST":
+            return self._refuse(404, "text/plain", b"not found")
+        self._reply(404, "text/plain", b"not found")
+
+    def _under_secret(self):
+        parsed = urlparse(self.path)
+        prefix = f"/p/{self.server.phone.secret}"
+        if parsed.path == prefix:  # the page's relative fetches need the trailing slash
+            self.send_response(308)
+            self.send_header("Location", prefix + "/" + (f"?{parsed.query}" if parsed.query else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None, None
+        if not parsed.path.startswith(prefix + "/"):
+            self._not_found()
+            return None, None
+        rest = parsed.path[len(prefix):] or "/"
+        return rest, parse_qs(parsed.query, keep_blank_values=True)
+
+    def _upload(self, query):
+        raw = self.headers.get("Content-Length")
+        if raw is None or not raw.isdigit():
+            raise Unread("the upload needs a Content-Length")
+        n = int(raw)
+        if n > MAX_CLIP_UPLOAD:
+            return self._refuse(
+                413, "application/json",
+                json.dumps({"error": f"the upload is larger than {MAX_CLIP_UPLOAD >> 20} MB"}).encode(),
+            )
+        body = spool(self.rfile, n)
+        try:
+            check_upload_type(self.headers.get("Content-Type"))
+            picture = self.server.phone.manager.library.add_file(body, n, _one(query, "name"))
+        finally:
+            body.close()
+        return self._json(200, {"picture": picture, "pictures": self.server.phone.manager.library.pictures()})
+
+    def _body(self) -> dict:
+        raw = self.headers.get("Content-Length") or "0"
+        if not raw.isdigit():
+            raise Unread("bad Content-Length")
+        n = int(raw)
+        if n > MAX_BODY:
+            raise Unread("request too large")
+        data = json.loads(self.rfile.read(n) or b"{}")
+        if not isinstance(data, dict):
+            raise ValueError("expected a JSON object")
+        return data
+
+    def _json(self, code: int, obj) -> None:
+        self._reply(code, "application/json", json.dumps(obj).encode())
+
+    def _reply(self, code: int, ctype: str, body: bytes) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def _one(query: dict, key: str) -> str | None:
+    values = query.get(key)
+    return values[-1] if values else None

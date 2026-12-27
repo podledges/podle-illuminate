@@ -51,7 +51,9 @@ Details: `docs/inventory.md`.
 
 ## Fan screens
 `illuminate screens photo`, `identify` and `stats` drive the three TL fan screens over USB; `illuminate serve --screens` adds them to the control site.
-They are dry runs unless `--send`, which takes one `--serial` at a time. Details: `docs/screens.md`.
+They are dry runs unless `--send`, which takes one `--serial` at a time.
+`illuminate screens phone` is a separate page for a phone on Tailscale: it prints a secret URL, keeps the control site's picture library loopback-only, and still needs `--send` for a live write.
+Details: `docs/screens.md`.
 
 ## Drive the LED DMX light (Bluetooth)
 `illuminate-leddmx` renders the same profiles to the Bluetooth LE light and can leave unplugged hardware out of the colour.

@@ -1,4 +1,4 @@
-"""`illuminate list | run | serve | monitor | doctor | inventory | check-dongle`."""
+"""`illuminate list | run | serve | monitor | doctor | inventory | check-dongle | screens`."""
 
 from __future__ import annotations
 
@@ -201,6 +201,58 @@ def cmd_screens_list(args) -> int:
         for _, dev in found:
             _dispose(dev)
     return 0
+
+
+def cmd_screens_phone(args) -> int:
+    """A phone-facing upload/preview/pick page, separate from `illuminate serve`.
+
+    The control site's picture library stays loopback-only. This command binds this PC's Tailscale
+    IPv4 address (never every interface) on its own port, prints a URL that already holds a
+    per-launch secret, and drives one screen at a time over USB.
+    Lighting and L-Connect are not involved.
+    """
+    from podle.config import load_screens
+    from podle.screens.library import ScreenLibrary, chosen
+    from podle.screens.phone import PhoneServer, new_secret, tailscale_ipv4
+
+    host = tailscale_ipv4()
+    if host is None:
+        print(
+            "error: no Tailscale address found; the phone page binds only to the address `tailscale ip -4` reports. "
+            "Turn Tailscale on (install it, sign in, connect) and check that `tailscale ip -4` prints an address.",
+            file=sys.stderr,
+        )
+        return 1
+    screens = chosen(load_screens())
+    if not screens:
+        print("error: devices.toml lists no [[screen]]", file=sys.stderr)
+        return 1
+    try:
+        mgr = _screen_manager(screens, send=args.send, sensors=False, library=ScreenLibrary())
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    secret = new_secret()
+    site = PhoneServer(mgr, secret, host=host, port=args.port)
+    try:
+        mgr.start()
+        site.open()
+        mode = "SENDING to the named screen" if args.send else "dry run (frames built and checked, nothing sent)"
+        print(f"screens phone -> {site.url}")
+        print(f"  {len(screens)} fan screen(s)   {mode}")
+        print("  open that URL on the phone; it is this launch only")
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            print()
+            return 0
+    except OSError as e:
+        print(f"couldn't start: {e}", file=sys.stderr)
+        return 1
+    finally:
+        site.close()
+        mgr.close()
 
 
 def cmd_screens_show(args) -> int:
@@ -493,6 +545,13 @@ def main(argv: list[str] | None = None) -> int:
     scr_sub = scr.add_subparsers(dest="screens_cmd", required=True)
     scr_sub.add_parser("list", help="attached screens and their devices.toml labels (writes nothing)").set_defaults(
         fn=cmd_screens_list)
+    phone = scr_sub.add_parser(
+        "phone",
+        help="phone upload/preview/pick page (binds this PC's Tailscale IP only, per-launch secret; USB screens only)",
+    )
+    phone.add_argument("--port", type=int, default=8878, help="phone page port (default 8878)")
+    phone.add_argument("--send", action="store_true", help="really write to the named screen")
+    phone.set_defaults(fn=cmd_screens_phone)
     for mode, helptext in (("photo", "show a picture, cropped square and never stretched"),
                            ("identify", "show each screen's number, label and serial"),
                            ("stats", "show live CPU/GPU temperature and load, once a second")):

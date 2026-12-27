@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
 
+from podle.screens import clips
 from podle.screens.frame import FrameBuilder, check_frame
 from podle.screens.placement import DEFAULT, Placement
 
@@ -204,6 +205,9 @@ class ScreenWorker:
         self._builder = FrameBuilder()
         self._lock = threading.Lock()
         self._job: bytes | None = None
+        self._loop: clips.Loop = ()
+        self._next = 0
+        self._due = 0.0
         self._gen = 0  # bumped by every submit and cancel: a frame held across one of them is stale
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -219,18 +223,40 @@ class ScreenWorker:
             self._thread = threading.Thread(target=self._run, name=f"podle-screen-{self.status.serial[-4:]}", daemon=True)
             self._thread.start()
 
-    def submit(self, jpeg: bytes) -> None:
-        """Replace whatever this screen has waiting with `jpeg`."""
+    def submit(self, jpeg: bytes) -> int:
+        """Replace the pending card and any playback with this JPEG. Returns its generation."""
         with self._lock:
+            self._loop = ()
+            self._next = 0
             self._job = jpeg
             self._gen += 1
+            gen = self._gen
             self._idle.clear()
+        self._wake.set()
+        return gen
+
+    def current(self, gen: int) -> bool:
+        with self._lock:
+            return self._gen == gen
+
+    def adopt(self, gen: int, loop: clips.Loop, error: str | None = None) -> None:
+        """Play `loop` behind the frame submitted as `gen`, or show `error`, unless something newer has arrived."""
+        with self._lock:
+            if self._gen != gen:
+                return
+            if error is not None:
+                self.status.error = error
+                return
+            self._loop = loop
+            self._next = 0
+            self._due = 0.0
         self._wake.set()
 
     def cancel(self) -> None:
         """Drop whatever this screen has waiting, including a frame held for a retry."""
         with self._lock:
             self._job = None
+            self._loop = ()
             self._gen += 1
             self.status.error = None
             self._idle.set()
@@ -264,12 +290,19 @@ class ScreenWorker:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            self._wake.wait(0.5)
+            with self._lock:
+                wait = None
+                if self._loop and self._job is None:
+                    wait = max(0.0, self._due - self._clock())
+            self._wake.wait(wait if wait is not None else 0.5)
             self._wake.clear()
             if self._stop.is_set():
                 break
             with self._lock:
                 jpeg, self._job = self._job, None
+                if jpeg is None and self._loop and self._clock() >= self._due:
+                    jpeg = self._loop[self._next][0]
+                    self._idle.clear()
                 gen = self._gen
                 if jpeg is None:
                     self._idle.set()
@@ -283,10 +316,17 @@ class ScreenWorker:
                 self._stop.wait(min(wait, 0.5))
                 self._wake.set()
                 continue
+            started = self._clock()
             ok = self._send(jpeg, gen)
             with self._lock:
                 if not ok and self._gen == gen:  # retried after the back-off, unless replaced or cancelled
                     self._job = jpeg
+                    self._wake.set()
+                elif self._loop and self._gen == gen:
+                    # Never catch up in bursts after slow USB or a retry.
+                    self._due = started + self._loop[self._next][1] / clips.FPS
+                    self._next = (self._next + 1) % len(self._loop)
+                    self._wake.set()
                 if self._job is None or (not ok and self._gen == gen):  # a held retry is not work in flight
                     self._idle.set()
 
@@ -413,11 +453,13 @@ class ScreenManager:
                 # Decode every picture before changing anything, so a bad file changes no screen.
                 pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
             frames = {}
+            clips_to_play = {}
             if mode == "photo":
-                frames = {
-                    w.status.serial: self._card(w).photo(pictures[w.status.serial], self._placements[w.status.serial])
-                    for w in targets
-                }
+                for w in targets:
+                    serial = w.status.serial
+                    frames[serial], clips_to_play[serial] = self._placed(
+                        w, pictures[serial], self._images[serial], self._image_ids[serial], self._placements[serial]
+                    )
             elif mode == "identify":
                 frames = {w.status.serial: self._card(w).identify(w.status.label, w.status.serial, w.status.index) for w in targets}
             elif mode == "stats":
@@ -427,15 +469,18 @@ class ScreenManager:
                 if mode == "off":
                     w.cancel()
                 else:
-                    w.submit(frames[w.status.serial])
+                    gen = w.submit(frames[w.status.serial])
+                    if clips_to_play.get(w.status.serial):
+                        self._play(w, gen, clips_to_play[w.status.serial], self._placements[w.status.serial])
 
     def set_pick(self, serial: str, image_id: str | None = None, placement: Placement | None = None, *,
-                 keep_image: bool = False) -> None:
+                 keep_image: bool = False, show: bool = False) -> None:
         """Choose the library picture `image_id` and its `placement` for one screen, and save that choice.
 
         `keep_image` keeps the picture the screen has (a file from --image or state/screens.toml too)
         and changes only where it sits. A screen showing Photo gets the new frame at once, through the
         same latest-only slot as any other card; any other screen just keeps the choice for its next Photo.
+        `show` also selects Photo on this one serial, in the same operation as the pick.
         Nothing changes, on screen or on disk, if the picture cannot be read or the choice cannot be saved.
         """
         if self.library is None:
@@ -452,11 +497,40 @@ class ScreenManager:
                     raise ValueError("name a library picture (image), or keep the screen's own")
                 path = self.library.path(image_id)
             picture = self._photo(path)
-            frame = self._card(w).photo(picture, placement) if w.status.mode == "photo" else None
+            playing = show or w.status.mode == "photo"
+            if playing:
+                frame, clip = self._placed(w, picture, path, image_id, placement)
             self.library.save_pick(serial, image_id, placement)
             self._images[serial], self._image_ids[serial], self._placements[serial] = path, image_id, placement
-            if frame is not None:
-                w.submit(frame)
+            if playing:
+                w.status.mode = "photo"
+                gen = w.submit(frame)
+                if clip:
+                    self._play(w, gen, clip, placement)
+
+    def _placed(self, worker, picture, path, image_id, placement):
+        """The frame to show now, and the clip file to loop behind it (None for a still)."""
+        clip = path.with_suffix(".zip")
+        return self._card(worker).photo(picture, placement), clip if image_id and clip.is_file() else None
+
+    def _play(self, worker, gen: int, clip, placement) -> None:
+        """Render the whole loop off the caller's thread and manager lock, then start it behind the shown frame."""
+        threading.Thread(
+            target=self._render_loop, args=(worker, gen, clip, placement),
+            name=f"podle-clip-{worker.status.serial[-4:]}", daemon=True,
+        ).start()
+
+    def _render_loop(self, worker, gen: int, clip, placement) -> None:
+        try:
+            loop = clips.render(
+                clip, self._card_factory(), placement,
+                alive=lambda: not self._stop.is_set() and worker.current(gen),
+            )
+        except Exception as e:
+            worker.adopt(gen, (), error=f"clip: {type(e).__name__}: {e}")
+            return
+        if loop:
+            worker.adopt(gen, loop)
 
     def preview(self, serial: str, image_id: str | None = None, placement: Placement | None = None) -> bytes:
         """The JPEG `serial` would get in Photo mode with this picture and placement. Sends nothing.
@@ -477,7 +551,8 @@ class ScreenManager:
             picture = self._photo(path)
             if self._preview_card is None:
                 self._preview_card = self._card_factory()
-            return self._preview_card.photo(picture, placement or self._placements[serial])
+            placement = placement or self._placements[serial]
+            return self._preview_card.photo(picture, placement)
 
     def _photo(self, path):
         image = self._photos.get(path)
