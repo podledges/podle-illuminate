@@ -7,11 +7,13 @@ Dry-run transports only; nothing opens USB.
 
 import hashlib
 import http.client
+import io
 import json
 import posixpath
 import re
 import shlex
 import socket
+import tempfile
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -159,6 +161,23 @@ def test_a_bad_request_is_refused_with_the_reason(site, path, body, message):
     status, answer = ask(site, "POST", f"/api/ha/screens/{path}", body)
     assert status == 400 and message in answer["error"]
     assert not site.rec.made and site.lib.pictures() == []
+
+
+def test_an_upload_over_the_pixel_limit_is_refused_with_its_size_and_the_limit(site):
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("1", (8001, 8001)).save(out, "PNG")
+    status, answer = ask(site, "POST", "/api/ha/screens/upload?name=big.png", out.getvalue())
+    assert status == 400 and "8001x8001" in answer["error"] and "64000000" in answer["error"]
+
+
+def test_a_damaged_clip_is_refused_without_the_decoders_own_text(site):
+    pytest.importorskip("av")
+    data = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"junk" * 64
+    status, answer = ask(site, "POST", "/api/ha/screens/upload?name=broken.mp4", data)
+    assert status == 400 and "could not be read" in answer["error"]
+    assert not any(private in answer["error"] for private in ("Errno", tempfile.gettempdir(), "/", "\\"))
 
 
 # --- the trust boundary --------------------------------------------------------------------------

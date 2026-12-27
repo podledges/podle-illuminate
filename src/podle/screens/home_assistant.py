@@ -17,21 +17,18 @@ import secrets
 import sys
 from pathlib import Path
 
+from podle.screens import Refused
+
 KEY_FILE = "podle_illuminate_screens.header"  # in state/, and under the same name in Home Assistant
 KEY_BYTES = 32
 _HEADER = re.compile(r"Authorization: (Bearer [A-Za-z0-9_-]{32,})\s*\Z")
-_PRIVATE = re.compile(r"[\\/]|[0-9A-Fa-f]{8,}")  # a path, a USB serial or a library id
 SCREEN_ERROR = "the PC could not show it; the control site there says why"
 PC_ERROR = "the PC could not do that; its `illuminate serve` window says why"
 
 
-class Refused(ValueError):
-    """A refusal written for Home Assistant: fixed words, names and what the caller sent."""
-
-
 def public_error(e: Exception) -> str:
-    """What Home Assistant is told about `e`. Anything that may hold private detail stays on this PC."""
-    if isinstance(e, Refused) or (isinstance(e, ValueError) and not _PRIVATE.search(str(e))):
+    """What Home Assistant is told about `e`: a `Refused` reason as it is; any other stays on this PC."""
+    if isinstance(e, Refused):
         return str(e)
     print(f"home assistant screens: {type(e).__name__}: {e}", file=sys.stderr)
     return PC_ERROR
