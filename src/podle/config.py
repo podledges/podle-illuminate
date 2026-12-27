@@ -133,6 +133,14 @@ def fan_id(label: str) -> str:
     return slug
 
 
+def device_id(device: "Device") -> str:
+    """'24-pin strimer' -> '24-pin-strimer'. The id the API and Home Assistant address one device by."""
+    slug = re.sub(r"[^a-z0-9]+", "-", device.name.lower()).strip("-")
+    if not slug:
+        raise ValueError(f"device name {device.name!r} has no letters or digits to make an id from")
+    return slug
+
+
 @dataclass(eq=False)
 class Device:
     """One wireless device. LEDs are split into equal segments (fans or strimer rows).
@@ -229,6 +237,9 @@ def load_devices(path: Path | None = None) -> list[Device]:
     names = [d.name for d in devices]
     if len(set(names)) != len(names):
         raise ValueError(f"{path}: duplicate device names")
+    dids = [device_id(d) for d in devices]
+    if len(set(dids)) != len(dids):
+        raise ValueError(f"{path}: two devices share an id; give every device a name of its own")
     ids = [fan_id(label) for d in devices for label in d.fan_labels()]
     if len(set(ids)) != len(ids):
         raise ValueError(f"{path}: two fans share an id; give every fan its own label")

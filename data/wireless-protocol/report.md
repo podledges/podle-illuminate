@@ -2,6 +2,14 @@
 
 Findings about how L-Connect 3 (v2.1.29) drives the wireless devices. Newest first.
 
+## 2026-12-25: the registry file exists only while L-Connect's device lock is on
+- `slv3\config\savedDevices.config` is written only by `RFController.LockDevice(true)` ("Lock bound devices" in L-Connect) and deleted by `LockDevice(false)`.
+- `MasterDevice` calls `LockDevice(false)` itself when its locked list holds no device on the current master.
+  On 2026-12-22T07:10:58Z the dongle re-enumerated, briefly reported master `01:18:cc:e5:66:e4` (an unused dongle) instead of `d6:13:7e:72:ab:3c`, and the file was deleted.
+- The bindings survive it: L-Connect keeps driving all six devices, and only the file is gone.
+- L-Connect re-applies its whole lighting state every few seconds (`reapplyCurrentLighting`, median 5 s apart), uploading the profile's effect and then a static colour to the fan groups and pump; that alternation is what looks like two programs fighting.
+- Detail and evidence: `data/ha-control-cyberpunk-2026-12-25/report.md`.
+
 ## 2026-12-16: RX status reply parser, offline only (`src/podle/wireless/status.py`)
 - Built from `MasterDevice.RefreshList` and `GetDev`; no device was opened and no request was sent.
 - Request `[0x10, pages, 0, 0]` padded to 64 bytes; bytes 2-3 stay zero because they ask the receiver to sync fan PWM.

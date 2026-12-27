@@ -6,11 +6,13 @@ the static site from `podle.web` and a small API.
     GET  /                 the site (podle/web/index.html)
     GET  /site.css         built styles (see web/)
     GET  /api/profiles     every profile with its rendered palette ({name: "#RRGGBB"}), for the tiles
-    GET  /api/state        active profile, live colours, power, masters, fans, wireless status, read-only cooling
-                           replay (docs/cooling.md), selectable profile slugs
+    GET  /api/state        active profile, live colours, power, masters, light switches, fans, wireless status,
+                           read-only cooling replay (docs/cooling.md), selectable profile slugs
     POST /api/profile      {"slug": "sakura-frost"}
     POST /api/power        {"on": false}  black out / restore, keeping masters as they are
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
+    POST /api/lights       {"group": "strimer", "on": false} or {"device": "gpu-strimer", "brightness": 0.5}: one light
+                           switch, a group (device kind) or one device by id; on and brightness each optional
     POST /api/fans         {"fans": ["rear-lcd"], "color": "#FF0000", "brightness": 0.5}  hold those fans
                            {"fans": ["rear-lcd"], "release": true}  or {"release": true} for all of them
     POST /api/refresh      {}  re-read the run's registry source (`--registry`); answers with the state plus a "refresh"
@@ -346,6 +348,8 @@ class _SiteHandler(RefusingHandler, _Handler):
                 if "groups" in kw and not isinstance(kw["groups"], dict):
                     raise ValueError("groups must be an object")
                 ctl.set_masters(**kw)
+            elif path == "/api/lights":
+                ctl.set_light(body.get("group"), body.get("device"), body.get("on"), body.get("brightness"))
             elif path == "/api/refresh":
                 refresh = ctl.refresh_devices()
             elif path == "/api/fans":

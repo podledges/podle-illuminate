@@ -107,6 +107,13 @@
   .ctl { display: flex; flex-direction: column; gap: .5rem; }
   .ctl > span { display: flex; justify-content: space-between; font-size: .9rem; }
   .ctl output { font-family: var(--font-mono); font-size: .8rem; color: var(--color-secondary); }
+  /* Light switch row: an on/off toggle beside its slider, and why it is not driven underneath. */
+  .light-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; column-gap: .9rem; row-gap: .25rem; }
+  .light-row > .toggle { margin-bottom: -2px; }  /* centred on the 16px slider beside it */
+  .light-row .light-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .light-row .light-note { grid-column: 2; font-family: var(--font-mono); font-size: .7rem; color: var(--color-warning); }
+  .light-row .light-note:empty { display: none; }
+  .light-row.off .ctl { opacity: .55; }
   /* Palette swatch: a glowing chip over a hidden native colour input, name below. */
   .swatch {
     position: relative;

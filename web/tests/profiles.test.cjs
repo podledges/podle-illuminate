@@ -44,7 +44,7 @@ class Element {
   setPointerCapture() {}
   click() { if (!this.disabled) this.listeners.click(); }
   replaceChildren() { this.children = []; }
-  append(child) { this.children.push(child); child._parent = this; }
+  append(...children) { for (const child of children) { this.children.push(child); child._parent = this; } }
   focus() { this.focused = true; }
 }
 
@@ -74,6 +74,13 @@ async function page(list = [profile("first"), profile("second")], offline = fals
     el.dataset.screens = m[1];
     return el;
   });
+  // The group light switches carry no id either; the page finds them by data-light-group.
+  const groupToggles = [...html.matchAll(/<input[^>]*data-light-group="(\w+)"[^>]*>/g)].map((m) => {
+    const el = new Element();
+    el.dataset.lightGroup = m[1];
+    el.checked = true;
+    return el;
+  });
   const document = {
     activeElement: null,
     getElementById: (id) => elements[id],
@@ -82,7 +89,8 @@ async function page(list = [profile("first"), profile("second")], offline = fals
     querySelectorAll: (selector) => selector === ".profile" ? elements.profiles.children
       : selector === "#pal stop" ? stops
       : selector === ".fan" ? fanGroups()
-      : selector === "[data-screens]" ? screenButtons : [],
+      : selector === "[data-screens]" ? screenButtons
+      : selector === "[data-light-group]" ? groupToggles : [],
   };
   const response = (data, ok = true) => ({ ok, json: async () => data });
   vm.runInNewContext(script, {
@@ -110,6 +118,8 @@ async function page(list = [profile("first"), profile("second")], offline = fals
   return {
     elements, server, posts, gets, timers, document,
     screen: (mode) => screenButtons.find((b) => b.dataset.screens === mode),
+    groupToggle: (g) => groupToggles.find((t) => t.dataset.lightGroup === g),
+    lightRow: (id) => elements.lights.children.find((r) => r.dataset.light === id),
     sketch: () => stops.map((s) => s.attrs["stop-color"]),
     fans: fanGroups,
     fan: (id) => fanGroups().find((el) => el.dataset.fan === id),
@@ -1148,4 +1158,92 @@ test("wheel zoom updates the zoom slider even while it holds focus", async () =>
   p.elements["screens-face"].listeners.wheel({ deltaY: -100, clientX: 100, clientY: 100, preventDefault() {} });
   assert.equal(p.elements["screens-zoom"].value, 122);
   assert.equal(p.elements["screens-zoom"].parentElement.querySelector("output").textContent, "122");
+});
+
+// --- light switches ------------------------------------------------------------
+// GET /api/state's "lights", as Controller.state reports it: a fresh one per test.
+const lightState = (over = {}) => ({
+  groups: {
+    fans: { on: true, brightness: 1, devices: ["rear-fans", "bottom-fans"] },
+    strimer: { on: true, brightness: 1, devices: ["gpu-strimer"] },
+    pump: { on: true, brightness: 1, devices: [] },
+  },
+  devices: {
+    "rear-fans": { name: "rear fans", group: "fans", on: true, brightness: 1, unavailable: null },
+    "bottom-fans": { name: "bottom fans", group: "fans", on: true, brightness: 0.5, unavailable: "not bound in L-Connect (78:f3:ae:72:ab:3c)" },
+    "gpu-strimer": { name: "GPU strimer", group: "strimer", on: false, brightness: 1, unavailable: null },
+  },
+  ...over,
+});
+
+async function withLights(lights = lightState()) {
+  const p = await page();
+  p.server.state = { ...p.server.state, lights };
+  await p.poll();
+  return p;
+}
+
+test("every device the server names gets its own light row, with its switch and brightness", async () => {
+  const p = await withLights();
+  assert.deepEqual(p.elements.lights.children.map((r) => r.dataset.light), ["rear-fans", "bottom-fans", "gpu-strimer"]);
+  const [toggle, label, note] = p.lightRow("gpu-strimer").children;
+  assert.equal(toggle.checked, false);
+  assert.equal(label.children[1].value, 100);
+  assert.equal(note.textContent, "");
+  const bottom = p.lightRow("bottom-fans");
+  assert.equal(bottom.children[1].children[1].value, 50);
+  assert.equal(bottom.children[2].textContent, "not driven - not bound in L-Connect (78:f3:ae:72:ab:3c)");
+  assert.equal(bottom.classes.has("off"), true);
+});
+
+test("a poll with the same devices updates the rows instead of rebuilding them", async () => {
+  const p = await withLights();
+  const row = p.lightRow("rear-fans");
+  p.server.state.lights.devices["rear-fans"].on = false;
+  await p.poll();
+  assert.equal(p.lightRow("rear-fans"), row);
+  assert.equal(row.children[0].checked, false);
+});
+
+test("a device switch posts at once, and a brightness drag debounces into one /api/lights", async () => {
+  const p = await withLights();
+  const [toggle, label] = p.lightRow("rear-fans").children;
+  toggle.checked = false;
+  toggle.listeners.change();
+  assert.equal(p.posts.length, 1);
+  assert.deepEqual([p.posts[0].path, p.posts[0].body], ["/api/lights", { device: "rear-fans", on: false }]);
+  await p.reply(0, "first");
+
+  const range = label.children[1];
+  range.value = "30";
+  range.listeners.input();
+  range.value = "20";
+  range.listeners.input();
+  assert.equal(p.posts.length, 1, "a drag does not post per step");
+  for (const t of p.timers.values()) t.fn();
+  assert.deepEqual(p.posts[1].body, { device: "rear-fans", brightness: 0.2 });
+});
+
+test("a group switch posts its group, and a poll shows the server's word for it", async () => {
+  const p = await withLights();
+  p.groupToggle("strimer").checked = false;
+  p.groupToggle("strimer").listeners.change();
+  assert.deepEqual(p.posts[0].body, { group: "strimer", on: false });
+  p.server.state.lights.groups.strimer.on = false;
+  await p.reply(0, "first");
+  assert.equal(p.groupToggle("strimer").checked, false);
+  p.server.state.lights.groups.strimer.on = true;  // Home Assistant switched it back on
+  await p.poll();
+  assert.equal(p.groupToggle("strimer").checked, true);
+});
+
+test("a refused light change is reported and the server's state stands", async () => {
+  const p = await withLights();
+  const toggle = p.lightRow("rear-fans").children[0];
+  toggle.checked = false;
+  toggle.listeners.change();
+  await p.reply(0, "first", "unknown device 'rear-fans'");
+  assert.equal(p.elements["lights-error"].textContent, "unknown device 'rear-fans'");
+  await p.poll();
+  assert.equal(toggle.checked, true);
 });

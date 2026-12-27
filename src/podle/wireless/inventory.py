@@ -96,7 +96,7 @@ def read_vendor_files(root: Path | None = None) -> VendorFiles:
     config = root / "slv3" / "config"
     saved_path = config / "savedDevices.config"
     if not saved_path.is_file():
-        raise FileNotFoundError(f"no L-Connect registry at {saved_path}")
+        raise registry.missing_registry(saved_path)
     saved = registry.read_bounded(saved_path)
     out = VendorFiles(root=root, saved=saved)
     out.sources["savedDevices"] = SourceFile(str(saved_path), sha256(saved), len(saved))

@@ -109,12 +109,26 @@
         </label>
       </div>
 
+      <!-- Light switches mirror POST /api/lights, the same ones Home Assistant flips: a group, then each device in it. -->
       <div class="divider my-0 max-[359px]:h-auto max-[359px]:whitespace-normal max-[359px]:text-center text-xs font-mono opacity-60">per group · 100% = as the profile has it</div>
       <div class="grid gap-4">
-        <label class="ctl"><span>Fans <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="fans"></label>
-        <label class="ctl"><span>Strimers <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="strimer"></label>
-        <label class="ctl"><span>Pump ring <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="pump"></label>
+        <div class="light-row">
+          <input type="checkbox" class="toggle toggle-sm toggle-secondary" data-light-group="fans" aria-label="Fans on" checked>
+          <label class="ctl"><span>Fans <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="fans"></label>
+        </div>
+        <div class="light-row">
+          <input type="checkbox" class="toggle toggle-sm toggle-secondary" data-light-group="strimer" aria-label="Strimers on" checked>
+          <label class="ctl"><span>Strimers <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="strimer"></label>
+        </div>
+        <div class="light-row">
+          <input type="checkbox" class="toggle toggle-sm toggle-secondary" data-light-group="pump" aria-label="Pump ring on" checked>
+          <label class="ctl"><span>Pump ring <output></output></span><input type="range" class="range range-xs" min="0" max="100" value="100" data-unit="%" data-group="pump"></label>
+        </div>
       </div>
+
+      <div class="divider my-0 text-xs font-mono opacity-60">each light · from devices.toml</div>
+      <div class="grid gap-4" id="lights" aria-label="Each light on its own"></div>
+      <p class="text-xs font-mono text-error empty:hidden" id="lights-error" role="alert"></p>
 
       <!-- Per-fan holds: POST /api/fans paints the picked fans one colour until they are released. -->
       <div class="divider my-0 text-xs font-mono opacity-60">fans · picked in the case</div>
@@ -450,9 +464,81 @@
     }
     tintActive();
   }
+  // One row per device in devices.toml, built once per set of ids and then only updated, so a
+  // slider being dragged or a switch being flipped is never rebuilt under the pointer.
+  let lightsKey = null;
+  function showLights(lights) {
+    if (!lights) return;
+    for (const toggle of document.querySelectorAll("[data-light-group]")) {
+      const g = lights.groups[toggle.dataset.lightGroup];
+      if (g && !("group:" + toggle.dataset.lightGroup in want.lights)) toggle.checked = g.on;
+    }
+    const box = $("lights");
+    const ids = Object.keys(lights.devices);
+    const key = JSON.stringify(ids.map((id) => [id, lights.devices[id].name]));
+    if (key !== lightsKey) {
+      box.replaceChildren();
+      for (const id of ids) {
+        const row = document.createElement("div");
+        row.className = "light-row";
+        row.dataset.light = id;
+        const toggle = document.createElement("input");
+        toggle.type = "checkbox";
+        toggle.className = "toggle toggle-sm toggle-secondary";
+        toggle.setAttribute("aria-label", `${lights.devices[id].name} on`);
+        toggle.addEventListener("change", () => light({ device: id, on: toggle.checked }, 0));
+        const label = document.createElement("label");
+        label.className = "ctl";
+        const head = document.createElement("span");
+        const name = document.createElement("span");
+        name.className = "light-name";
+        name.textContent = lights.devices[id].name;
+        head.append(name, document.createElement("output"));
+        const range = document.createElement("input");
+        range.type = "range";
+        range.className = "range range-xs";
+        range.min = "0";
+        range.max = "100";
+        range.setAttribute("data-unit", "%");
+        range.setAttribute("aria-label", `${lights.devices[id].name} brightness`);
+        range.addEventListener("input", () => {
+          readout(range);
+          light({ device: id, brightness: range.value / 100 }, 80);
+        });
+        label.append(head, range);
+        const note = document.createElement("small");
+        note.className = "light-note";
+        row.append(toggle, label, note);
+        box.append(row);
+      }
+      lightsKey = key;
+    }
+    for (const row of box.children) {
+      const d = lights.devices[row.dataset.light];
+      const [toggle, label, note] = row.children;
+      const range = label.children[1];
+      if (!("device:" + row.dataset.light in want.lights)) toggle.checked = d.on;
+      if (range !== document.activeElement) {
+        range.value = Math.round(d.brightness * 100);
+        readout(range);
+      }
+      // The reason comes from the server (unbound, gone, an LED count that disagrees), so say it.
+      note.textContent = d.unavailable ? `not driven - ${d.unavailable}` : "";
+      row.classList.toggle("off", Boolean(d.unavailable));
+    }
+  }
+  // A light change waits in `want.lights` under its own key, so a quick flip and a drag on two
+  // lights both go out, while two drags on one light only send the newest.
+  function light(change, delay) {
+    const key = change.group ? "group:" + change.group : "device:" + change.device;
+    want.lights[key] = { ...(want.lights[key] || {}), ...change };
+    changed(delay, delay === 0);
+  }
+
   function show(state) {
     showProfile(state);
     showPalette(state.colors);
+    showLights(state.lights);
     if (want.power === null) $("power").checked = state.on;
     const m = state.masters;
     for (const input of document.querySelectorAll(".ctl input[data-master], .ctl input[data-group]")) {
@@ -870,9 +956,9 @@
   // A screen's picture or placement (pick) goes before a screen mode, so Photo shows the newest pick and Off still has the last word.
   // Profile clicks, the power switch and Save send immediately; sliders and swatches send at most every 80 ms while dragging.
   // Save is queued last, so a colour still waiting here is on the server before the file is written.
-  const want = { profile: null, refresh: null, power: null, masters: null, fans: null, picks: {}, screens: null, palette: null, save: null };
+  const want = { profile: null, refresh: null, power: null, masters: null, lights: {}, fans: null, picks: {}, screens: null, palette: null, save: null };
   const pending = () =>
-    want.profile || want.refresh || want.power !== null || want.masters || want.fans || Object.keys(want.picks).length || want.screens || want.palette || want.save;
+    want.profile || want.refresh || want.power !== null || want.masters || Object.keys(want.lights).length || want.fans || Object.keys(want.picks).length || want.screens || want.palette || want.save;
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
@@ -888,6 +974,11 @@
     else if (want.refresh) { [path, body] = ["/api/refresh", {}]; want.refresh = null; }
     else if (want.power !== null) { [path, body] = ["/api/power", { on: want.power }]; want.power = null; }
     else if (want.masters) { [path, body] = ["/api/masters", want.masters]; want.masters = null; }
+    else if (Object.keys(want.lights).length) {
+      const key = Object.keys(want.lights)[0];
+      [path, body] = ["/api/lights", want.lights[key]];
+      delete want.lights[key];
+    }
     else if (want.fans) { [path, body] = ["/api/fans", want.fans]; want.fans = null; }
     else if (Object.keys(want.picks).length) {
       const serial = Object.keys(want.picks)[0];
@@ -901,6 +992,7 @@
     inflight = true;
     if (path === "/api/profile") $("profile-error").textContent = "";
     if (path === "/api/fans") $("fan-error").textContent = "";
+    if (path === "/api/lights") $("lights-error").textContent = "";
     if (path === "/api/screens") $("screens-error").textContent = "";
     if (path === "/api/palette" || path === "/api/save") $("palette-error").textContent = "";
     try {
@@ -921,6 +1013,7 @@
       }
       if (path === "/api/refresh") $("refresh-note").textContent = `Could not re-read L-Connect: ${e.message}`;
       if (path === "/api/fans") $("fan-error").textContent = e.message;
+      if (path === "/api/lights") $("lights-error").textContent = e.message;
       if (path === "/api/screens") {
         $("screens-error").textContent = e.message;
         // A pick the server refused is not what the screen shows: go back to the server's word.
@@ -1040,6 +1133,9 @@
     want.power = $("power").checked;
     changed(0, true);
   });
+  for (const toggle of document.querySelectorAll("[data-light-group]")) {
+    toggle.addEventListener("change", () => light({ group: toggle.dataset.lightGroup, on: toggle.checked }, 0));
+  }
 
   poll();
   setInterval(poll, 3000);

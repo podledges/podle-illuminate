@@ -1881,3 +1881,168 @@ def test_serve_without_screens_drives_none(monkeypatch):
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless([]))
     monkeypatch.setattr("podle.cli._screen_manager", lambda *a, **kw: pytest.fail("screens started unasked"))
     assert main(["serve", "--duration", "0.01", "--port", "0"]) == 0
+
+
+# --- light switches (groups and single devices) -----------------------------------
+
+def test_a_group_or_device_switched_off_goes_dark_and_comes_back_at_its_brightness(devices):
+    m = Masters(devices)
+    frames = {d.name: np.full((d.led_count, 3), 200, np.uint8) for d in devices}
+    m.set_light(group="strimer", brightness=0.5)
+    m.set_light(group="strimer", on=False)
+    m.apply(frames)
+    for d in devices:
+        assert (frames[d.name] == (0 if d.kind == "strimer" else 200)).all(), d.name
+
+    for f in frames.values():
+        f.fill(200)
+    m.set_light(group="strimer", on=True)
+    m.apply(frames)
+    for d in devices:
+        assert (frames[d.name] == (100 if d.kind == "strimer" else 200)).all(), d.name
+
+    for f in frames.values():
+        f.fill(200)
+    m.set_light(device="gpu-strimer", on=False)
+    m.set_light(device="bottom-fans", brightness=0.25)
+    m.apply(frames)
+    assert (frames["GPU strimer"] == 0).all()
+    assert (frames["24-pin strimer"] == 100).all()
+    assert (frames["bottom fans"] == 50).all()
+    assert (frames["rear fans"] == 200).all()
+
+
+def test_a_light_switch_never_outlasts_the_power_switch(devices):
+    m = Masters(devices)
+    frames = {d.name: np.full((d.led_count, 3), 200, np.uint8) for d in devices}
+    m.set_light(device="hs-ii-s1", on=True, brightness=1.0)
+    m.set_power(False)
+    m.apply(frames)
+    assert all((f == 0).all() for f in frames.values())
+
+
+def test_every_device_in_devices_toml_has_a_light_switch(devices):
+    lights = Masters(devices).lights({"bottom fans": "not bound in L-Connect (78:f3:ae:72:ab:3c)"})
+    assert set(lights["groups"]) == {"fans", "strimer", "pump"}
+    assert {i: d["name"] for i, d in lights["devices"].items()} == {
+        "rear-fans": "rear fans", "side-fans": "side fans", "gpu-strimer": "GPU strimer",
+        "bottom-fans": "bottom fans", "24-pin-strimer": "24-pin strimer", "hs-ii-s1": "HS II S1",
+    }
+    assert lights["groups"]["strimer"]["devices"] == ["gpu-strimer", "24-pin-strimer"]
+    assert lights["devices"]["bottom-fans"]["unavailable"].startswith("not bound")
+    assert lights["devices"]["rear-fans"] == {
+        "name": "rear fans", "group": "fans", "on": True, "brightness": 1.0, "unavailable": None,
+    }
+
+
+@pytest.mark.parametrize("kw", [
+    {},
+    {"on": True},
+    {"group": "fans"},
+    {"group": "keyboard", "on": True},
+    {"device": "no-such-device", "on": True},
+    {"group": "fans", "device": "rear-fans", "on": True},
+    {"group": "fans", "on": 1},
+    {"group": "fans", "on": "off"},
+    {"group": "fans", "brightness": "half"},
+    {"group": "fans", "brightness": True},
+    {"group": "fans", "brightness": float("nan")},
+])
+def test_a_light_switch_refuses_what_it_cannot_mean(devices, kw):
+    m = Masters(devices)
+    with pytest.raises(ValueError):
+        m.set_light(**kw)
+    assert m.lights() == Masters(devices).lights()
+
+
+def test_a_reader_of_the_light_switches_is_never_edited_underneath_it(devices):
+    m = Masters(devices)
+    groups, on, devs = m.groups, m.groups_on, m.devices_on
+    m.set_light(group="fans", on=False, brightness=0.3)
+    m.set_light(device="gpu-strimer", on=False)
+    m.set(groups={"pump": 0.2})
+    assert groups == {"fans": 1.0, "strimer": 1.0, "pump": 1.0}
+    assert on == {"fans": True, "strimer": True, "pump": True}
+    assert all(devs.values())
+
+
+def test_api_lights_switches_one_group_and_one_device(site):
+    ctl = site.controller
+    status, body = request(site, "POST", "/api/lights", {"group": "strimer", "on": False})
+    state = json.loads(body)
+    assert status == 200 and state["lights"]["groups"]["strimer"]["on"] is False
+    ctl.engine.tick(1.0)
+    frames = ctl.engine.frames
+    assert not frames["GPU strimer"].any() and not frames["24-pin strimer"].any()
+    assert frames["rear fans"].any()
+
+    status, body = request(site, "POST", "/api/lights", {"device": "rear-fans", "brightness": 0.4})
+    state = json.loads(body)
+    assert status == 200 and state["lights"]["devices"]["rear-fans"]["brightness"] == 0.4
+    status, body = request(site, "GET", "/api/state")
+    assert json.loads(body)["lights"]["groups"]["strimer"]["on"] is False
+
+
+@pytest.mark.parametrize("body", [
+    {},
+    {"group": "keyboard", "on": False},
+    {"device": "no-such-device", "on": False},
+    {"device": ["rear-fans"], "on": False},
+    {"group": "fans", "on": "false"},
+])
+def test_api_lights_rejects_bad_input(site, body):
+    status, _ = request(site, "POST", "/api/lights", body)
+    assert status == 400
+
+
+def test_a_light_switch_reaches_the_wireless_loop(devices):
+    """A Home Assistant switch is only real if the uploaded loop goes dark, not just the preview."""
+    ctl, _ = make_controller(devices)
+    ctl.switch("cyberpunk")
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
+    ctl.attach_wireless(w)
+    uploads = {}
+    stub_encode(w, uploads)
+    w.open()
+    try:
+        ctl.set_light(group="strimer", on=False)
+        w.upload_current()
+        assert set(uploads) == {d.name for d in devices}
+        assert not uploads["GPU strimer"].any() and not uploads["24-pin strimer"].any()
+        assert uploads["bottom fans"].any() and uploads["HS II S1"].any()
+
+        # A profile switch renders its first loop off the engine thread: the switches hold there too.
+        ctl.set_light(device="bottom-fans", on=False)
+        uploads.clear()
+        ctl.switch("neon-runner")
+        assert set(uploads) == {d.name for d in devices}
+        assert not uploads["GPU strimer"].any() and not uploads["bottom fans"].any()
+        assert uploads["rear fans"].any() and uploads["HS II S1"].any()
+    finally:
+        w.close()
+        ctl.close()
+
+
+def test_cyberpunk_lights_and_moves_every_device_including_both_strimers(devices):
+    """The Cyberpunk profile drives every light in devices.toml - fans, both Strimers and the pump
+    ring - and every one of them visibly moves in the uploaded loop, music or not."""
+    ctl, _ = make_controller(devices)
+    ctl.switch("cyberpunk")
+    assert "targets" not in ctl.profile.wireless  # no target list: every device is driven
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
+    ctl.attach_wireless(w)
+    uploads = {}
+    stub_encode(w, uploads)
+    w.open()
+    try:
+        # A quiet room: the stub audio signal plays music, so silence it the way the real one reports it.
+        ctl.engine.signal_values.update(level=0.0, beat=0.0, bpm=0.0, bpm_conf=0.0, silent=1.0)
+        w.upload_current()
+        assert set(uploads) == {d.name for d in devices}
+        for name, loop in uploads.items():
+            lum = loop.astype(np.float32).mean(axis=2)
+            assert loop.max() >= 96, f"{name} is too dim to read as lit"
+            assert np.ptp(lum, axis=0).mean() >= 15, f"{name} barely changes over the loop"
+    finally:
+        w.close()
+        ctl.close()
