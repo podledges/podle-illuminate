@@ -1,0 +1,191 @@
+# PodleIlluminate's fan screens as a Home Assistant package: pick, play, stop, and add pictures and clips.
+# Install guide: docs/home-assistant.md in the repo, "The fan screens card".
+#
+# It needs podle_illuminate.yaml beside it, and the key file podle_illuminate_screens.header, which
+# `illuminate screens home-assistant` makes on the PC. Copy both into Home Assistant's packages folder.
+# Replace 192.168.1.20 with the Windows PC's LAN address, every occurrence.
+#
+# Nothing here names a screen or a picture: both lists come from the PC, by name.
+#
+# Entities this creates:
+#   select.podleilluminate_screen           the screen the card acts on
+#   select.podleilluminate_picture          the library picture or clip to play
+#   sensor.podleilluminate_screens          how many screens play, with what each one shows
+#   script.podleilluminate_screen_play      play a picture on a screen (default: the two picked above)
+#   script.podleilluminate_screen_stop      stop a screen (default: the one picked above)
+#   script.podleilluminate_screen_upload    add a file from Home Assistant's media folder to the library
+
+rest_command:
+  podle_illuminate_screens:
+    url: "http://192.168.1.20:8877/api/ha/screens"
+    headers: !include podle_illuminate_screens.header
+  podle_illuminate_screen_play:
+    url: "http://192.168.1.20:8877/api/ha/screens/play"
+    method: post
+    headers: !include podle_illuminate_screens.header
+    content_type: "application/json"
+    payload: '{{ {"screen": screen, "picture": picture} | to_json }}'
+  # Without `screen`, every screen stops.
+  podle_illuminate_screen_stop:
+    url: "http://192.168.1.20:8877/api/ha/screens/stop"
+    method: post
+    headers: !include podle_illuminate_screens.header
+    content_type: "application/json"
+    payload: '{{ ({"screen": screen} if screen is defined else {}) | to_json }}'
+
+shell_command:
+  # Home Assistant runs this without a shell. The quoting keeps any file name one argument, and curl
+  # reads the key from the file, so it is never on a command line.
+  podle_illuminate_screen_upload: >-
+    curl --silent --show-error --fail-with-body --globoff --max-time 55 --request POST
+    --header @/config/packages/podle_illuminate_screens.header
+    --header "Content-Type: application/octet-stream" --header "Expect:"
+    --upload-file '/media/{{ file | replace("'", "'\"'\"'") }}'
+    "http://192.168.1.20:8877/api/ha/screens/upload?name={{ file.split('/') | last | urlencode }}"
+
+template:
+  - triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        seconds: "/10"
+      - trigger: state
+        entity_id: sensor.podleilluminate_state
+        to: ~
+      - trigger: event
+        event_type: podle_illuminate_screens_changed
+    actions:
+      # Not asked while the PC is off, so its log stays quiet.
+      - if: "{{ has_value('sensor.podleilluminate_state') }}"
+        then:
+          - action: rest_command.podle_illuminate_screens
+            response_variable: reply
+            continue_on_error: true
+      - variables:
+          pc: "{{ reply.content if reply is defined and reply.status == 200 else {} }}"
+    sensor:
+      - name: "PodleIlluminate screens"
+        unique_id: podle_illuminate_screens
+        icon: mdi:monitor-multiple
+        availability: &available "{{ (pc.screens | default({})) | length > 0 }}"
+        state: "{{ pc.screens.values() | selectattr('mode', 'ne', 'off') | list | length }}"
+        attributes:
+          screens: "{{ pc.screens }}"
+          sending: "{{ pc.sending }}"
+    select:
+      - name: "PodleIlluminate screen"
+        unique_id: podle_illuminate_screen
+        icon: mdi:monitor
+        optimistic: true
+        availability: *available
+        options: "{{ pc.screens | list }}"
+        state: "{{ this.state if this.state in pc.screens else pc.screens | first }}"
+        select_option: []
+      - name: "PodleIlluminate picture"
+        unique_id: podle_illuminate_picture
+        icon: mdi:image-multiple
+        optimistic: true
+        availability: *available
+        options: "{{ pc.pictures }}"
+        state: "{{ this.state if this.state in pc.pictures else pc.pictures | first | default(none) }}"
+        select_option: []
+
+script:
+  podleilluminate_screen_play:
+    alias: "PodleIlluminate screen play"
+    icon: mdi:play
+    mode: queued
+    description: "Play a library picture or clip on one fan screen."
+    fields:
+      screen: &screen_field
+        name: Screen
+        description: "A screen by the name the PC gives it. Leave out for the one picked in select.podleilluminate_screen."
+        selector:
+          text:
+      picture:
+        name: Picture
+        description: "A library picture or clip by name. Leave out for the one picked in select.podleilluminate_picture."
+        selector:
+          text:
+    sequence:
+      - action: rest_command.podle_illuminate_screen_play
+        # One template for the whole of `data`: a name that looks like a number stays text.
+        data: >-
+          {{ {'screen': screen | default(states('select.podleilluminate_screen'), true),
+              'picture': picture | default(states('select.podleilluminate_picture'), true)} }}
+        response_variable: reply
+      - &screens_changed
+        event: podle_illuminate_screens_changed
+      - &report_refusal
+        if: "{{ reply.status != 200 }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              title: "PodleIlluminate screens"
+              message: "{{ reply.content.error | default('the PC answered ' ~ reply.status) }}"
+              notification_id: podle_illuminate_screens
+  podleilluminate_screen_stop:
+    alias: "PodleIlluminate screen stop"
+    icon: mdi:stop
+    mode: queued
+    description: "Stop one fan screen. It keeps its last frame until something else plays."
+    fields:
+      screen: *screen_field
+    sequence:
+      - action: rest_command.podle_illuminate_screen_stop
+        data: "{{ {'screen': screen | default(states('select.podleilluminate_screen'), true)} }}"
+        response_variable: reply
+      - *screens_changed
+      - *report_refusal
+  podleilluminate_screen_upload:
+    alias: "PodleIlluminate screen upload"
+    icon: mdi:upload
+    mode: queued
+    description: "Add a picture (JPEG, PNG, WebP) or clip (GIF, MP4, MOV) to the PC's library, ready to play."
+    fields:
+      media:
+        name: Picture or clip
+        description: "Pick a file under My media, or add one there first (20 MB at most)."
+        required: true
+        selector:
+          media:
+            accept:
+              - image/*
+              - video/*
+    sequence:
+      - variables:
+          root: "media-source://media_source/local/"
+      # Only files inside the media folder: a script can be called with anything.
+      - if: >-
+          {{ not media.media_content_id.startswith(root)
+             or '..' in media.media_content_id.split('/') }}
+        then:
+          - action: persistent_notification.create
+            data:
+              title: "PodleIlluminate screens"
+              message: "Pick a file from My media."
+              notification_id: podle_illuminate_screens
+          - stop: "not a file in the media folder"
+            error: true
+      - action: shell_command.podle_illuminate_screen_upload
+        data: "{{ {'file': media.media_content_id[root | length:]} }}"
+        response_variable: sent
+      - variables:
+          answer: "{{ sent.stdout | from_json(default={}) }}"
+      - if: "{{ sent.returncode != 0 or answer.added is not defined }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              title: "PodleIlluminate screens"
+              message: "Not added: {{ answer.error | default(sent.stderr, true) }}"
+              notification_id: podle_illuminate_screens
+          - stop: "the PC did not take the file"
+            error: true
+      - *screens_changed
+      - wait_template: "{{ answer.added in (state_attr('select.podleilluminate_picture', 'options') or []) }}"
+        timeout: 15
+        continue_on_timeout: false
+      - action: select.select_option
+        target:
+          entity_id: select.podleilluminate_picture
+        data: "{{ {'option': answer.added} }}"

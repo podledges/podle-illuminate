@@ -3,10 +3,13 @@
 The control site's picture library stays loopback-only (`docs/screens.md`). This command is a
 separate bind on this PC's Tailscale IPv4 address, never on every interface: it never shares
 `illuminate serve`'s socket, never drives lighting, and never answers without the per-launch secret
-in the URL.
+in the URL. `illuminate serve --screens --phone` runs the same page over the site's own screens.
 
 The secret lives only in that process. Restarting prints a new URL. The pages under `/p/<secret>/`
-are the only ones that can upload, preview, or pick; everything else 404s.
+are the only ones that can upload, preview, or pick; everything else 404s, except `/edit`.
+
+`/edit` is a fixed address for a button (the Home Assistant card's Edit / crop). It holds no secret:
+it asks Tailscale who is calling and sends only this PC owner's other devices on to the secret page.
 """
 
 from __future__ import annotations
@@ -121,7 +124,7 @@ function adopt(screen) {
 async function load() {
   const data = await api("state");
   state.screens = data.screens;
-  $("mode").textContent = data.sending ? "" : "Dry run: nothing is sent to the screens (restart with --send).";
+  $("mode").textContent = data.sending ? "" : "Dry run: nothing is sent to the screens.";
   $("serial").innerHTML = data.screens.map(s =>
     `<option value="${s.serial}">${s.label}</option>`).join("");
   adopt(data.screens[0]);
@@ -172,7 +175,7 @@ $("show").onclick = async () => {
     state.screens = next.screens;
     state.unsaved = false;
     const label = $("serial").selectedOptions[0]?.textContent || "the screen";
-    $("note").textContent = next.sending ? "Showing on " + label + "." : "Dry run: would show on " + label + " (restart with --send).";
+    $("note").textContent = next.sending ? "Showing on " + label + "." : "Dry run: would show on " + label + ".";
   } catch (e) { $("error").textContent = e.message; }
 };
 $("serial").onchange = async () => {
@@ -226,8 +229,21 @@ def tailscale_ipv4() -> str | None:
     return _tailnet_address(done.stdout.splitlines()[0]) if done.returncode == 0 and done.stdout.strip() else None
 
 
+def tailnet_owner(ip: str) -> int | None:
+    """The Tailscale user who owns the device at `ip`, or None: unknown, a tagged (ownerless) device, or no answer."""
+    exe = shutil.which("tailscale")
+    if exe is None:
+        return None
+    try:
+        done = subprocess.run([exe, "whois", "--json", ip], capture_output=True, encoding="utf-8", timeout=5, check=False)
+        who = json.loads(done.stdout) if done.returncode == 0 else {}
+        return None if who["Node"].get("Tags") else int(who["UserProfile"]["ID"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 class PhoneServer:
-    """HTTP server for `illuminate screens phone`. One process, one secret, one ScreenManager."""
+    """The phone page's HTTP server: one secret, one ScreenManager."""
 
     def __init__(self, manager, secret: str, host: str, port: int = 8878):
         self.manager = manager
@@ -240,6 +256,12 @@ class PhoneServer:
     def url(self) -> str:
         port = self._server.server_address[1] if self._server else self.port
         return f"http://{self.host}:{port}/p/{self.secret}/"
+
+    @property
+    def edit_url(self) -> str:
+        """The fixed address without the secret, for this PC owner's own Tailscale devices."""
+        port = self._server.server_address[1] if self._server else self.port
+        return f"http://{self.host}:{port}/edit"
 
     def open(self) -> None:
         self._server = _PhoneHTTPServer((self.host, self.port), _PhoneHandler)
@@ -271,6 +293,8 @@ class _PhoneHandler(RefusingHandler, BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if urlparse(self.path).path == "/edit":
+            return self._edit()
         path, query = self._under_secret()
         if path is None:
             return
@@ -326,6 +350,27 @@ class _PhoneHandler(RefusingHandler, BaseHTTPRequestHandler):
         except Exception as e:
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
         self._not_found()
+
+    def _edit(self) -> None:
+        """Send this PC owner's own Tailscale devices to the secret page; tell anyone else why not."""
+        phone = self.server.phone
+        peer = self.client_address[0]
+        why = None
+        if f"http://{self.headers.get('Host', '')}/edit" != phone.edit_url:  # another name could be DNS-rebound
+            why = f"open this page by its own address: {phone.edit_url}"
+        elif peer == phone.host:  # Home Assistant's server on this PC looks exactly like this PC
+            why = "this opens on your other Tailscale devices; on this PC, use the control site"
+        else:
+            owner = tailnet_owner(phone.host)
+            if owner is None or tailnet_owner(peer) != owner:
+                why = "only the Tailscale devices of this PC's owner can open this page"
+        if why is not None:
+            return self._reply(403, "text/plain; charset=utf-8", why.encode())
+        self.send_response(302)
+        self.send_header("Location", f"/p/{phone.secret}/")
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
 
     def _not_found(self) -> None:
         if self.command == "POST":
@@ -385,6 +430,7 @@ class _PhoneHandler(RefusingHandler, BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")  # `/edit` needs no secret, so no other site may frame the page
         self.end_headers()
         self.wfile.write(body)
 

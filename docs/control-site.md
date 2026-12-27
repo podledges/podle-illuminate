@@ -101,6 +101,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   - `POST /api/screens`: what the fan screens show (`off`, `photo`, `identify`, `stats`), with `illuminate serve --screens` (`docs/screens.md`).
     With `image` and `placement` it picks what one screen shows in Photo; `GET /api/screens/library`, `GET /api/screens/picture/<id>`, `GET /api/screens/preview`, `POST /api/screens/upload` and `POST /api/screens/library` (remove) serve the picture library and the round preview.
     All of them answer loopback clients only (`docs/screens.md`). A phone uses `illuminate screens phone` instead.
+  - `/api/ha/screens`: Home Assistant's own list, play, stop and upload, by name and only with its key (`docs/screens.md`).
   - `POST /api/palette`: live colour tweak (preview only, writes nothing).
   - `POST /api/save`: write the active profile's live palette to its file.
   - `POST /api/output`: preview or wireless.

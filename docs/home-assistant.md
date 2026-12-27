@@ -95,6 +95,62 @@ A profile is one action, so any script or scene can carry one:
 While the PC is off or not serving, the select is unavailable and Home Assistant skips the action without an error, so the rest of the script still runs.
 `continue_on_error` covers the moment between the PC going away and the next poll noticing, when the call itself fails.
 
+## The fan screens card
+
+A second package and a card pick a picture or clip from the PC's library, play it on a fan screen, stop it, and add new files, all inside the Home Assistant app.
+The card is made of Home Assistant's own cards: no HACS and no custom JavaScript.
+It names no screen and no picture; both lists come from the PC.
+
+### Install it
+
+1. On the PC, make the key: `.\.venv\Scripts\illuminate.exe screens home-assistant`.
+   It writes `state/podle_illuminate_screens.header` and prints the path, never the key.
+2. Copy that file and `integrations/home-assistant/podle_illuminate_screens.yaml` into Home Assistant's `packages` folder, beside `podle_illuminate.yaml`.
+   Replace `192.168.1.20` as before, every occurrence.
+   On Home Assistant OS the package's `/config` and `/media` paths are right as they are.
+3. Start the PC with the screens: `.\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser -Screens`.
+   It prints the `edit page` address.
+4. Restart Home Assistant.
+5. In a dashboard choose **Edit > Add card > Manual** and paste `integrations/home-assistant/podle_illuminate_screens_card.yaml`.
+   Replace `100.64.0.1` with the address from step 3; it stays the same across restarts.
+
+### Use it
+
+- **Play** shows the picked picture on the picked screen, and **Stop** stops that screen, which keeps its last frame.
+  Picking alone changes nothing on the PC.
+- **Upload** opens Home Assistant's own media picker.
+  For a new file: **Pick media > My media > Manage > Add media**, close that list, pick the file, then **Run**.
+  The PC adds it to its library and the card selects it.
+  Home Assistant lets only administrators add media, takes 20 MB at most, and keeps its own copy under My media.
+  The PC takes JPEG, PNG, WebP, GIF, MP4 and MOV; anything else is refused with a notification saying why.
+- **Edit / crop** opens the phone page, for placement, cropping, and files over 20 MB.
+  It works on your own devices with Tailscale on, not on the PC itself.
+  It opens with what each screen has now, so play a picture first, then choose its screen there.
+
+From a script or scene, name both, or leave either out for the card's pick:
+
+```yaml
+- action: script.podleilluminate_screen_play
+  data:
+    screen: <a name from select.podleilluminate_screen>
+    picture: <a name from select.podleilluminate_picture>
+- action: script.podleilluminate_screen_stop
+  data:
+    screen: <a name>
+```
+
+Two pictures with the same name stay apart: the newer one gets four characters of its id after the name.
+
+### What Home Assistant holds
+
+- **The key** is in the header file only.
+  It is in no entity, dashboard or log; Home Assistant administrators who can read its config folder can read it.
+- **The phone page's secret** never reaches Home Assistant.
+  The card holds only the fixed `/edit` address, and the PC asks Tailscale who is calling before it sends a device on to the secret page.
+- Every Home Assistant user can see the screen and picture names and run the scripts, as with any entity there.
+
+The full trust boundary is in `docs/screens.md`, "Who can do what".
+
 ## API contract the package relies on
 
 All endpoints are served by `illuminate serve` (see `src/podle/serve.py`).
@@ -106,6 +162,15 @@ All endpoints are served by `illuminate serve` (see `src/podle/serve.py`).
 | `POST /api/power` `{"on": true/false}` | the master light's on/off |
 | `POST /api/masters` `{"brightness": 0-1}` | the master light's brightness |
 | `POST /api/lights` `{"group": "strimer", "on": false}` or `{"device": "gpu-strimer", "brightness": 0.5}` | the group lights and the light script; name exactly one group or device, and give `on`, `brightness` (0-1), or both (`null` keeps what it has) |
+
+The fan screens package uses these, with the key on each request:
+
+| Endpoint | Used for |
+|---|---|
+| `GET /api/ha/screens` | `screens` (by name: `mode`, `picture`, `error`), `pictures` (names, newest first), `sending`. Polled every 10 s, and after each action. |
+| `POST /api/ha/screens/play` `{"screen": "...", "picture": "..."}` | Play; answers like the list |
+| `POST /api/ha/screens/stop` `{"screen": "..."}`, or `{}` for every screen | Stop; answers like the list |
+| `POST /api/ha/screens/upload?name=<file>` (raw bytes) | Upload; answers `{"added": "<name>"}` |
 
 `lights` in the state is:
 
@@ -124,9 +189,13 @@ Every POST answers with the resulting controller state, or `{"error": ...}` with
 `tests/test_home_assistant_package.py` checks the package against the API on every run: every endpoint it calls is served, every field it reads is returned, its file name is a valid package slug, and it names no profile or device.
 On 2026-12-25 the package also ran in Home Assistant 2026.12.3 against `illuminate serve --preview-only`, and every entity and the light script drove the PC as described above (`data/ha-control-cyberpunk-2026-12-25/report.md`).
 
+`tests/test_home_assistant_screens.py` does the same for the screens package and card.
+On 2026-12-27 both also ran in Home Assistant 2026.12.3 against `illuminate serve --preview-only --screens`: pick, play, stop and upload, from the card in a phone-sized browser.
+Not tried yet: the iPhone app itself, and the real screens.
+
 ## Exposure and security
 
-The API has no authentication; the PIN is planned separately (control-site issue #10).
+The API has no authentication, except the fan screens' own endpoints, which need their key; the PIN is planned separately (control-site issue #10).
 `--host 0.0.0.0` therefore means anyone on the home LAN can switch the PC's lighting.
 That is the intended scope: keep the port LAN-only, and never port-forward or tunnel it to the internet.
 Requests are only trusted when their `Host` is loopback or an IP literal, and any `Origin` they carry names that same host; this blocks DNS-rebinding and cross-site requests even on the LAN.

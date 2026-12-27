@@ -1,0 +1,56 @@
+# The fan screens card. Stock Home Assistant cards only: no HACS and no custom JavaScript.
+# Needs the podle_illuminate_screens.yaml package. Install guide: docs/home-assistant.md in the repo.
+#
+# In a dashboard: Edit > Add card > Manual, and paste this whole file. Replace 100.64.0.1 with the
+# address `illuminate serve --screens --phone` prints as "edit page". That address holds no secret.
+type: vertical-stack
+cards:
+  - type: entities
+    title: Fan screens
+    entities:
+      - entity: select.podleilluminate_screen
+        name: Screen
+      - entity: select.podleilluminate_picture
+        name: Picture or clip
+  - type: grid
+    columns: 4
+    square: false
+    cards:
+      - type: button
+        name: Play
+        icon: mdi:play
+        tap_action:
+          action: perform-action
+          perform_action: script.podleilluminate_screen_play
+      - type: button
+        name: Stop
+        icon: mdi:stop
+        tap_action:
+          action: perform-action
+          perform_action: script.podleilluminate_screen_stop
+      - type: button
+        name: Upload
+        icon: mdi:upload
+        entity: script.podleilluminate_screen_upload
+        show_state: false
+        tap_action:
+          action: more-info
+      - type: button
+        name: Edit / crop
+        icon: mdi:crop-rotate
+        tap_action:
+          action: url
+          url_path: http://100.64.0.1:8878/edit
+  - type: markdown
+    content: |
+      {% set screens = state_attr('sensor.podleilluminate_screens', 'screens') or {} %}
+      {%- if not screens %}
+      The fan screens are not running on the PC.
+      {%- endif %}
+      {%- for name, s in screens.items() %}
+      - **{{ name }}**: {{ s.error or ((s.picture or 'its own picture') if s.mode == 'photo' else 'stopped' if s.mode == 'off' else s.mode) }}
+      {%- endfor %}
+      {%- if screens and not state_attr('sensor.podleilluminate_screens', 'sending') %}
+
+      Dry run: nothing is sent to the screens.
+      {%- endif %}
