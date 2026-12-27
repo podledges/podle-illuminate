@@ -106,12 +106,12 @@ def test_play_stop_and_upload_by_name(site):
     names = [s.label for s in load_screens()]
     assert status == 200 and list(view["screens"]) == names and view["pictures"] == [sky]
 
-    status, view = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "frost sky"})
+    status, view = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": sky})
     idle(site.controller.screens)
     assert status == 200 and view["screens"]["rear LCD"] == {"mode": "photo", "picture": sky, "error": None}
     assert set(site.rec.made) == {REAR}  # one named screen, never the others
 
-    ask(site, "POST", "/api/ha/screens/play", {"screen": names[0], "picture": "frost sky"})
+    ask(site, "POST", "/api/ha/screens/play", {"screen": names[0], "picture": sky})
     _, view = ask(site, "POST", "/api/ha/screens/stop", {"screen": "rear LCD"})
     assert [view["screens"][n]["mode"] for n in (names[0], "rear LCD")] == ["photo", "off"]
     for body in ({}, {"screen": None}):
@@ -125,9 +125,9 @@ def test_playing_the_same_picture_keeps_its_crop_and_another_starts_at_the_defau
     first, second = site.lib.add(png(), "one.png"), site.lib.add(png(color=(1, 2, 3)), "two.png")
     crop = Placement(zoom=2, rotate=90)
     mgr.set_pick(REAR, first["id"], crop)
-    ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "one"})
+    ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": _named("one", png())})
     assert site.lib.picks()[REAR] == (first["id"], crop)
-    ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "two"})
+    ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": _named("two", png(color=(1, 2, 3)))})
     assert site.lib.picks()[REAR] == (second["id"], DEFAULT)
 
 
@@ -137,15 +137,15 @@ def test_a_full_name_keeps_meaning_that_picture_when_another_of_its_name_goes(si
     assert [ask(site, "POST", "/api/ha/screens/upload?name=IMG_1.png", d)[1]["added"] for d in data] == [old, new]
     assert ask(site, "GET", "/api/ha/screens")[1]["pictures"] == [new, old]
     status, answer = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "IMG_1"})
-    assert status == 400 and old in answer["error"] and new in answer["error"]
+    assert status == 400 and "no picture named" in answer["error"]
 
     older, newer = (hashlib.sha256(d).hexdigest()[:16] for d in data)
     site.lib.remove(older)
-    for name in (new, "IMG_1"):
-        status, view = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": name})
-        assert status == 200 and view["screens"]["rear LCD"]["picture"] == new
-        assert site.lib.picks()[REAR][0] == newer
-    assert ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": old})[0] == 400
+    status, view = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": new})
+    assert status == 200 and view["screens"]["rear LCD"]["picture"] == new
+    assert site.lib.picks()[REAR][0] == newer
+    for name in ("IMG_1", old):
+        assert ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": name})[0] == 400
 
 
 @pytest.mark.parametrize(("path", "body", "message"), [
@@ -178,6 +178,12 @@ def test_a_damaged_clip_is_refused_without_the_decoders_own_text(site):
     status, answer = ask(site, "POST", "/api/ha/screens/upload?name=broken.mp4", data)
     assert status == 400 and "could not be read" in answer["error"]
     assert not any(private in answer["error"] for private in ("Errno", tempfile.gettempdir(), "/", "\\"))
+
+
+def test_an_unreadable_upload_leaves_its_cause_on_the_pc(site, capsys):
+    status, answer = ask(site, "POST", "/api/ha/screens/upload?name=cut.png", png()[:-40])
+    assert status == 400 and "could not be read" in answer["error"] and "truncated" not in answer["error"]
+    assert "OSError" in (err := capsys.readouterr().err) and "truncated" in err
 
 
 # --- the trust boundary --------------------------------------------------------------------------
@@ -231,7 +237,8 @@ def test_from_the_lan_the_key_opens_these_endpoints_and_nothing_else(devices, tm
 
 def test_the_answers_hold_no_serial_id_or_path(site):
     pid = site.lib.add(png(), "a.png")["id"]
-    ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "a"})
+    play = {"screen": "rear LCD", "picture": _named("a", png())}
+    assert ask(site, "POST", "/api/ha/screens/play", play)[0] == 200
     text = json.dumps(ask(site, "GET", "/api/ha/screens")[1])
     assert pid not in text and str(site.lib.root) not in text
     assert not any(s.serial in text for s in load_screens())
@@ -252,7 +259,7 @@ def test_a_failure_tells_home_assistant_nothing_private(devices, tmp_path, capsy
     srv = _serve(devices, tmp_path, transport=Unplugged)
     try:
         pid = srv.lib.add(png(), "a.png")["id"]
-        play = {"screen": "rear LCD", "picture": "a"}
+        play = {"screen": "rear LCD", "picture": _named("a", png())}
         ask(srv, "POST", "/api/ha/screens/play", play)
         idle(srv.controller.screens)
         view = ask(srv, "GET", "/api/ha/screens")[1]
@@ -324,7 +331,7 @@ def test_every_command_in_the_package_works_against_the_api(site, package):
     assert {c["headers"]["Authorization"] for c in rest.values()} == {KEY}
     calls = {
         "podle_illuminate_screens": {},
-        "podle_illuminate_screen_play": {"screen": "rear LCD", "picture": "42"},
+        "podle_illuminate_screen_play": {"screen": "rear LCD", "picture": _named("42", gif())},
         "podle_illuminate_screen_stop": {"screen": "rear LCD"},
     }
     assert set(calls) == set(rest)
@@ -369,7 +376,7 @@ def test_the_entities_show_what_the_api_answers_and_keep_a_pick_that_still_exist
     site.lib.add(png(), "one.png")
     site.lib.add(png(color=(1, 2, 3)), "two.png")
     one, two = _named("one", png()), _named("two", png(color=(1, 2, 3)))
-    pc = poll(package, {}, ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "one"}))
+    pc = poll(package, {}, ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": one}))
     block = package["template"][0]
     sensor, (screen, picture) = block["sensor"][0], block["select"]
     assert render(sensor["state"], pc=pc) == 1

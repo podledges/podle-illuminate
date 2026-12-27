@@ -21,6 +21,7 @@ import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -229,7 +230,8 @@ class ScreenLibrary:
             thumb = _jpeg(_shrunk(stored, THUMB_SIDE), 85)
         except Refused:
             raise
-        except Exception:  # a decoder's own text can name this PC's temporary file
+        except Exception as e:  # a decoder's own text can name this PC's temporary file
+            print(f"screen library: {type(e).__name__}: {e}", file=sys.stderr)
             raise Refused("the picture or clip could not be read") from None
         with self._lock:
             index = self._index()

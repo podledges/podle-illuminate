@@ -91,17 +91,6 @@ def _find(items: dict[str, dict], name, what: str) -> dict:
     return items[name]
 
 
-def _picture(manager, name) -> dict:
-    """By lasting name, or by the bare name while only one picture has it."""
-    pictures = _pictures(manager)
-    named = [full for full, p in pictures.items() if p["name"] == name]
-    if named and name not in pictures:
-        if len(named) > 1:
-            raise Refused(f"more than one picture is named {name!r}: use {' or '.join(named)}")
-        return pictures[named[0]]
-    return _find(pictures, name, "picture")
-
-
 def view(manager) -> dict:
     """The screens and library by name: what each screen shows, and what can be played (newest first). Empty without screens."""
     if manager is None:
@@ -121,7 +110,7 @@ def view(manager) -> dict:
 
 def play(manager, screen, picture) -> None:
     serial = _find(_screens(manager.state()), screen, "screen")["serial"]
-    manager.play(serial, _picture(manager, picture)["id"])
+    manager.play(serial, _find(_pictures(manager), picture, "picture")["id"])
 
 
 def stop(manager, screen) -> None:
