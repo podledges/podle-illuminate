@@ -49,7 +49,7 @@ Nothing below changes that rule: Home Assistant and a phone each have a path of 
 | This PC | a loopback client address | everything: pictures, previews, placement, upload, removal |
 | Home Assistant | the key from `illuminate screens home-assistant`, on every request | list screens and pictures by name, play one picture on one screen, stop, add a file |
 | A phone on Tailscale | the secret in the phone page's URL | the phone page: upload, preview, place, show (below) |
-| Anyone else on the LAN | nothing | Off / Photo / Identify / Stats, as before; no names, pictures or uploads |
+| Anyone else on the LAN | nothing | Off / Photo / Identify / Stats, as before; no picture names, pictures or uploads |
 
 Home Assistant's four endpoints are under `/api/ha/screens` (`src/podle/screens/home_assistant.py`), on the control site's own port.
 - Without a key file they refuse everyone, so nothing opens until you make one.
@@ -57,7 +57,7 @@ Home Assistant's four endpoints are under `/api/ha/screens` (`src/podle/screens/
 - The key opens nothing else: `/api/screens/*` still refuses it from the LAN.
 - They answer with names only, never a picture, a USB serial, a whole library id or a path, and they cannot remove or place a picture.
   The names are the uploads' file names, so Home Assistant does learn those, each followed by the first eight characters of its library id.
-  An error that could hold private detail is replaced by one that says to look on the PC, where the detail is.
+  An error that could hold private detail is replaced by a general one, and the detail stays on the PC.
 - The key is `state/podle_illuminate_screens.header` (git-ignored), 256 random bits; `illuminate screens home-assistant --new` replaces it, and the old one stops working when `illuminate serve` restarts.
 - It travels as plain HTTP, like the rest of the API, so someone able to read the traffic between Home Assistant and the PC could copy it and do what that row says.
 

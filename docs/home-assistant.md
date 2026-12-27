@@ -1,7 +1,7 @@
 # Home Assistant integration
 
 PodleIlluminate shows up in Home Assistant as lights (everything, and each kind of LED), a profile select, a state sensor, and a script that switches any single light.
-Home Assistant talks to the control site's HTTP API over the LAN; nothing runs inside Home Assistant beyond the package YAML in `integrations/home-assistant/podle_illuminate.yaml`.
+Home Assistant talks to the control site's HTTP API over the LAN; nothing runs inside Home Assistant beyond the package YAML in `integrations/home-assistant/podle_illuminate.yaml`, plus the optional fan screens package and card (below).
 The companion profile for the Tuya "Pink Atmosphere" lamp script is `profiles/pink-nebula.toml`.
 
 The package names no profile and no device.

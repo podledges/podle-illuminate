@@ -41,7 +41,8 @@ the static site from `podle.web` and a small API.
     GET  /layout, /stream  device layout and live frames (as in the preview)
 
 Local-only by default. `illuminate serve --host 0.0.0.0` exposes the site and API to the LAN
-(for Home Assistant, see docs/home-assistant.md) with no authentication; the PIN is still #10.
+(for Home Assistant, see docs/home-assistant.md) with no authentication except the key on `/api/ha/screens`;
+the PIN is still #10.
 Requests are trusted only when their Host is a loopback name or - on a LAN bind - an IP literal,
 which cannot be DNS-rebound, and any Origin they carry names that same host, so no other page on
 the LAN can post here.
