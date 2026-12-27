@@ -270,7 +270,7 @@ def cmd_screens_home_assistant(args) -> int:
     return 0
 
 
-def _start_phone(screens, port: int):
+def _start_phone(screens):
     """The phone page over `serve`'s own screens, or None with the reason printed: the lights never wait for it."""
     from podle.screens.phone import PhoneServer, new_secret, tailscale_ipv4
 
@@ -278,7 +278,7 @@ def _start_phone(screens, port: int):
     if host is None:
         print("  edit page -> off: `tailscale ip -4` reports no address; turn Tailscale on and restart", file=sys.stderr)
         return None
-    page = PhoneServer(screens, new_secret(), host=host, port=port)
+    page = PhoneServer(screens, new_secret(), host=host)
     try:
         page.open()
     except OSError as e:
@@ -409,7 +409,7 @@ def cmd_serve(args) -> int:
                 if ha_key is not None:
                     print("  home assistant -> can list, play, stop and add screen media with its key")
                 if args.phone:
-                    phone = _start_phone(ctl.screens, args.phone_port)
+                    phone = _start_phone(ctl.screens)
             if ctl.cooling is not None:
                 print(f"  cooling  -> replay of {ctl.cooling.name!r}, shown only; L-Connect still drives fans and pump")
             if args.open:
@@ -572,7 +572,6 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--phone", action="store_true",
                    help="with --screens: also run the phone page on this PC's Tailscale address, for the Home "
                         "Assistant card's Edit / crop button")
-    v.add_argument("--phone-port", type=int, default=8878, help="phone page port (default 8878)")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "

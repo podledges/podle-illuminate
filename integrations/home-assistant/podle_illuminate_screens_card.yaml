@@ -44,7 +44,10 @@ cards:
   - type: markdown
     content: |
       {% set screens = state_attr('sensor.podleilluminate_screens', 'screens') or {} %}
-      {%- if not screens %}
+      {%- set error = state_attr('sensor.podleilluminate_screens', 'error') %}
+      {%- if error %}
+      The PC refused Home Assistant: {{ error }}
+      {%- elif not screens %}
       The fan screens are not running on the PC.
       {%- endif %}
       {%- for name, s in screens.items() %}

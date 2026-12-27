@@ -25,13 +25,12 @@ rest_command:
     headers: !include podle_illuminate_screens.header
     content_type: "application/json"
     payload: '{{ {"screen": screen, "picture": picture} | to_json }}'
-  # Without `screen`, every screen stops.
   podle_illuminate_screen_stop:
     url: "http://192.168.1.20:8877/api/ha/screens/stop"
     method: post
     headers: !include podle_illuminate_screens.header
     content_type: "application/json"
-    payload: '{{ ({"screen": screen} if screen is defined else {}) | to_json }}'
+    payload: '{{ {"screen": screen} | to_json }}'
 
 shell_command:
   # Home Assistant runs this without a shell. The quoting keeps any file name one argument, and curl
@@ -40,7 +39,7 @@ shell_command:
     curl --silent --show-error --fail-with-body --globoff --max-time 55 --request POST
     --header @/config/packages/podle_illuminate_screens.header
     --header "Content-Type: application/octet-stream" --header "Expect:"
-    --upload-file '/media/{{ file | replace("'", "'\"'\"'") }}'
+    --upload-file '{{ "/dev/null/outside-media" if ".." in file.split("/") else "/media/" ~ file | replace("'", "'\"'\"'") }}'
     "http://192.168.1.20:8877/api/ha/screens/upload?name={{ file.split('/') | last | urlencode }}"
 
 template:
@@ -62,22 +61,34 @@ template:
             response_variable: reply
             continue_on_error: true
       - variables:
-          pc: "{{ reply.content if reply is defined and reply.status == 200 else {} }}"
+          code: "{{ reply.status if reply is defined else 0 }}"
+          since: "{{ state_attr('sensor.podleilluminate_screens', 'since') or now().timestamp() }}"
+          pc: >-
+            {{ reply.content if code == 200
+               else {'error': reply.content.error | default('the PC answered ' ~ code)} if code in [401, 403]
+               else {'screens': state_attr('sensor.podleilluminate_screens', 'screens'),
+                     'sending': state_attr('sensor.podleilluminate_screens', 'sending'),
+                     'pictures': state_attr('select.podleilluminate_picture', 'options'),
+                     'since': since}
+                    if state_attr('sensor.podleilluminate_screens', 'screens') and now().timestamp() - since < 25
+               else {} }}
     sensor:
       - name: "PodleIlluminate screens"
         unique_id: podle_illuminate_screens
         icon: mdi:monitor-multiple
-        availability: &available "{{ (pc.screens | default({})) | length > 0 }}"
-        state: "{{ pc.screens.values() | selectattr('mode', 'ne', 'off') | list | length }}"
+        availability: "{{ pc.screens | default({}) | length > 0 or pc.error is defined }}"
+        state: "{{ (pc.screens | default({})).values() | selectattr('mode', 'ne', 'off') | list | length }}"
         attributes:
-          screens: "{{ pc.screens }}"
-          sending: "{{ pc.sending }}"
+          screens: "{{ pc.screens | default({}) }}"
+          sending: "{{ pc.sending | default(false) }}"
+          error: "{{ pc.error | default(none) }}"
+          since: "{{ pc.since | default(none) }}"
     select:
       - name: "PodleIlluminate screen"
         unique_id: podle_illuminate_screen
         icon: mdi:monitor
         optimistic: true
-        availability: *available
+        availability: &available "{{ pc.screens | default({}) | length > 0 }}"
         options: "{{ pc.screens | list }}"
         state: "{{ this.state if this.state in pc.screens else pc.screens | first }}"
         select_option: []

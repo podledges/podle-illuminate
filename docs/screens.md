@@ -55,8 +55,9 @@ Home Assistant's four endpoints are under `/api/ha/screens` (`src/podle/screens/
 - Without a key file they refuse everyone, so nothing opens until you make one.
 - With one they check only the key, not the address: a VM behind NAT can look like this PC, so an address proves nothing here.
 - The key opens nothing else: `/api/screens/*` still refuses it from the LAN.
-- They answer with names only, never a picture, a USB serial, a library id or a path, and they cannot remove or place a picture.
-  The names are the uploads' file names, so Home Assistant does learn those.
+- They answer with names only, never a picture, a USB serial, a whole library id or a path, and they cannot remove or place a picture.
+  The names are the uploads' file names, so Home Assistant does learn those, each followed by the first eight characters of its library id.
+  An error that could hold private detail is replaced by one that says to look on the PC, where the detail is.
 - The key is `state/podle_illuminate_screens.header` (git-ignored), 256 random bits; `illuminate screens home-assistant --new` replaces it, and the old one stops working when `illuminate serve` restarts.
 - It travels as plain HTTP, like the rest of the API, so someone able to read the traffic between Home Assistant and the PC could copy it and do what that row says.
 

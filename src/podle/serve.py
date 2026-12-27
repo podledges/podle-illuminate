@@ -31,7 +31,7 @@ the static site from `podle.web` and a small API.
                                          to try another picture or placement); drawn as the sent frame is, sends nothing (loopback only)
     GET  /api/ha/screens                 the fan screens and library by name, for Home Assistant: {"sending", "screens", "pictures"}
     POST /api/ha/screens/play            {"screen": "<name>", "picture": "<name>"}  show that library item on that screen
-    POST /api/ha/screens/stop            {"screen": "<name>"}, or {} for every screen
+    POST /api/ha/screens/stop            {"screen": "<name>"}
     POST /api/ha/screens/upload?name=<file> raw bytes, as /api/screens/upload; answers {"added": "<name>"}.
                                          These four answer any client that sends the key from `illuminate screens
                                          home-assistant`, and nobody while there is no key; no picture bytes leave
@@ -304,7 +304,14 @@ class _SiteHandler(RefusingHandler, _Handler):
             screens = None if ctl.screens is None else ctl.screens_with_library()
             self._json(200, home_assistant.view(screens))
         except Exception as e:
-            self._json(500, {"error": f"{type(e).__name__}: {e}"})
+            self._fail(500, e)
+
+    def _fail(self, code: int, e: Exception) -> None:
+        if self.path.startswith("/api/ha/"):
+            message = home_assistant.public_error(e)
+        else:
+            message = f"{type(e).__name__}: {e}" if code == 500 else str(e)
+        self._json(code, {"error": message})
 
     def _upload(self, query: dict, ha: bool = False) -> None:
         """POST /api/screens/upload (and Home Assistant's): one picture's raw bytes, checked and stored under a content id.
@@ -328,11 +335,11 @@ class _SiteHandler(RefusingHandler, _Handler):
             finally:
                 body.close()
         except (KeyError, ValueError, TypeError) as e:
-            return self._json(400, {"error": str(e)})
+            return self._fail(400, e)
         except Exception as e:
-            return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+            return self._fail(500, e)
         if ha:
-            return self._json(200, {"added": home_assistant.name_of(screens, picture["id"])})
+            return self._json(200, {"added": home_assistant.name_of(picture)})
         self._json(200, {"picture": picture, "pictures": screens.library.pictures()})
 
     def _is_local(self) -> bool:
@@ -451,9 +458,9 @@ class _SiteHandler(RefusingHandler, _Handler):
         except Unread as e:
             return self._refuse(400, "application/json", json.dumps({"error": str(e)}).encode())
         except (KeyError, ValueError, TypeError, FileNotFoundError) as e:
-            return self._json(400, {"error": str(e)})
+            return self._fail(400, e)
         except Exception as e:  # e.g. a signal failed to start
-            return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+            return self._fail(500, e)
         state = self._state()
         self._json(200, state if refresh is None else {**state, "refresh": refresh})
 

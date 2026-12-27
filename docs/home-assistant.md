@@ -139,7 +139,12 @@ From a script or scene, name both, or leave either out for the card's pick:
     screen: <a name>
 ```
 
-Two pictures with the same name stay apart: the newer one gets four characters of its id after the name.
+Every picture is listed with the first eight characters of its id after its name, such as `frost sky (1a2b3c4d)`.
+Use that full name in scenes and scripts: it never changes, whatever else is added or removed.
+The bare name, `frost sky`, also works while only one picture has it.
+
+One or two missed polls change nothing on the card; after about half a minute without an answer it says the screens are not running, and the picks start afresh.
+A refused key is shown on the card in the PC's own words.
 
 ### What Home Assistant holds
 
@@ -167,10 +172,10 @@ The fan screens package uses these, with the key on each request:
 
 | Endpoint | Used for |
 |---|---|
-| `GET /api/ha/screens` | `screens` (by name: `mode`, `picture`, `error`), `pictures` (names, newest first), `sending`. Polled every 10 s, and after each action. |
+| `GET /api/ha/screens` | `screens` (by name: `mode`, `picture`, `error`), `pictures` (full names, newest first), `sending`. Polled every 10 s, and after each action. |
 | `POST /api/ha/screens/play` `{"screen": "...", "picture": "..."}` | Play; answers like the list |
-| `POST /api/ha/screens/stop` `{"screen": "..."}`, or `{}` for every screen | Stop; answers like the list |
-| `POST /api/ha/screens/upload?name=<file>` (raw bytes) | Upload; answers `{"added": "<name>"}` |
+| `POST /api/ha/screens/stop` `{"screen": "..."}` | Stop; answers like the list |
+| `POST /api/ha/screens/upload?name=<file>` (raw bytes) | Upload; answers `{"added": "<full name>"}` |
 
 `lights` in the state is:
 

@@ -14,11 +14,27 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import sys
 from pathlib import Path
 
 KEY_FILE = "podle_illuminate_screens.header"  # in state/, and under the same name in Home Assistant
 KEY_BYTES = 32
 _HEADER = re.compile(r"Authorization: (Bearer [A-Za-z0-9_-]{32,})\s*\Z")
+_PRIVATE = re.compile(r"[\\/]|[0-9A-Fa-f]{8,}")  # a path, a USB serial or a library id
+SCREEN_ERROR = "the PC could not show it; the control site there says why"
+PC_ERROR = "the PC could not do that; its `illuminate serve` window says why"
+
+
+class Refused(ValueError):
+    """A refusal written for Home Assistant: fixed words, names and what the caller sent."""
+
+
+def public_error(e: Exception) -> str:
+    """What Home Assistant is told about `e`. Anything that may hold private detail stays on this PC."""
+    if isinstance(e, Refused) or (isinstance(e, ValueError) and not _PRIVATE.search(str(e))):
+        return str(e)
+    print(f"home assistant screens: {type(e).__name__}: {e}", file=sys.stderr)
+    return PC_ERROR
 
 
 def key_path() -> Path:
@@ -28,7 +44,10 @@ def key_path() -> Path:
 
 
 def create_key(path: Path) -> None:
-    """Write a new key, replacing any old one, readable by this user only."""
+    """Write a new key, replacing any old one.
+
+    Mode 0600 keeps it to this user on POSIX. Windows ignores that, so there the folder's permissions protect it.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.unlink(missing_ok=True)
@@ -48,32 +67,42 @@ def load_key(path: Path) -> str | None:
     return m.group(1)
 
 
-def _by_name(items: list[dict], name: str, key: str) -> dict[str, dict]:
-    """`items` under names a person can pick from: a repeated name gets the start of that item's own id."""
-    out: dict[str, dict] = {}
-    for item in items:
-        label = item[name]
-        while label in out:
-            label = f"{label} ({item[key][-4:]})"
-        out[label] = item
-    return out
+def name_of(picture: dict) -> str:
+    """A picture's lasting name: no upload or removal of another picture changes it."""
+    return f"{picture['name']} ({picture['id'][:8]})"
 
 
 def _pictures(manager) -> dict[str, dict]:
-    # Oldest first, so a new upload never renames a picture a scene already plays.
-    return _by_name(manager.library.pictures()[::-1], "name", "id")
+    return {name_of(p): p for p in manager.library.pictures()}
 
 
 def _screens(state: dict) -> dict[str, dict]:
-    return _by_name(state["screens"], "label", "serial")
+    out: dict[str, dict] = {}
+    for screen in state["screens"]:
+        label = screen["label"]
+        while label in out:
+            label = f"{label} ({screen['index']})"
+        out[label] = screen
+    return out
 
 
 def _find(items: dict[str, dict], name, what: str) -> dict:
     if not isinstance(name, str) or not name:
-        raise ValueError(f"name the {what}")
+        raise Refused(f"name the {what}")
     if name not in items:
-        raise ValueError(f"no {what} named {name!r}")
+        raise Refused(f"no {what} named {name!r}")
     return items[name]
+
+
+def _picture(manager, name) -> dict:
+    """By lasting name, or by the bare name while only one picture has it."""
+    pictures = _pictures(manager)
+    named = [full for full, p in pictures.items() if p["name"] == name]
+    if named and name not in pictures:
+        if len(named) > 1:
+            raise Refused(f"more than one picture is named {name!r}: use {' or '.join(named)}")
+        return pictures[named[0]]
+    return _find(pictures, name, "picture")
 
 
 def view(manager) -> dict:
@@ -86,23 +115,17 @@ def view(manager) -> dict:
     return {
         "sending": state["sending"],
         "screens": {
-            name: {"mode": s["mode"], "picture": names.get(s["image"]), "error": s["error"]}
+            name: {"mode": s["mode"], "picture": names.get(s["image"]), "error": s["error"] and SCREEN_ERROR}
             for name, s in _screens(state).items()
         },
-        "pictures": list(pictures)[::-1],
+        "pictures": list(pictures),
     }
 
 
 def play(manager, screen, picture) -> None:
     serial = _find(_screens(manager.state()), screen, "screen")["serial"]
-    manager.play(serial, _find(_pictures(manager), picture, "picture")["id"])
+    manager.play(serial, _picture(manager, picture)["id"])
 
 
-def stop(manager, screen=None) -> None:
-    """Stop one screen, or every screen when none is named."""
-    serials = None if screen is None else [_find(_screens(manager.state()), screen, "screen")["serial"]]
-    manager.set_mode("off", serials)
-
-
-def name_of(manager, picture_id: str) -> str:
-    return next(name for name, p in _pictures(manager).items() if p["id"] == picture_id)
+def stop(manager, screen) -> None:
+    manager.set_mode("off", [_find(_screens(manager.state()), screen, "screen")["serial"]])

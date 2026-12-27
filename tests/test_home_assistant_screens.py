@@ -5,8 +5,10 @@ against what the real API answers. The trust boundary checked here is the one in
 Dry-run transports only; nothing opens USB.
 """
 
+import hashlib
 import http.client
 import json
+import posixpath
 import re
 import shlex
 import socket
@@ -20,7 +22,7 @@ from jinja2.nativetypes import NativeEnvironment
 
 pytest.importorskip("PIL")
 
-from podle.config import load_screens  # noqa: E402
+from podle.config import Screen, load_screens  # noqa: E402
 from podle.outputs.tl_lcd import ScreenManager  # noqa: E402
 from podle.screens import home_assistant, phone  # noqa: E402
 from podle.screens.library import ScreenLibrary  # noqa: E402
@@ -60,12 +62,16 @@ def package() -> dict:
     return yaml.load(PACKAGE.read_text(encoding="utf-8"), _Loader)
 
 
-def _serve(devices, tmp_path, key=KEY, host="127.0.0.1", screens=True):
+def _named(name: str, data: bytes) -> str:
+    return f"{name} ({hashlib.sha256(data).hexdigest()[:8]})"
+
+
+def _serve(devices, tmp_path, key=KEY, host="127.0.0.1", screens=True, transport=None, listed=None):
     ctl, preview = make_controller(devices)
     srv = SiteServer(ctl, preview, host=host, port=0, ha_key=key)
-    srv.lib, srv.rec = ScreenLibrary(tmp_path / "lib"), Recorder()
+    srv.lib, srv.rec = ScreenLibrary(tmp_path / "lib"), transport or Recorder()
     if screens:
-        ctl.screens = ScreenManager(load_screens(), send=True, transport_factory=srv.rec, library=srv.lib)
+        ctl.screens = ScreenManager(listed or load_screens(), send=True, transport_factory=srv.rec, library=srv.lib)
         ctl.screens.start()
     srv.open()
     return srv
@@ -92,21 +98,24 @@ def ask(srv, method, path, body=None, headers=HEADERS, ip="127.0.0.1"):
 
 def test_play_stop_and_upload_by_name(site):
     status, body = ask(site, "POST", "/api/ha/screens/upload?name=frost%20sky.png", png())
-    assert (status, body) == (200, {"added": "frost sky"})
+    sky = _named("frost sky", png())
+    assert (status, body) == (200, {"added": sky})
     status, view = ask(site, "GET", "/api/ha/screens")
     names = [s.label for s in load_screens()]
-    assert status == 200 and list(view["screens"]) == names and view["pictures"] == ["frost sky"]
+    assert status == 200 and list(view["screens"]) == names and view["pictures"] == [sky]
 
     status, view = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "frost sky"})
     idle(site.controller.screens)
-    assert status == 200 and view["screens"]["rear LCD"] == {"mode": "photo", "picture": "frost sky", "error": None}
+    assert status == 200 and view["screens"]["rear LCD"] == {"mode": "photo", "picture": sky, "error": None}
     assert set(site.rec.made) == {REAR}  # one named screen, never the others
 
     ask(site, "POST", "/api/ha/screens/play", {"screen": names[0], "picture": "frost sky"})
     _, view = ask(site, "POST", "/api/ha/screens/stop", {"screen": "rear LCD"})
     assert [view["screens"][n]["mode"] for n in (names[0], "rear LCD")] == ["photo", "off"]
-    _, view = ask(site, "POST", "/api/ha/screens/stop", {})
-    assert {s["mode"] for s in view["screens"].values()} == {"off"}
+    for body in ({}, {"screen": None}):
+        status, answer = ask(site, "POST", "/api/ha/screens/stop", body)
+        assert status == 400 and "name the screen" in answer["error"]
+    assert ask(site, "GET", "/api/ha/screens")[1]["screens"][names[0]]["mode"] == "photo"
 
 
 def test_playing_the_same_picture_keeps_its_crop_and_another_starts_at_the_default_fit(site):
@@ -120,11 +129,21 @@ def test_playing_the_same_picture_keeps_its_crop_and_another_starts_at_the_defau
     assert site.lib.picks()[REAR] == (second["id"], DEFAULT)
 
 
-def test_pictures_sharing_a_name_stay_apart_and_the_older_keeps_its_name(site):
-    added = [ask(site, "POST", "/api/ha/screens/upload?name=IMG_1.png", png(color=(n, 0, 0)))[1]["added"] for n in (9, 99)]
-    old, new = added
-    assert old == "IMG_1" and re.fullmatch(r"IMG_1 \([0-9a-f]{4}\)", new)
+def test_a_full_name_keeps_meaning_that_picture_when_another_of_its_name_goes(site):
+    data = [png(color=(n, 0, 0)) for n in (9, 99)]
+    old, new = (_named("IMG_1", d) for d in data)
+    assert [ask(site, "POST", "/api/ha/screens/upload?name=IMG_1.png", d)[1]["added"] for d in data] == [old, new]
     assert ask(site, "GET", "/api/ha/screens")[1]["pictures"] == [new, old]
+    status, answer = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "IMG_1"})
+    assert status == 400 and old in answer["error"] and new in answer["error"]
+
+    older, newer = (hashlib.sha256(d).hexdigest()[:16] for d in data)
+    site.lib.remove(older)
+    for name in (new, "IMG_1"):
+        status, view = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": name})
+        assert status == 200 and view["screens"]["rear LCD"]["picture"] == new
+        assert site.lib.picks()[REAR][0] == newer
+    assert ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": old})[0] == 400
 
 
 @pytest.mark.parametrize(("path", "body", "message"), [
@@ -199,6 +218,36 @@ def test_the_answers_hold_no_serial_id_or_path(site):
     assert not any(s.serial in text for s in load_screens())
 
 
+class Unplugged:
+    def __init__(self, serial):
+        self.serial = serial
+
+    def open(self):
+        raise RuntimeError(f"screen {self.serial} is not attached")
+
+    def close(self):
+        pass
+
+
+def test_a_failure_tells_home_assistant_nothing_private(devices, tmp_path, capsys):
+    srv = _serve(devices, tmp_path, transport=Unplugged)
+    try:
+        pid = srv.lib.add(png(), "a.png")["id"]
+        play = {"screen": "rear LCD", "picture": "a"}
+        ask(srv, "POST", "/api/ha/screens/play", play)
+        idle(srv.controller.screens)
+        view = ask(srv, "GET", "/api/ha/screens")[1]
+        assert view["screens"]["rear LCD"]["error"] and REAR not in json.dumps(view) and pid not in json.dumps(view)
+
+        (srv.lib.root / "picks.json").write_text("{")
+        status, answer = ask(srv, "POST", "/api/ha/screens/play", play)
+        assert status == 400 and answer["error"] and str(srv.lib.root) not in answer["error"]
+        assert str(srv.lib.root) in capsys.readouterr().err
+    finally:
+        srv.close()
+        srv.controller.close()
+
+
 def test_without_screens_the_list_is_empty_not_an_error(devices, tmp_path):
     srv = _serve(devices, tmp_path, screens=False)
     try:
@@ -265,7 +314,6 @@ def test_every_command_in_the_package_works_against_the_api(site, package):
         body = text(command["payload"], **data) if "payload" in command else None
         status, answer = ask(site, command.get("method", "get").upper(), urlparse(command["url"]).path, body, command["headers"])
         assert status == 200 and set(answer) == {"sending", "screens", "pictures"}, name
-    assert json.loads(text(rest["podle_illuminate_screen_stop"]["payload"])) == {}  # no screen: every screen
 
 
 @pytest.mark.parametrize("name", ["frost sky.png", "it's $(rm x) \"q\" `x` [1-3].png", "sub/été 100%&x=1.png", "a\\b.png"])
@@ -280,22 +328,89 @@ def test_an_upload_keeps_any_file_name_one_argument_and_the_key_off_the_command_
     assert status == 200 and answer["added"] in ask(site, "GET", "/api/ha/screens")[1]["pictures"]
 
 
+@pytest.mark.parametrize("name", ["../config/secrets.yaml", "sub/../../config/secrets.yaml", ".."])
+def test_the_upload_command_itself_reads_nothing_outside_the_media_folder(package, name):
+    command = package["shell_command"]["podle_illuminate_screen_upload"]
+    argv = shlex.split(text(command.split(" ", 1)[1], file=name))
+    path = posixpath.normpath(argv[argv.index("--upload-file") + 1])
+    assert path.startswith("/dev/null/")  # nothing can exist under a device file
+
+
+def poll(package, shown, reply=None, at=0.0):
+    """The package's own `variables` step, seeing the attributes `shown` and the rest_command's `reply`."""
+    seen = {"state_attr": lambda e, a: shown.get(a), "now": lambda: type("Now", (), {"timestamp": lambda self: at})()}
+    if reply is not None:
+        seen["reply"] = {"status": reply[0], "content": reply[1]}
+    for key, template in package["template"][0]["actions"][-1]["variables"].items():
+        seen[key] = render(template, **seen)
+    return seen["pc"]
+
+
 def test_the_entities_show_what_the_api_answers_and_keep_a_pick_that_still_exists(site, package):
     site.lib.add(png(), "one.png")
     site.lib.add(png(color=(1, 2, 3)), "two.png")
-    pc = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "one"})[1]
+    one, two = _named("one", png()), _named("two", png(color=(1, 2, 3)))
+    pc = poll(package, {}, ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": "one"}))
     block = package["template"][0]
     sensor, (screen, picture) = block["sensor"][0], block["select"]
     assert render(sensor["state"], pc=pc) == 1
-    assert {k: render(v, pc=pc) for k, v in sensor["attributes"].items()} == {"screens": pc["screens"], "sending": True}
+    attributes = {k: render(v, pc=pc) for k, v in sensor["attributes"].items()}
+    assert attributes == {"screens": pc["screens"], "sending": True, "error": None, "since": None}
     this = type("This", (), {"state": "unknown"})
     assert render(screen["options"], pc=pc) == list(pc["screens"])
     assert render(screen["state"], pc=pc, this=this) == list(pc["screens"])[0]
-    assert render(picture["options"], pc=pc) == pc["pictures"] == ["two", "one"]
-    assert render(picture["state"], pc=pc, this=this) == "two"
-    this.state = "one"
-    assert render(picture["state"], pc=pc, this=this) == "one"
+    assert render(picture["options"], pc=pc) == pc["pictures"] == [two, one]
+    assert render(picture["state"], pc=pc, this=this) == two
+    this.state = one
+    assert render(picture["state"], pc=pc, this=this) == one
     assert render(sensor["availability"], pc=pc) is True and render(sensor["availability"], pc={}) is False
+
+
+def test_a_missed_poll_keeps_the_lists_and_a_longer_silence_drops_them(package):
+    good = {"screens": {"attic": {"mode": "off", "picture": None, "error": None}}, "sending": True, "pictures": ["a", "b"]}
+    shown = {"screens": good["screens"], "sending": True, "options": good["pictures"]}
+    for reply in (None, (500, {"error": "x"})):
+        kept = poll(package, shown, reply, at=100.0)
+        assert kept == {**good, "since": 100.0}
+    assert poll(package, {**shown, "since": 100.0}, at=110.0) == {**good, "since": 100.0}
+    assert poll(package, {**shown, "since": 100.0}, at=130.0) == {}
+    assert poll(package, {}, at=100.0) == {}
+
+
+@pytest.mark.parametrize("key", [None, KEY])
+def test_a_refused_key_reaches_the_card_in_the_pcs_words(devices, tmp_path, package, key):
+    srv = _serve(devices, tmp_path, key=key)
+    try:
+        reply = ask(srv, "GET", "/api/ha/screens", headers={"Authorization": "Bearer old"})
+    finally:
+        srv.close()
+        srv.controller.close()
+    pc = poll(package, {"screens": {"attic": {}}}, reply)
+    block = package["template"][0]
+    sensor = block["sensor"][0]
+    assert render(sensor["availability"], pc=pc) is True and render(block["select"][0]["availability"], pc=pc) is False
+    attributes = {k: render(v, pc=pc) for k, v in sensor["attributes"].items()}
+    content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
+    shown = text(content, state_attr=lambda e, a: attributes[a])
+    assert reply[1]["error"] in shown and "not running" not in shown
+
+
+def test_the_lists_and_card_show_whatever_screens_the_pc_has(devices, tmp_path, package):
+    listed = [Screen("AAAA000011112222", "attic", index=1), Screen("BBBB000011112222", "porch", index=2)]
+    srv = _serve(devices, tmp_path, listed=listed)
+    try:
+        pc = poll(package, {}, ask(srv, "GET", "/api/ha/screens"))
+    finally:
+        srv.close()
+        srv.controller.close()
+    block = package["template"][0]
+    select = block["select"][0]
+    assert render(select["options"], pc=pc) == ["attic", "porch"]
+    assert render(select["state"], pc=pc, this=type("This", (), {"state": "unknown"})) == "attic"
+    attributes = {k: render(v, pc=pc) for k, v in block["sensor"][0]["attributes"].items()}
+    content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
+    shown = text(content, state_attr=lambda e, a: attributes[a])
+    assert [line for line in shown.splitlines() if line.startswith("- ")] == ["- **attic**: stopped", "- **porch**: stopped"]
 
 
 def test_the_scripts_default_to_the_picked_screen_and_picture(package):
@@ -348,16 +463,9 @@ def test_the_card_uses_stock_cards_and_only_what_the_package_creates(site, packa
 
     content = card["cards"][-1]["content"]
     pc = ask(site, "GET", "/api/ha/screens")[1]
-    shown = text(content, state_attr=lambda e, a: pc[a])
+    shown = text(content, state_attr=lambda e, a: pc.get(a))
     assert [line for line in shown.splitlines() if line.startswith("- ")] == [f"- **{n}**: stopped" for n in pc["screens"]]
     assert "not running" in text(content, state_attr=lambda e, a: None)
-
-
-def test_the_package_and_card_name_no_screen():
-    for path in (PACKAGE, CARD):
-        content = path.read_text(encoding="utf-8")
-        for screen in load_screens():
-            assert screen.serial not in content and screen.label not in content, path.name
 
 
 # --- the Edit / crop address ---------------------------------------------------------------------
@@ -438,13 +546,13 @@ def test_serve_runs_the_phone_page_over_its_own_screens(monkeypatch, capsys):
 
     class Page(phone.PhoneServer):
         def __init__(self, manager, *a, **k):
-            super().__init__(manager, *a, **k)
+            super().__init__(manager, *a, **k, port=0)
             pages.append(self)
 
     monkeypatch.setattr(phone, "PhoneServer", Page)
     monkeypatch.setattr(phone, "tailscale_ipv4", lambda: "127.0.0.1")
     base = ["serve", "--preview-only", "--duration", "0.01", "--port", "0"]
-    assert main([*base, "--screens", "--phone", "--phone-port", "0"]) == 0
+    assert main([*base, "--screens", "--phone"]) == 0
     out = capsys.readouterr().out
     assert re.search(r"edit page -> http://127\.0\.0\.1:\d+/edit", out) and "/p/" not in out
     assert len(pages) == 1 and pages[0]._server is None  # closed with the site
