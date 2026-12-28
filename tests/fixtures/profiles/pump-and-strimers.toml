@@ -1,6 +1,5 @@
-# Sakura Music on the HydroShift (ring + LCD) and both Strimers only. Fans stay on L-Connect's last effect.
-# Used by hardware test 2 (data/hardware-test-2/report.md).
-name = "Sakura HydroShift"
+# The pump and both Strimers only, with a pump LCD block: for tests of partial targets and the LCD.
+name = "Pump and Strimers"
 theme = "sakura_frost"
 signals = ["clock", "audio"]
 fps = 30

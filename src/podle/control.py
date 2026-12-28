@@ -2,7 +2,8 @@
 
 Changes are prepared on the caller's thread (load the profile, start any new signals), then installed on
 the engine thread between ticks via `Engine.call_soon`, so render never sees a half-swapped state.
-Profile requests queued behind the switch lock are newest-wins: stale requests are skipped before preparation.
+Profile and mode requests queued behind the switch lock are newest-wins, each among its own kind: a stale one is
+skipped before preparation.
 
 Two layers apply on top of any profile, in this order:
 - fan holds paint one fan, or any chosen handful, a flat colour, overwriting what the theme drew there;
@@ -25,6 +26,7 @@ from typing import Callable
 
 import numpy as np
 
+from podle import reactivity
 from podle.config import (
     Device,
     Profile,
@@ -38,7 +40,6 @@ from podle.config import (
 from podle.cooling.replay import disabled_state
 from podle.engine import Engine
 from podle.outputs.wireless import WirelessPartialUploadError
-from podle.reactions import compose, make_reaction
 from podle.screens import Refused
 from podle.signals import make_signal as _make_signal
 from podle.signals.base import Signal
@@ -299,6 +300,7 @@ class FanHolds:
 @dataclass
 class _Prepared:
     profile: Profile
+    react: reactivity.Reactivity
     theme: ModuleType
     params: dict
     render: Callable
@@ -332,6 +334,8 @@ class Controller:
         self.profile: Profile | None = None
         self.theme: ModuleType | None = None
         self.params: dict = {}
+        self.react: reactivity.Reactivity | None = None  # what the lights react to now
+        self._react_choice: str | None = None  # picked by hand; None lets each profile start in its own mode
         self._make_signal = make_signal
         self._signals: dict[str, Signal] = {}
         self._signal_keys: dict[str, tuple[str, ...]] = {}
@@ -339,7 +343,7 @@ class Controller:
         self._loop_render: Callable = _blank
         self._lock = threading.Lock()  # one change at a time
         self._gen_lock = threading.Lock()
-        self._switch_gen = 0  # bumped by every switch request; a request that's no longer newest is skipped
+        self._requests = {"profile": 0, "react": 0}  # the newest of each kind; an older one of that kind is skipped
         self._running = False
         self._vt = 0.0
         self._last_t: float | None = None
@@ -379,13 +383,31 @@ class Controller:
         return out
 
     def switch(self, slug: str) -> None:
+        """Switch profile. A mode picked by hand stays."""
+        self._switch("profile", lambda: self._prepare(slug, self._react_choice))
+
+    def set_react(self, mode: str) -> None:
+        """Off, music or voice, on this profile and the ones picked after it. Colours being tried out stay."""
+        reactivity.check(mode)
+
+        def prepare():
+            if self.profile is None:
+                raise ValueError("no profile is active")
+            return self._prepare(self.profile.slug, mode, {k: self.params["palette"][k] for k in self.profile.palette})
+
+        def chosen():
+            self._react_choice = mode
+
+        self._switch("react", prepare, chosen)
+
+    def _switch(self, kind: str, prepare: Callable[[], _Prepared], done: Callable[[], None] = lambda: None) -> None:
         with self._gen_lock:
-            self._switch_gen += 1
-            gen = self._switch_gen
+            self._requests[kind] += 1
+            gen = self._requests[kind]
         with self._lock:
-            if gen != self._switch_gen:
-                return  # a newer switch is waiting; let it win instead of flashing through this one
-            prep = self._prepare(slug)
+            if gen != self._requests[kind]:
+                return  # a newer one is waiting; let it win instead of flashing through this one
+            prep = prepare()
             wireless = self.wireless if prep.wireless is not None else None
             wireless_was_suspended = wireless.suspended if wireless is not None else False
             installed = False
@@ -401,21 +423,21 @@ class Controller:
                 for name, signal in prep.started.items():
                     prep.seeds[name] = signal.read()
                 if wireless is not None:
-                    values = dict(self.engine.signal_values)
-                    wanted = set(prep.profile.signals)
-                    for name, keys in self._signal_keys.items():
-                        if name not in wanted:
-                            for key in keys:
-                                values[key] = 0.0
-                    for seed in prep.seeds.values():
-                        values.update(seed)
                     wireless.pause_for_retarget()
                     wireless.wait_for_retarget_upload(prep.wireless)
-                    rendered = self._apply(
-                        lambda: wireless.render_retarget(prep.wireless, values),
-                        timeout=None,
-                        require_running=was_running,
-                    )
+
+                    def render():
+                        values = dict(self.engine.signal_values)
+                        wanted = set(prep.react.signals)
+                        for name, keys in self._signal_keys.items():
+                            if name not in wanted:
+                                for key in keys:
+                                    values[key] = 0.0
+                        for seed in prep.seeds.values():
+                            values.update(seed)
+                        return wireless.render_retarget(prep.wireless, values)
+
+                    rendered = self._apply(render, timeout=None, require_running=was_running)
                     wireless.upload_retarget(prep.wireless, rendered)
                 stale = self._apply(
                     install,
@@ -433,6 +455,7 @@ class Controller:
                     for s in prep.started.values():
                         s.stop()
                 raise
+            done()
             for s in stale:
                 s.stop()
 
@@ -452,11 +475,12 @@ class Controller:
             # The devices that just came back are playing whatever L-Connect last gave them, so the
             # whole target set is re-uploaded, exactly as a profile switch does it.
             try:
-                values = dict(self.engine.signal_values)
                 w.pause_for_retarget()
                 w.wait_for_retarget_upload(plan)
                 rendered = self._apply(
-                    lambda: w.render_retarget(plan, values), timeout=None, require_running=self._running
+                    lambda: w.render_retarget(plan, self.engine.signal_values),
+                    timeout=None,
+                    require_running=self._running,
                 )
                 w.upload_retarget(plan, rendered)
                 self._apply(lambda: w.apply_retarget(plan), timeout=None, require_running=self._running)
@@ -542,10 +566,11 @@ class Controller:
             w.pause_for_retarget()
             try:
                 self._apply(change)
-                values = dict(self.engine.signal_values)
                 w.wait_for_retarget_upload(upload)
                 rendered = self._apply(
-                    lambda: w.render_retarget(upload, values), timeout=None, require_running=self._running
+                    lambda: w.render_retarget(upload, self.engine.signal_values),
+                    timeout=None,
+                    require_running=self._running,
                 )
                 w.upload_retarget(upload, rendered)
                 self._apply(lambda: w.apply_retarget(plan), timeout=None, require_running=self._running)
@@ -666,6 +691,7 @@ class Controller:
             "name": p.name if p else None,
             "theme": p.theme if p else None,
             "colors": colors,
+            "react": self.react_state(),
             "on": self.masters.on,
             "masters": self.masters.as_dict(),
             "lights": self.masters.lights(getattr(w, "unavailable", None)),
@@ -682,6 +708,17 @@ class Controller:
                 "last_bpm": w.stats.last_bpm,
                 "errors": list(w.stats.errors),
             },
+        }
+
+    def react_state(self) -> dict:
+        """The mode, what is being listened to and how that goes, and how late the real lights follow."""
+        mode = self.react.mode if self.react else "off"
+        listening = {name: getattr(self._signals.get(name), "status", None) for name in ("audio", "voice")}
+        return {
+            "mode": mode,
+            "modes": list(reactivity.MODES),
+            "delay": reactivity.DELAY[mode],
+            **{name: status() if status is not None else None for name, status in listening.items()},
         }
 
     # -- internals --------------------------------------------------------------------
@@ -736,16 +773,16 @@ class Controller:
             raise RuntimeError("engine stopped while applying the change")
         return result[0]
 
-    def _prepare(self, slug: str) -> _Prepared:
+    def _prepare(self, slug: str, mode: str | None = None, palette: dict | None = None) -> _Prepared:
         p = load_profile(slug)
         theme = load_theme(p.theme)
-        params = build_params(theme, self.devices, p.palette, p.params)
-        render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
-        # Own reaction instances for loops, so loop rendering can't disturb the live smoothing state.
-        loop_render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
+        params = build_params(theme, self.devices, {**p.palette, **(palette or {})}, p.params)
+        react = reactivity.plan(p, theme, mode)
+        render = react.render(self.devices)
+        loop_render = react.render(self.devices, loop=True)
         wireless = None
         if self.wireless is not None:
-            cfg = p.wireless
+            cfg = react.wireless
             targets = self._loop_targets(self._base_targets(cfg), self.holds.held)
 
             loop_masters = self.masters.copy()
@@ -765,10 +802,11 @@ class Controller:
                 refresh_s=float(cfg.get("refresh_s", 4.0)),
                 beats=int(cfg.get("beats", 8)),
                 frames_per_beat=int(cfg.get("frames_per_beat", 6)),
+                watch=react.watch,
             )
-        prep = _Prepared(p, theme, params, render, loop_render, wireless)
+        prep = _Prepared(p, react, theme, params, render, loop_render, wireless)
         try:
-            for name in dict.fromkeys(p.signals):
+            for name in react.signals:
                 if name not in self._signals:
                     s = self._make_signal(name)
                     s.start()
@@ -787,7 +825,7 @@ class Controller:
             seed = prep.seeds[name]
             self._signal_keys[name] = tuple(seed)
             values.update(seed)
-        wanted = list(dict.fromkeys(prep.profile.signals))
+        wanted = prep.react.signals
         stale = []
         for name in [n for n in self._signals if n not in wanted]:
             for key in self._signal_keys.pop(name, ()):
@@ -796,6 +834,7 @@ class Controller:
         self.engine.signals = [self._signals[n] for n in wanted]
         self.engine.params = prep.params
         self.profile, self.theme, self.params = prep.profile, prep.theme, prep.params
+        self.react = prep.react
         self._render, self._loop_render = prep.render, prep.loop_render
         if prep.wireless is not None:
             self.wireless.apply_retarget(prep.wireless)

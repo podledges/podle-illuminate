@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from conftest import stub_encode
+from conftest import PUMP_AND_STRIMERS, stub_encode
 
 from podle.config import load_devices, load_profile
 from podle.loop import fit_to_loop
@@ -39,7 +39,7 @@ class Clock:
         return self.t
 
 
-def make_output(profile="sakura-hydroshift", **kw):
+def make_output(profile=PUMP_AND_STRIMERS, **kw):
     devices = load_devices()
     prof = load_profile(profile)
     theme = load_theme(prof.theme)
@@ -346,8 +346,11 @@ def test_reupload_only_when_due_or_tempo_changes():
         assert out.stats.uploads == 1  # same tempo, not due yet
         sig["bpm"] = 140.0
         out.send(frames); wait_idle(out, t)
+        assert out.stats.uploads == 1  # a new tempo has to last first
+        clock.t = 2.5
+        out.send(frames); wait_idle(out, t)
         assert out.stats.uploads == 2  # tempo changed
-        clock.t = 6.0
+        clock.t = 7.0
         out.send(frames); wait_idle(out, t)
         assert out.stats.uploads == 3  # refresh_s elapsed
     finally:
@@ -538,7 +541,7 @@ def test_nothing_bound_at_all_is_still_refused():
 def test_send_is_cheap_when_nothing_is_due():
     import tracemalloc
 
-    out, t, clock = make_output(profile="sakura-hydroshift")
+    out, t, clock = make_output(profile=PUMP_AND_STRIMERS)
     out.lcd = None  # isolate the loop path
     out._tempo_key = ("free",)
     out._next_upload = 1e9

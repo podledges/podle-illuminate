@@ -8,6 +8,7 @@ from podle.signals.base import Signal
 from podle.signals.clock import Clock
 from podle.signals.fake_audio import FakeAudio
 from podle.signals.focus import Focus
+from podle.signals.voice import VoiceFeed
 
 SIGNALS: dict[str, type[Signal]] = {
     Clock.name: Clock,
@@ -15,6 +16,7 @@ SIGNALS: dict[str, type[Signal]] = {
     SystemAudio.name: SystemAudio,
     AppAudio.name: AppAudio,
     Focus.name: Focus,
+    VoiceFeed.name: VoiceFeed,
 }
 
 

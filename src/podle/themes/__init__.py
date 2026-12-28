@@ -3,6 +3,8 @@
 Optional module attributes:
 - PALETTE: {name: "#RRGGBB"} defaults, overridden by the profile's [palette].
 - DEFAULTS: {param: value} defaults, overridden by the profile's [params].
+- REST: the signals a theme that listens to sound is given while music is off ({} for none).
+  Defining it says the theme reacts by itself, so no default music reaction is added on top.
 """
 
 from __future__ import annotations

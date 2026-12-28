@@ -1,6 +1,11 @@
+from pathlib import Path
+
 import pytest
 
 from podle.config import load_devices
+
+# A profile that drives only the pump and the Strimers and sets the pump LCD. No shipped one does.
+PUMP_AND_STRIMERS = str(Path(__file__).parent / "fixtures" / "profiles" / "pump-and-strimers.toml")
 
 
 @pytest.fixture
@@ -15,7 +20,7 @@ def stub_encode(out, record=None):
     that DLL. `record` is filled with a copy of each device's loop - the frames it would play - as
     the upload is prepared. Returns `out`.
     """
-    def encode(devices, interval_s, loops):
+    def encode(devices, interval_s, loops, between=None):
         if record is not None:
             record.update({d.name: loops[d.name].copy() for d in devices})
         return {d.name: None for d in devices}, {}

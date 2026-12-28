@@ -61,7 +61,7 @@ This creates:
 
 Turning a light off blacks out its LEDs but keeps the engine, profile, and brightness as they were; turning it on restores them, at the brightness it had.
 The group lights and the per-device switches sit under the master light, so turning the master off darkens everything whatever the others say, and a group or device that is off stays dark when the master comes back on.
-Power covers the LEDs only: a profile that drives the pump LCD (`sakura-hydroshift`) keeps that display on while the light is off.
+Power covers the LEDs only: a profile that drives the pump LCD (one with an `[lcd]` table) keeps that display on while the light is off.
 The control site shows the same switches and can flip them back, so a Home Assistant off is never a dead end.
 The entities become unavailable when `illuminate serve` is not running, and recover on their own.
 
@@ -91,6 +91,9 @@ A profile is one action, so any script or scene can carry one:
     option: cyberpunk
   continue_on_error: true
 ```
+
+The select takes only the names it lists.
+A saved scene or script naming one of the old Sakura profiles has to change: `docs/setup.md`, "Control site".
 
 While the PC is off or not serving, the select is unavailable and Home Assistant skips the action without an error, so the rest of the script still runs.
 `continue_on_error` covers the moment between the PC going away and the next poll noticing, when the call itself fails.
@@ -168,6 +171,7 @@ All endpoints are served by `illuminate serve` (see `src/podle/serve.py`).
 |---|---|
 | `GET /api/state` | `profile` (active slug), `on` (power), `masters.brightness` (0-1), `profiles` (the select's options: every slug that loads, plus the active one, so the select's state is always among its options), `lights` (below). Polled every 10 s. |
 | `POST /api/profile` `{"slug": "..."}` | the profile select |
+| `POST /api/react` `{"mode": "off"}` (or `music`, `voice`) | not used by the package yet; what the lights react to (`docs/reactivity.md`) |
 | `POST /api/power` `{"on": true/false}` | the master light's on/off |
 | `POST /api/masters` `{"brightness": 0-1}` | the master light's brightness |
 | `POST /api/lights` `{"group": "strimer", "on": false}` or `{"device": "gpu-strimer", "brightness": 0.5}` | the group lights and the light script; name exactly one group or device, and give `on`, `brightness` (0-1), or both (`null` keeps what it has) |
@@ -207,4 +211,6 @@ Not tried yet: the iPhone app itself, and the real screens.
 The API has no authentication, except the screens' own endpoints, which need their key; the PIN is planned separately (control-site issue #10).
 `--host 0.0.0.0` therefore means anyone on the home LAN can switch the PC's lighting.
 That is the intended scope: keep the port LAN-only, and never port-forward or tunnel it to the internet.
+Switching what the lights react to (`POST /api/react`) is open to the LAN like any other lighting change.
+What is being listened to is not: from any address but the PC itself, `react` in the state holds only `mode`, `modes` and `delay`, never the sound device or what a voice agent is doing.
 Requests are only trusted when their `Host` is loopback or an IP literal, and any `Origin` they carry names that same host; this blocks DNS-rebinding and cross-site requests even on the LAN.

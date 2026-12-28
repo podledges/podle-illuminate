@@ -78,7 +78,7 @@ def test_bad_config_is_rejected(devices, bad):
         make_reaction(bad, devices)
 
 
-@pytest.mark.parametrize("name", ["sakura-music", "voice-calm"])
+@pytest.mark.parametrize("name", ["sakura", "cyberpunk"])
 def test_shipped_profiles_build(devices, name):
     prof = load_profile(name)
     rs = [make_reaction(r, devices) for r in prof.reactions]

@@ -10,7 +10,8 @@ import webbrowser
 from podle.config import list_profiles, load_devices, load_profile
 from podle.engine import Engine
 from podle.outputs import OUTPUTS, PLANNED, PreviewOutput, WirelessOutput
-from podle.reactions import compose, list_reactions, make_reaction
+from podle import reactivity
+from podle.reactions import list_reactions
 from podle.signals import SIGNALS, make_signal
 from podle.themes import build_params, list_themes, load_theme
 from podle.wireless import registry
@@ -56,25 +57,24 @@ def cmd_run(args) -> int:
     profile = load_profile(args.profile)
     theme = load_theme(profile.theme)
     params = build_params(theme, devices, profile.palette, profile.params)
-    signals = [make_signal(n) for n in profile.signals]
-    reactions = [make_reaction(r, devices) for r in profile.reactions]
-    render = compose(theme.render, reactions)
+    react = reactivity.plan(profile, theme, args.react)
+    signals = [make_signal(n) for n in react.signals]
+    render = react.render(devices)
 
     outputs, preview, wireless = [], None, None
     if "preview" in wanted:
         preview = PreviewOutput(devices, port=args.port)
         outputs.append(preview)
     if "wireless" in wanted:
-        # Own reaction instances: loop rendering must not disturb the live preview's smoothing state.
-        loop_render = compose(theme.render, [make_reaction(r, devices) for r in profile.reactions])
-        w = profile.wireless
+        loop_render = react.render(devices, loop=True)
+        w = react.wireless
         targets = args.targets.split(",") if args.targets else w.get("targets")
         wireless = WirelessOutput(
             devices, theme, loop_render, params, registry_source=registry.select(args.registry),
             targets=targets, send=args.send, lcd=None if args.no_lcd else (profile.lcd or None),
             leave_pump=args.no_lcd,
             refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
-            frames_per_beat=int(w.get("frames_per_beat", 6)),
+            frames_per_beat=int(w.get("frames_per_beat", 6)), watch=react.watch,
         )
         outputs.append(wireless)
 
@@ -84,8 +84,7 @@ def cmd_run(args) -> int:
         wireless.bind_signals(engine.signal_values)
 
     def ready():
-        extra = f" + {', '.join(r['type'] for r in profile.reactions)}" if reactions else ""
-        print(f"{profile.name} ({profile.theme}{extra}) at {fps:g} fps   Ctrl+C to stop")
+        print(f"{profile.name} ({profile.theme}, reactivity {react.mode}) at {fps:g} fps   Ctrl+C to stop")
         if preview is not None:
             print(f"  preview  -> {preview.url}")
             if args.open:
@@ -418,8 +417,10 @@ def cmd_serve(args) -> int:
 
     try:
         ctl.switch(args.profile)
+        if args.react:
+            ctl.set_react(args.react)
         if use_wireless:
-            w = ctl.profile.wireless
+            w = ctl.react.wireless
             targets = target_override if target_override is not None else w.get("targets")
             wireless = WirelessOutput(
                 devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
@@ -427,7 +428,7 @@ def cmd_serve(args) -> int:
                 targets=targets, send=send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
                 leave_pump=args.no_lcd,
                 refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
-                frames_per_beat=int(w.get("frames_per_beat", 6)),
+                frames_per_beat=int(w.get("frames_per_beat", 6)), watch=ctl.react.watch,
             )
             ctl.attach_wireless(wireless, targets=target_override)
 
@@ -544,6 +545,11 @@ def cmd_monitor(args) -> int:
                     header += f"  ({s.device_name})"
                 if getattr(s, "error", ""):
                     header += f"  ERROR {s.error}"
+                if hasattr(s, "status"):
+                    status = s.status()
+                    header += f"  [{status['state']}]"
+                    if status.get("persona"):
+                        header += f"  {status['persona']}"
                 if hasattr(s, "current"):
                     header += f"  focused: {s.current or '?'}"
                 lines.append(header)
@@ -587,6 +593,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--registry", choices=registry.SOURCES, default="lconnect",
                    help="wireless: where the device bindings come from: lconnect (L-Connect's live file, default) "
                         "or snapshot (`illuminate inventory import`); Refresh re-reads the same one")
+    r.add_argument("--react", choices=reactivity.MODES,
+                   help="what the lights react to: off, music (the selected output device) or voice "
+                        "(Podoodle and Liann); default: as the profile starts")
     r.add_argument("--fps", type=float, help="override the profile's frame rate")
     r.add_argument("--port", type=int, default=8877, help="preview port (default 8877)")
     r.add_argument("--duration", type=float, help="stop after this many seconds")
@@ -597,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
         help="run the control site and drive the real lights by default",
         description="Run the control site and drive the real lights by default.",
     )
-    v.add_argument("profile", nargs="?", default="sakura-frost", help="profile to start with (default sakura-frost)")
+    v.add_argument("profile", nargs="?", default="sakura", help="profile to start with (default sakura)")
     mode = v.add_mutually_exclusive_group()
     mode.add_argument("--preview-only", action="store_true",
                       help="run the site without wireless validation or output")
@@ -616,6 +625,9 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--phone", action="store_true",
                    help="with --screens: also run the phone page on this PC's Tailscale address, for the Home "
                         "Assistant card's Edit / crop button")
+    v.add_argument("--react", choices=reactivity.MODES,
+                   help="what the lights react to: off, music (the selected output device) or voice "
+                        "(Podoodle and Liann); default: as the profile starts")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "

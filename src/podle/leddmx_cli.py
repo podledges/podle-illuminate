@@ -9,7 +9,7 @@ import sys
 from podle.config import load_devices, load_profile
 from podle.engine import Engine
 from podle.outputs.leddmx import COLOR_ORDER_OPTIONS, DISPLAY_NAME, LedDmxOutput, scan_leddmx
-from podle.reactions import compose, make_reaction
+from podle import reactivity
 from podle.signals import make_signal
 from podle.themes import build_params, load_theme
 
@@ -32,9 +32,9 @@ def cmd_run(args) -> int:
     profile = load_profile(args.profile)
     theme = load_theme(profile.theme)
     params = build_params(theme, devices, profile.palette, profile.params)
-    signals = [make_signal(name) for name in profile.signals]
-    reactions = [make_reaction(cfg, devices) for cfg in profile.reactions]
-    render = compose(theme.render, reactions)
+    react = reactivity.plan(profile, theme, args.react)
+    signals = [make_signal(name) for name in react.signals]
+    render = react.render(devices)
     output = LedDmxOutput(
         devices,
         send=args.send,
@@ -82,6 +82,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="controller channel order (default auto: LEDDMX-03 rbg, otherwise gbr)",
     )
+    run.add_argument("--react", choices=reactivity.MODES,
+                     help="what the lights react to: off, music (the selected output device) or voice "
+                          "(Podoodle and Liann); default: as the profile starts")
     run.add_argument("--duration", type=float, help="stop after this many seconds")
     run.set_defaults(fn=cmd_run)
     return parser

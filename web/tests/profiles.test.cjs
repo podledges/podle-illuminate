@@ -81,6 +81,11 @@ async function page(list = [profile("first"), profile("second")], offline = fals
     el.checked = true;
     return el;
   });
+  const reactButtons = [...html.matchAll(/<button[^>]*data-react="(\w+)"[^>]*>/g)].map((m) => {
+    const el = new Element();
+    el.dataset.react = m[1];
+    return el;
+  });
   const document = {
     activeElement: null,
     getElementById: (id) => elements[id],
@@ -90,6 +95,7 @@ async function page(list = [profile("first"), profile("second")], offline = fals
       : selector === "#pal stop" ? stops
       : selector === ".fan" ? fanGroups()
       : selector === "[data-screens]" ? screenButtons
+      : selector === "[data-react]" ? reactButtons
       : selector === "[data-light-group]" ? groupToggles : [],
   };
   const response = (data, ok = true) => ({ ok, json: async () => data });
@@ -118,6 +124,7 @@ async function page(list = [profile("first"), profile("second")], offline = fals
   return {
     elements, server, posts, gets, timers, document,
     screen: (mode) => screenButtons.find((b) => b.dataset.screens === mode),
+    react: (mode) => reactButtons.find((b) => b.dataset.react === mode),
     groupToggle: (g) => groupToggles.find((t) => t.dataset.lightGroup === g),
     lightRow: (id) => elements.lights.children.find((r) => r.dataset.light === id),
     sketch: () => stops.map((s) => s.attrs["stop-color"]),
@@ -1289,4 +1296,75 @@ test("switching to the square CPU cooler sets square preview shape and disables 
   assert.equal(p.elements["screens-face"].dataset.shape, "circle");
   assert.equal(p.screen("identify").disabled, false);
   assert.equal(p.screen("photo").disabled, false);
+});
+
+const reacting = (mode, source = {}, extra = {}) => ({
+  react: { mode, modes: ["off", "music", "voice"], delay: mode === "off" ? "" : "After 2 seconds.", audio: null, voice: null, ...source },
+  ...extra,
+});
+
+test("a reactivity click posts at once, and only the server's answer lights the button", async () => {
+  const p = await page();
+  Object.assign(p.server.state, reacting("off"));
+  await p.poll();
+  assert.equal(p.elements.react.hidden, false);
+  assert.equal(p.react("off").attrs["aria-pressed"], "true");
+  assert.equal(p.elements["react-source"].hidden, true);
+  p.react("music").click();
+  assert.deepEqual(p.posts.map(({ path, body }) => ({ path, body })), [{ path: "/api/react", body: { mode: "music" } }]);
+  assert.equal(p.react("music").attrs["aria-pressed"], "false");
+  Object.assign(p.server.state, reacting("music", { audio: { state: "hearing", device: "THX Spatial -> WH-1000XM6", error: null } }));
+  await p.reply(0, "first");
+  assert.equal(p.react("music").attrs["aria-pressed"], "true");
+  assert.equal(p.elements["react-text"].textContent, "Hearing THX Spatial -> WH-1000XM6");
+});
+
+test("a refused reactivity change says why and leaves the mode as it was", async () => {
+  const p = await page();
+  Object.assign(p.server.state, reacting("off"));
+  await p.poll();
+  p.react("voice").click();
+  await p.reply(0, null, "no websockets");
+  assert.match(p.elements["react-error"].textContent, /voice: no websockets/);
+  assert.equal(p.react("off").attrs["aria-pressed"], "true");
+});
+
+test("silence, a failing output, and agents that aren't running are each said in words", async () => {
+  const p = await page();
+  const say = async (state) => {
+    Object.assign(p.server.state, state);
+    await p.poll();
+    return [p.elements["react-dot"].className.trim(), p.elements["react-text"].textContent, p.elements["react-note"].textContent];
+  };
+  const audio = (state, error = null) => ({ audio: { state, device: "TV", error } });
+  assert.deepEqual(await say(reacting("music", audio("silent"))), ["status", "TV is quiet", "Play something and the lights will follow."]);
+  assert.match((await say(reacting("music", audio("searching"))))[1], /No sound from TV/);
+  const failed = await say(reacting("music", audio("failed", "OSError: gone")));
+  assert.equal(failed[0], "status status-error");
+  assert.match(failed[2], /OSError: gone/);
+  assert.match((await say(reacting("voice", { voice: { state: "offline", persona: null, error: "x" } })))[1], /aren't running/);
+  assert.match((await say(reacting("voice", { voice: { state: "speaking", persona: "Liann", error: null } })))[1], /^Liann is speaking/);
+});
+
+test("the delay is only promised for the real lights", async () => {
+  const p = await page();
+  const voice = { voice: { state: "idle", persona: "Liann", error: null } };
+  Object.assign(p.server.state, reacting("voice", voice));
+  await p.poll();
+  assert.equal(p.elements["react-note"].textContent, "");
+  Object.assign(p.server.state, { wireless: { sending: true, uploads: 1, unavailable: {} } });
+  await p.poll();
+  assert.equal(p.elements["react-note"].textContent, "After 2 seconds.");
+});
+
+test("another device, which is not told what is heard, still sees the mode and can change it", async () => {
+  const p = await page();
+  p.server.state.react = { mode: "music", modes: ["off", "music", "voice"], delay: "After 2 seconds." };
+  p.server.state.wireless = { sending: true, uploads: 1, unavailable: {} };
+  await p.poll();
+  assert.equal(p.react("music").attrs["aria-pressed"], "true");
+  assert.equal(p.elements["react-source"].hidden, true);
+  assert.equal(p.elements["react-note"].textContent, "After 2 seconds.");
+  p.react("off").click();
+  assert.deepEqual(p.posts[0].body, { mode: "off" });
 });

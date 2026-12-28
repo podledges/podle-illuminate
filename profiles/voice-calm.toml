@@ -1,14 +1,8 @@
-# "Speaking mode": colours never change, only brightness swells while people talk on Discord.
-# Change `source` to app.spotify, app.browser, ... (groups from apps.toml) or to "level" for all audio.
+# Voice Calm: aurora colours that stay calm until Podoodle or Liann speaks.
+# To follow one app instead (Discord, say), use an [[reaction]] with source = "app.discord" and
+# signals = ["clock", "app_audio"]; docs/reactivity.md has the whole block.
 name = "Voice Calm"
 theme = "glacier_aurora"
-signals = ["clock", "app_audio"]
+react = "voice"
+signals = ["clock"]
 fps = 30
-
-[[reaction]]
-type = "intensity"
-source = "app.discord"
-floor = 0.3
-ceiling = 1.0
-curve = 1.5
-smooth = 0.25

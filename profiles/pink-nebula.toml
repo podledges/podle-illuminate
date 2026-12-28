@@ -4,6 +4,7 @@
 # Brightness and speeds have one owner: DEFAULTS in src/podle/themes/pink_nebula.py.
 name = "Pink Nebula"
 theme = "pink_nebula"
+react = "off"       # starts as it always looked; the site switches music or voice on
 signals = ["clock"]
 fps = 30
 
@@ -17,3 +18,33 @@ fps = 30
 [wireless]
 beats = 40
 frames_per_beat = 7
+refresh_s = 8.0     # with music: re-align the beat this often
+
+# A loop this long takes seconds to compress, too slow to follow anything, so these two are shorter.
+[wireless.music]
+beats = 24
+frames_per_beat = 6
+
+[wireless.voice]
+beats = 20          # 140 frames, 14 s: still exactly one breath
+
+# With music: the cloud brightens with loudness and swells on each beat, in its own colours.
+[[reaction]]
+type = "intensity"
+source = "level"
+floor = 0.9
+ceiling = 2.1
+smooth = 0.1
+
+[[reaction]]
+type = "intensity"
+source = "beat"
+floor = 1.0
+ceiling = 1.6
+
+# With voice: nearly its usual look, then clearly brighter while she speaks.
+[[voice]]
+type = "speak"
+idle = 0.8
+low = 1.6
+high = 3.0

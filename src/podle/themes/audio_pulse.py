@@ -1,5 +1,5 @@
 """Audio Pulse: brightness follows `beat`, colour slides cool → hot with `bass`, strong beats flash
-toward white. Works with `fake_audio` now and the real audio signal later (same keys)."""
+toward white. Works with `audio` or `fake_audio` (same keys)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ DEFAULTS = {
     "sweep_speed": 0.2,
     "flash": 0.45,  # how far a full beat pulls toward the flash colour
 }
+
+# What it draws with music off: lit and still, not the near-dark floor.
+REST = {"beat": 0.5, "bass": 0.35}
 
 # Params in cycles per second; rounded to whole cycles per loop when rendering uploadable loops.
 LOOP_SPEEDS = ("sweep_speed",)

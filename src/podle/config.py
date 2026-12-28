@@ -16,6 +16,7 @@ from podle.screens.placement import DEFAULT as DEFAULT_PLACEMENT
 from podle.screens.placement import Placement
 
 KINDS = ("pump", "fans", "strimer")
+REACT_MODES = ("off", "music", "voice")  # what the lights react to; see podle.reactivity
 POSITIONS = ("rear", "side", "bottom")  # where a fan group sits; the control site draws exactly these
 DEVICE_SCREEN_KINDS = ("h2s",)  # opt-in LCD models declared on a [[device]] entry
 _HEX = re.compile(r"^#([0-9a-fA-F]{6})\Z")  # the one colour form the palette rewriter can write back
@@ -432,8 +433,10 @@ class Profile:
     params: dict
     signals: list[str]
     fps: float = 30.0
-    reactions: list[dict] = field(default_factory=list)
-    wireless: dict = field(default_factory=dict)  # [wireless]: targets, refresh_s, beats, frames_per_beat
+    reactions: list[dict] = field(default_factory=list)  # [[reaction]]: with music
+    voice: list[dict] = field(default_factory=list)  # [[voice]]: with a voice agent
+    react: str = "off"  # the mode it starts in
+    wireless: dict = field(default_factory=dict)  # [wireless]: targets, refresh_s, beats, frames_per_beat; [wireless.<mode>] overrides
     lcd: dict = field(default_factory=dict)  # [lcd]: HydroShift screen settings (opt-in)
 
 
@@ -458,6 +461,13 @@ def load_profile(name_or_path: str | Path) -> Profile:
     fps = float(data.get("fps", 30))
     if fps <= 0:
         raise ValueError(f"{path}: fps must be positive")
+    signals = list(data.get("signals", ["clock"]))
+    reactions = [dict(r) for r in data.get("reaction", [])]
+    # Without `react`, a profile that listens to sound starts with it on, any other one without.
+    listens = bool(reactions) or any(s in ("audio", "fake_audio", "app_audio") for s in signals)
+    react = data.get("react", "music" if listens else "off")
+    if react not in REACT_MODES:
+        raise ValueError(f"{path}: react must be one of {', '.join(REACT_MODES)}, not {react!r}")
     palette = {}
     for key, value in data.get("palette", {}).items():
         try:
@@ -470,9 +480,11 @@ def load_profile(name_or_path: str | Path) -> Profile:
         theme=data["theme"],
         palette=palette,
         params=dict(data.get("params", {})),
-        signals=list(data.get("signals", ["clock"])),
+        signals=signals,
         fps=fps,
-        reactions=[dict(r) for r in data.get("reaction", [])],
+        reactions=reactions,
+        voice=[dict(r) for r in data.get("voice", [])],
+        react=react,
         wireless=dict(data.get("wireless", {})),
         lcd=dict(data.get("lcd", {})),
     )

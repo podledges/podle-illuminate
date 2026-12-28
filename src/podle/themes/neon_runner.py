@@ -40,6 +40,8 @@ DEFAULTS = {
     "shimmer": 0.35,  # depth of the bass / mid / treble landscape
 }
 
+REST = {}  # listens to the music itself, and looks right without any
+
 # Params in cycles per second; rounded to whole cycles per loop when rendering uploadable loops.
 LOOP_SPEEDS = ("drift", "counter_drift", "comet_speed")
 

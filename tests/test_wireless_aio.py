@@ -6,6 +6,7 @@ pump codes a managed pump may use, and check that every path refuses a slow code
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from podle.config import load_devices, load_profile
@@ -24,7 +25,7 @@ from podle.wireless.aio import (
 )
 from podle.wireless.transport import DryRunTransport, check_effect_packet
 
-from conftest import stub_encode
+from conftest import PUMP_AND_STRIMERS, stub_encode
 from test_wireless_output import Clock, fake_registry
 
 PUMP_MAC = packets.parse_mac("12:0e:e4:e5:66:e1")
@@ -256,7 +257,7 @@ def test_nothing_to_compose_without_settings_or_owner():
 
 def make_output(lcd="profile", leave_pump=False, targets=None):
     devices = load_devices()
-    prof = load_profile("sakura-hydroshift")
+    prof = load_profile(PUMP_AND_STRIMERS)
     t = DryRunTransport()
     out = WirelessOutput(
         devices, None, lambda *a: None, {},
@@ -266,7 +267,8 @@ def make_output(lcd="profile", leave_pump=False, targets=None):
         rf_devices=fake_registry(devices), transport_factory=lambda: t, clock=Clock(), settle_s=0.0,
     )
     out._upload_device = lambda *a: None
-    out._render_loop_for = lambda *a: (0.1, {}, 0.0)
+    loops = {d.name: np.zeros((1, d.led_count, 3), np.uint8) for d in devices}
+    out._render_loop_for = lambda *a: (0.1, loops, 0.0)
     stub_encode(out)
     out.test_transport = t
     return out

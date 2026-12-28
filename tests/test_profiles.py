@@ -105,7 +105,7 @@ def test_two_fans_may_not_share_an_id(tmp_path):
 
 
 def test_shipped_profiles_exist():
-    assert {"sakura-frost", "glacier-aurora", "audio-pulse"} <= set(list_profiles())
+    assert {"sakura", "glacier-aurora", "audio-pulse"} <= set(list_profiles())
 
 
 @pytest.mark.parametrize("slug", list_profiles())
@@ -124,7 +124,7 @@ def test_profile_loads(slug, devices):
 
 
 def test_sakura_palette_matches_reference():
-    p = load_profile("sakura-frost")
+    p = load_profile("sakura")
     assert p.palette["white"].tolist() == [0xFF, 0xF1, 0xE6]
     assert p.palette["pink"].tolist() == [0xFF, 0x9E, 0xD8]
     assert p.palette["cyan"].tolist() == [0x5C, 0xE1, 0xE6]
@@ -196,12 +196,12 @@ def test_update_palette_text_refuses_a_value_in_any_other_toml_form():
 @pytest.mark.parametrize("value", ["FFF1E6", "not a colour", " #FFF1E6 ", "#FFF1E", ""])
 def test_save_refuses_a_value_that_is_not_the_documented_form(value, tmp_path, monkeypatch):
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
-    path = tmp_path / "sakura-frost.toml"
+    path = tmp_path / "sakura.toml"
     path.write_text(SAMPLE, encoding="utf-8")
     before = path.read_bytes()
 
     with pytest.raises(PaletteRewriteError, match="cyan"):
-        save_profile_palette("sakura-frost", {"cyan": value})
+        save_profile_palette("sakura", {"cyan": value})
 
     assert path.read_bytes() == before  # the working profile is never overwritten with a bad value
     assert tomllib.loads(path.read_text(encoding="utf-8"))["palette"]["cyan"] == "#5CE1E6"
@@ -251,18 +251,18 @@ def test_update_palette_text_refuses_invalid_toml():
 
 def test_save_profile_palette_round_trips_through_the_file(tmp_path, monkeypatch):
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
-    (tmp_path / "sakura-frost.toml").write_text(SAMPLE, encoding="utf-8")
+    (tmp_path / "sakura.toml").write_text(SAMPLE, encoding="utf-8")
 
-    save_profile_palette("sakura-frost", {"cyan": "#112233", "ice-blue": "#0A0B0C"})
+    save_profile_palette("sakura", {"cyan": "#112233", "ice-blue": "#0A0B0C"})
 
-    text = (tmp_path / "sakura-frost.toml").read_text(encoding="utf-8")
+    text = (tmp_path / "sakura.toml").read_text(encoding="utf-8")
     data = tomllib.loads(text)
     assert data["palette"]["cyan"] == "#112233"
     assert data["palette"]["ice-blue"] == "#0A0B0C"
     assert data["palette"]["white"] == "#FFF1E6"
     assert data["params"]["fan_brightness"] == 0.6
     assert "# warm white" in text
-    assert b"\r" not in (tmp_path / "sakura-frost.toml").read_bytes()  # an LF file stays LF
+    assert b"\r" not in (tmp_path / "sakura.toml").read_bytes()  # an LF file stays LF
     assert list(tmp_path.glob(".*")) == []  # the atomic-write temp file is cleaned up
 
 
@@ -305,7 +305,7 @@ def test_save_profile_palette_leaves_the_file_untouched_when_it_refuses(tmp_path
 
 def test_save_profile_palette_leaves_no_temp_file_behind_when_the_write_fails(tmp_path, monkeypatch):
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
-    path = tmp_path / "sakura-frost.toml"
+    path = tmp_path / "sakura.toml"
     path.write_text(SAMPLE, encoding="utf-8")
     before = path.read_bytes()
     write_bytes = Path.write_bytes
@@ -318,7 +318,7 @@ def test_save_profile_palette_leaves_no_temp_file_behind_when_the_write_fails(tm
 
     monkeypatch.setattr(Path, "write_bytes", full_disk)
     with pytest.raises(OSError):
-        save_profile_palette("sakura-frost", {"cyan": "#112233"})
+        save_profile_palette("sakura", {"cyan": "#112233"})
 
     assert path.read_bytes() == before
     assert list(tmp_path.glob(".*")) == []
