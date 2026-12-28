@@ -28,14 +28,14 @@ def test_empty_scan_names_radio_power_and_range(monkeypatch, capsys):
 
 
 def test_parser_defaults_to_dry_run():
-    args = leddmx_cli.build_parser().parse_args(["run", "sakura-frost"])
+    args = leddmx_cli.build_parser().parse_args(["run", "sakura"])
     assert not args.send
     assert args.exclude == []
     assert args.color_order == "auto"
 
 
 def test_parser_collects_repeated_excludes():
-    args = leddmx_cli.build_parser().parse_args(["run", "sakura-frost", "--exclude", "TL W_G4", "--exclude", "fans"])
+    args = leddmx_cli.build_parser().parse_args(["run", "sakura", "--exclude", "TL W_G4", "--exclude", "fans"])
     assert args.exclude == ["TL W_G4", "fans"]
 
 

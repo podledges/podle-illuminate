@@ -24,7 +24,7 @@ from podle.wireless.aio import (
 )
 from podle.wireless.transport import DryRunTransport, check_effect_packet
 
-from conftest import stub_encode
+from conftest import PUMP_AND_STRIMERS, stub_encode
 from test_wireless_output import Clock, fake_registry
 
 PUMP_MAC = packets.parse_mac("12:0e:e4:e5:66:e1")
@@ -256,7 +256,7 @@ def test_nothing_to_compose_without_settings_or_owner():
 
 def make_output(lcd="profile", leave_pump=False, targets=None):
     devices = load_devices()
-    prof = load_profile("sakura-hydroshift")
+    prof = load_profile(PUMP_AND_STRIMERS)
     t = DryRunTransport()
     out = WirelessOutput(
         devices, None, lambda *a: None, {},

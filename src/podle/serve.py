@@ -8,7 +8,8 @@ the static site from `podle.web` and a small API.
     GET  /api/profiles     every profile with its rendered palette ({name: "#RRGGBB"}), for the tiles
     GET  /api/state        active profile, live colours, power, masters, light switches, fans, wireless status,
                            read-only cooling replay (docs/cooling.md), selectable profile slugs
-    POST /api/profile      {"slug": "sakura-frost"}
+    POST /api/profile      {"slug": "sakura"}
+    POST /api/react        {"mode": "off"|"music"|"voice"}  what the lights react to, on any profile (docs/reactivity.md)
     POST /api/power        {"on": false}  black out / restore, keeping masters as they are
     POST /api/masters      {"brightness": 0.6, "speed": 1.5, "groups": {"fans": 0.8}}
     POST /api/lights       {"group": "strimer", "on": false} or {"device": "gpu-strimer", "brightness": 0.5}: one light
@@ -36,8 +37,8 @@ the static site from `podle.web` and a small API.
                                          These four answer any client that sends the key from `illuminate screens
                                          home-assistant`, and nobody while there is no key; no picture bytes leave
                                          this PC through them (podle.screens.home_assistant, docs/screens.md)
-    POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
-    POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)
+    POST /api/palette      {"slug": "sakura", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
+    POST /api/save         {"slug": "sakura"}  (writes only that profile's [palette] colours)
     GET  /layout, /stream  device layout and live frames (as in the preview)
 
 Local-only by default. `illuminate serve --host 0.0.0.0` exposes the site and API to the LAN
@@ -93,8 +94,7 @@ def profile_summaries(active: str | None) -> list[dict]:
             palette = dict(getattr(theme, "PALETTE", {}))
             palette.update({k: rgb_to_hex(v) for k, v in p.palette.items()})
             out.append({
-                "slug": slug, "name": p.name, "theme": p.theme, "signals": p.signals,
-                "reactions": [r.get("type") for r in p.reactions], "lcd": bool(p.lcd),
+                "slug": slug, "name": p.name, "theme": p.theme, "react": p.react, "lcd": bool(p.lcd),
                 "palette": palette, "active": slug == active,
             })
         except Exception as e:  # a broken profile shouldn't break the list
@@ -391,6 +391,8 @@ class _SiteHandler(RefusingHandler, _Handler):
             body = self._body()
             if path == "/api/profile":
                 ctl.switch(str(body["slug"]))
+            elif path == "/api/react":
+                ctl.set_react(body.get("mode"))
             elif path == "/api/power":
                 if not isinstance(body.get("on"), bool):
                     raise ValueError("on must be true or false")

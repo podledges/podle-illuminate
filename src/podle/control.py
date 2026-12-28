@@ -25,9 +25,11 @@ from typing import Callable
 
 import numpy as np
 
+from podle import reactivity
 from podle.config import (
     Device,
     Profile,
+    current_name,
     device_id,
     fan_id,
     hex_to_rgb,
@@ -38,7 +40,6 @@ from podle.config import (
 from podle.cooling.replay import disabled_state
 from podle.engine import Engine
 from podle.outputs.wireless import WirelessPartialUploadError
-from podle.reactions import compose, make_reaction
 from podle.screens import Refused
 from podle.signals import make_signal as _make_signal
 from podle.signals.base import Signal
@@ -299,6 +300,7 @@ class FanHolds:
 @dataclass
 class _Prepared:
     profile: Profile
+    react: reactivity.Reactivity
     theme: ModuleType
     params: dict
     render: Callable
@@ -332,6 +334,8 @@ class Controller:
         self.profile: Profile | None = None
         self.theme: ModuleType | None = None
         self.params: dict = {}
+        self.react: reactivity.Reactivity | None = None  # what the lights react to now
+        self._react_choice: str | None = None  # picked by hand; None lets each profile start in its own mode
         self._make_signal = make_signal
         self._signals: dict[str, Signal] = {}
         self._signal_keys: dict[str, tuple[str, ...]] = {}
@@ -379,13 +383,31 @@ class Controller:
         return out
 
     def switch(self, slug: str) -> None:
+        """Switch profile. A mode picked by hand stays; a merged profile's old name brings its own."""
+        self._switch(lambda: self._prepare(slug, current_name(slug)[1] or self._react_choice))
+
+    def set_react(self, mode: str) -> None:
+        """Off, music or voice, on this profile and the ones picked after it. Colours being tried out stay."""
+        reactivity.check(mode)
+
+        def prepare():
+            if self.profile is None:
+                raise ValueError("no profile is active")
+            return self._prepare(self.profile.slug, mode, {k: self.params["palette"][k] for k in self.profile.palette})
+
+        def chosen():
+            self._react_choice = mode
+
+        self._switch(prepare, chosen)
+
+    def _switch(self, prepare: Callable[[], _Prepared], done: Callable[[], None] = lambda: None) -> None:
         with self._gen_lock:
             self._switch_gen += 1
             gen = self._switch_gen
         with self._lock:
             if gen != self._switch_gen:
                 return  # a newer switch is waiting; let it win instead of flashing through this one
-            prep = self._prepare(slug)
+            prep = prepare()
             wireless = self.wireless if prep.wireless is not None else None
             wireless_was_suspended = wireless.suspended if wireless is not None else False
             installed = False
@@ -402,7 +424,7 @@ class Controller:
                     prep.seeds[name] = signal.read()
                 if wireless is not None:
                     values = dict(self.engine.signal_values)
-                    wanted = set(prep.profile.signals)
+                    wanted = set(prep.react.signals)
                     for name, keys in self._signal_keys.items():
                         if name not in wanted:
                             for key in keys:
@@ -433,6 +455,7 @@ class Controller:
                     for s in prep.started.values():
                         s.stop()
                 raise
+            done()
             for s in stale:
                 s.stop()
 
@@ -562,6 +585,7 @@ class Controller:
         """
         if not isinstance(colors, dict) or not colors:
             raise ValueError("colors must be a non-empty object of colour name to #RRGGBB")
+        slug = current_name(slug)[0]
         with self._lock:
             if self.profile is None:
                 raise ValueError("no profile is active")
@@ -584,6 +608,7 @@ class Controller:
 
     def save_palette(self, slug: str) -> None:
         """Write the live palette to `profiles/<slug>.toml`; refuses unless that's the active profile."""
+        slug = current_name(slug)[0]
         with self._lock:
             if self.profile is None or self.profile.slug != slug:
                 active = self.profile.slug if self.profile else "none"
@@ -666,6 +691,7 @@ class Controller:
             "name": p.name if p else None,
             "theme": p.theme if p else None,
             "colors": colors,
+            "react": self.react_state(),
             "on": self.masters.on,
             "masters": self.masters.as_dict(),
             "lights": self.masters.lights(getattr(w, "unavailable", None)),
@@ -682,6 +708,17 @@ class Controller:
                 "last_bpm": w.stats.last_bpm,
                 "errors": list(w.stats.errors),
             },
+        }
+
+    def react_state(self) -> dict:
+        """The mode, what is being listened to and how that goes, and how late the real lights follow."""
+        mode = self.react.mode if self.react else "off"
+        listening = {name: getattr(self._signals.get(name), "status", None) for name in ("audio", "voice")}
+        return {
+            "mode": mode,
+            "modes": list(reactivity.MODES),
+            "delay": reactivity.DELAY[mode],
+            **{name: status() if status is not None else None for name, status in listening.items()},
         }
 
     # -- internals --------------------------------------------------------------------
@@ -736,13 +773,13 @@ class Controller:
             raise RuntimeError("engine stopped while applying the change")
         return result[0]
 
-    def _prepare(self, slug: str) -> _Prepared:
+    def _prepare(self, slug: str, mode: str | None = None, palette: dict | None = None) -> _Prepared:
         p = load_profile(slug)
         theme = load_theme(p.theme)
-        params = build_params(theme, self.devices, p.palette, p.params)
-        render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
-        # Own reaction instances for loops, so loop rendering can't disturb the live smoothing state.
-        loop_render = compose(theme.render, [make_reaction(r, self.devices) for r in p.reactions])
+        params = build_params(theme, self.devices, {**p.palette, **(palette or {})}, p.params)
+        react = reactivity.plan(p, theme, mode)
+        render = react.render(self.devices)
+        loop_render = react.render(self.devices, loop=True)
         wireless = None
         if self.wireless is not None:
             cfg = p.wireless
@@ -765,10 +802,11 @@ class Controller:
                 refresh_s=float(cfg.get("refresh_s", 4.0)),
                 beats=int(cfg.get("beats", 8)),
                 frames_per_beat=int(cfg.get("frames_per_beat", 6)),
+                watch=react.watch,
             )
-        prep = _Prepared(p, theme, params, render, loop_render, wireless)
+        prep = _Prepared(p, react, theme, params, render, loop_render, wireless)
         try:
-            for name in dict.fromkeys(p.signals):
+            for name in react.signals:
                 if name not in self._signals:
                     s = self._make_signal(name)
                     s.start()
@@ -787,7 +825,7 @@ class Controller:
             seed = prep.seeds[name]
             self._signal_keys[name] = tuple(seed)
             values.update(seed)
-        wanted = list(dict.fromkeys(prep.profile.signals))
+        wanted = prep.react.signals
         stale = []
         for name in [n for n in self._signals if n not in wanted]:
             for key in self._signal_keys.pop(name, ()):
@@ -796,6 +834,7 @@ class Controller:
         self.engine.signals = [self._signals[n] for n in wanted]
         self.engine.params = prep.params
         self.profile, self.theme, self.params = prep.profile, prep.theme, prep.params
+        self.react = prep.react
         self._render, self._loop_render = prep.render, prep.loop_render
         if prep.wireless is not None:
             self.wireless.apply_retarget(prep.wireless)

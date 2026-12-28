@@ -105,7 +105,7 @@ def test_two_fans_may_not_share_an_id(tmp_path):
 
 
 def test_shipped_profiles_exist():
-    assert {"sakura-frost", "glacier-aurora", "audio-pulse"} <= set(list_profiles())
+    assert {"sakura", "glacier-aurora", "audio-pulse"} <= set(list_profiles())
 
 
 @pytest.mark.parametrize("slug", list_profiles())
@@ -124,7 +124,7 @@ def test_profile_loads(slug, devices):
 
 
 def test_sakura_palette_matches_reference():
-    p = load_profile("sakura-frost")
+    p = load_profile("sakura")
     assert p.palette["white"].tolist() == [0xFF, 0xF1, 0xE6]
     assert p.palette["pink"].tolist() == [0xFF, 0x9E, 0xD8]
     assert p.palette["cyan"].tolist() == [0x5C, 0xE1, 0xE6]

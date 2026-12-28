@@ -1,6 +1,11 @@
+from pathlib import Path
+
 import pytest
 
 from podle.config import load_devices
+
+# A profile that drives only the pump and the Strimers and sets the pump LCD. No shipped one does.
+PUMP_AND_STRIMERS = str(Path(__file__).parent / "fixtures" / "profiles" / "pump-and-strimers.toml")
 
 
 @pytest.fixture

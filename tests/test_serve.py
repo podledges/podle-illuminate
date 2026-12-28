@@ -10,6 +10,7 @@ import time
 import tomllib
 import tracemalloc
 import urllib.request
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -31,7 +32,7 @@ from podle.themes import load_theme
 from podle.wireless import registry
 from podle.wireless.transport import DryRunTransport
 
-from conftest import stub_encode
+from conftest import PUMP_AND_STRIMERS, stub_encode
 from test_wireless_output import fake_registry
 
 
@@ -196,7 +197,7 @@ def test_every_fan_in_the_case_can_be_held(devices):
 def test_holds_survive_a_profile_switch_and_dim_with_the_masters(devices):
     ctl, _ = make_controller(devices)
     try:
-        ctl.switch("sakura-frost")
+        ctl.switch("sakura")
         ctl.hold_fans(["side-2"], "#FFFFFF", 1.0)
         side = next(d for d in devices if d.name == "side fans")
         ctl.engine.tick(0.1)
@@ -223,7 +224,7 @@ def test_refresh_drives_devices_bound_in_l_connect_while_the_server_runs(devices
     full = fake_registry(devices)
     was_out = ("bottom fans", "24-pin strimer", "HS II S1")
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     out_macs = {d.mac.lower() for d in devices if d.name in was_out}
     w = dry_wireless(
         devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
@@ -259,7 +260,7 @@ def test_refresh_drives_devices_bound_in_l_connect_while_the_server_runs(devices
 def test_a_hold_outside_the_profile_targets_is_driven_until_released(devices):
     """Holding a fan the profile leaves out plays on that fan's group; releasing hands it back."""
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-hydroshift")  # targets the pump and Strimers only
+    ctl.switch(PUMP_AND_STRIMERS)  # targets the pump and Strimers only
     cfg = ctl.profile.wireless
     profile_targets = {d.name for d in devices if d.kind in {"pump", "strimer"}}
     w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params(), targets=cfg["targets"])
@@ -318,7 +319,7 @@ def test_a_hold_on_a_group_the_targets_reach_by_kind_leaves_the_loop_alone(devic
 
 def test_refresh_without_a_wireless_output_says_so(devices):
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     try:
         with pytest.raises(ValueError, match="no registry to re-read"):
             ctl.refresh_devices()
@@ -329,8 +330,8 @@ def test_refresh_without_a_wireless_output_says_so(devices):
 def test_holding_a_fan_reuploads_only_that_fan_to_the_wireless_loop(devices):
     """What the device actually plays: one fan's LEDs flat, every other LED as the profile had it."""
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-frost")
-    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
+    ctl.switch("sakura")
+    w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params(), clock=lambda: 0.0)
     ctl.attach_wireless(w)
     uploads = {}
     stub_encode(w, uploads)
@@ -366,7 +367,7 @@ def test_switch_swaps_signals(devices):
     preview.open()
     try:
         ctl.switch("sakura-music")  # clock + audio
-        assert ctl.profile.slug == "sakura-music"
+        assert ctl.profile.slug == "sakura" and ctl.react.mode == "music"
         audio = next(s for s in made if s.name == "audio")
         assert audio.started == 1 and audio in ctl.engine.signals
         ctl.engine.tick(0.1)
@@ -383,7 +384,7 @@ def test_switch_swaps_signals(devices):
 def test_speed_scales_theme_clock(devices):
     ctl, _ = make_controller(devices)
     seen = []
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     ctl._render = lambda t, v, p, f: seen.append(t)
     ctl.set_masters(speed=2.0)
     for t in (0.0, 1.0, 2.0):
@@ -394,7 +395,7 @@ def test_speed_scales_theme_clock(devices):
 
 def test_switch_while_running_applies_on_engine_thread(devices):
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     th = threading.Thread(target=ctl.run, kwargs={"duration": 3.0})
     th.start()
     try:
@@ -412,10 +413,10 @@ def test_switch_while_running_applies_on_engine_thread(devices):
 def test_burst_of_switches_applies_only_the_newest(devices):
     """Clicks that pile up while a switch is being applied collapse to the last one."""
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     prepared = []
     real = ctl._prepare
-    ctl._prepare = lambda slug: prepared.append(slug) or real(slug)
+    ctl._prepare = lambda slug, *rest: prepared.append(slug) or real(slug, *rest)
     threads = []
     with ctl._lock:  # a switch is "in progress"; queue three more behind it, in order
         for i, slug in enumerate(["glacier-aurora", "sakura-music", "cyberpunk"]):
@@ -476,7 +477,7 @@ def test_swapping_profiles_does_not_leak(devices):
 
 def test_wireless_switch_becomes_active_after_upload(devices, monkeypatch):
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-hydroshift")
+    ctl.switch(PUMP_AND_STRIMERS)
     cfg = ctl.profile.wireless
     w = dry_wireless(
         devices,
@@ -494,33 +495,33 @@ def test_wireless_switch_becomes_active_after_upload(devices, monkeypatch):
 
     def upload_device(device, rf, eff):
         upload_started.set()
-        assert ctl.profile.slug == "sakura-hydroshift"
+        assert ctl.profile.slug == "pump-and-strimers"
         assert release_upload.wait(5)
         uploaded.append(device.name)
 
     monkeypatch.setattr(w, "_upload_device", upload_device)
     error = []
-    thread = threading.Thread(target=lambda: _capture_error(error, ctl.switch, "sakura-frost"))
+    thread = threading.Thread(target=lambda: _capture_error(error, ctl.switch, "sakura"))
     thread.start()
     try:
         assert upload_started.wait(5)
-        assert ctl.profile.slug == "sakura-hydroshift"
+        assert ctl.profile.slug == "pump-and-strimers"
         ticks = ctl.engine.ticks
         ctl.engine.tick(0.1)
         assert ctl.engine.ticks == ticks + 1
-        assert ctl.profile.slug == "sakura-hydroshift"
+        assert ctl.profile.slug == "pump-and-strimers"
         release_upload.set()
         thread.join(5)
         assert not thread.is_alive() and not error
         all_names = {d.name for d in devices}
-        assert ctl.profile.slug == "sakura-frost"
+        assert ctl.profile.slug == "sakura"
         assert set(uploaded) == all_names
         assert {d.name for d in w.devices} == set(w.rf) == set(w.buf.data) == all_names
 
         previous = (ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf)
         removed = sorted(d.name for d in devices if d.kind == "fans")
         with pytest.raises(WirelessCoverageError) as exc:
-            ctl.switch("sakura-hydroshift")
+            ctl.switch(PUMP_AND_STRIMERS)
         assert all(name in str(exc.value) for name in removed)
         assert all(
             current is old
@@ -536,7 +537,7 @@ def test_wireless_switch_becomes_active_after_upload(devices, monkeypatch):
 
 def test_wireless_switch_renders_on_engine_thread_and_uploads_on_caller(devices, monkeypatch):
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-hydroshift")
+    ctl.switch(PUMP_AND_STRIMERS)
     cfg = ctl.profile.wireless
     w = dry_wireless(
         devices,
@@ -575,8 +576,8 @@ def test_wireless_switch_renders_on_engine_thread_and_uploads_on_caller(devices,
         thread.start()
         assert ready.wait(5)
         assert thread.is_alive()
-        ctl.switch("sakura-frost")
-        assert ctl.profile.slug == "sakura-frost"
+        ctl.switch("sakura")
+        assert ctl.profile.slug == "sakura"
         assert render_threads == [thread.ident]
         assert wait_threads == upload_threads == [caller]
     finally:
@@ -588,7 +589,7 @@ def test_wireless_switch_renders_on_engine_thread_and_uploads_on_caller(devices,
 
 def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypatch):
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-hydroshift")
+    ctl.switch(PUMP_AND_STRIMERS)
     cfg = ctl.profile.wireless
     now = [0.0]
     transport = DryRunTransport()
@@ -617,7 +618,7 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
     monkeypatch.setattr(w, "_upload_device", fail_partway)
     try:
         with pytest.raises(WirelessPartialUploadError) as exc:
-            ctl.switch("sakura-frost")
+            ctl.switch("sakura")
         missing = [d.name for d in devices[failed_index:]]
         message = str(exc.value)
         assert devices[0].name in message
@@ -650,7 +651,7 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
 
         monkeypatch.setattr(w, "_upload_device", fail_before_first)
         with pytest.raises(WirelessUploadError) as clean_exc:
-            ctl.switch("sakura-hydroshift")
+            ctl.switch(PUMP_AND_STRIMERS)
         assert not isinstance(clean_exc.value, WirelessPartialUploadError)
         assert w.suspended
 
@@ -673,8 +674,8 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
                 uploaded.set()
 
         monkeypatch.setattr(w, "_upload_device", succeed)
-        ctl.switch("sakura-hydroshift")
-        assert ctl.profile.slug == "sakura-hydroshift"
+        ctl.switch(PUMP_AND_STRIMERS)
+        assert ctl.profile.slug == "pump-and-strimers"
         assert not w.suspended
         assert completed == [d.name for d in w.devices]
         assert len(transport.packets) > blocked_packets
@@ -684,6 +685,8 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
         packets_after_reapply = len(transport.packets)
         ctl.engine.signal_values["bpm"] = 140.0
         now[0] += max(w.refresh_s, w.lcd_interval) + 1.0
+        w.send({})
+        now[0] += 1.0  # a new tempo has to last before it is worth an upload
         w.send({})
         assert uploaded.wait(5)
         assert completed == [d.name for d in w.devices]
@@ -695,7 +698,7 @@ def test_wireless_upload_failure_keeps_previous_profile_active(devices, monkeypa
 
 def test_wireless_lcd_failure_prevents_activation(devices, tmp_path, monkeypatch):
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-hydroshift")
+    ctl.switch(PUMP_AND_STRIMERS)
     cfg = ctl.profile.wireless
     w = dry_wireless(
         devices,
@@ -709,7 +712,7 @@ def test_wireless_lcd_failure_prevents_activation(devices, tmp_path, monkeypatch
     w.open()
     w.upload_current()
     previous = (ctl.profile, ctl.theme, ctl.params, w.devices, w.rf, w.buf)
-    source = profiles_dir() / "sakura-hydroshift.toml"
+    source = Path(PUMP_AND_STRIMERS)
     (tmp_path / "hydro-lcd.toml").write_bytes(source.read_bytes())
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
 
@@ -735,7 +738,7 @@ def test_wireless_lcd_failure_prevents_activation(devices, tmp_path, monkeypatch
 def test_power_off_blacks_out_leds_and_keeps_the_pump_lcd_on(devices):
     """The contract docs/home-assistant.md states: power covers the LEDs, never a profile's pump LCD."""
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-hydroshift")
+    ctl.switch(PUMP_AND_STRIMERS)
     cfg = ctl.profile.wireless
     w = dry_wireless(
         devices,
@@ -764,7 +767,7 @@ def test_power_off_blacks_out_leds_and_keeps_the_pump_lcd_on(devices):
 def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
     made = []
     ctl, _ = make_controller(devices, made)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     previous = ctl.profile
     w = WirelessOutput(
         devices,
@@ -799,7 +802,7 @@ def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
 def test_apply_timeout_cancels_install_and_stops_prepared_signals(devices, monkeypatch):
     made = []
     ctl, _ = make_controller(devices, made)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     previous = ctl.profile
     monkeypatch.setattr("podle.control.APPLY_TIMEOUT_S", 0.01)
     ctl._running = True
@@ -825,7 +828,7 @@ def test_apply_timeout_cancels_install_and_stops_prepared_signals(devices, monke
 def test_keyboard_interrupt_in_engine_callback_stops_switch_cleanly(devices, monkeypatch):
     made = []
     ctl, _ = make_controller(devices, made)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     previous = ctl.profile
     w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
     ctl.attach_wireless(w)
@@ -866,7 +869,7 @@ def test_keyboard_interrupt_in_engine_callback_stops_switch_cleanly(devices, mon
 
 def test_invalid_wireless_retarget_leaves_previous_profile_intact(devices, tmp_path, monkeypatch):
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-hydroshift")
+    ctl.switch(PUMP_AND_STRIMERS)
     cfg = ctl.profile.wireless
     w = WirelessOutput(
         devices,
@@ -900,7 +903,7 @@ def test_invalid_wireless_retarget_leaves_previous_profile_intact(devices, tmp_p
 @pytest.fixture
 def site(devices):
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     preview.open()
     srv = SiteServer(ctl, preview, port=0)
     srv.open()
@@ -935,7 +938,7 @@ def test_api_lists_profiles_with_palettes(site):
     profiles = json.loads(body)
     assert status == 200 and {p["slug"] for p in profiles} == set(list_profiles())
     active = [p for p in profiles if p["active"]]
-    assert [p["slug"] for p in active] == ["sakura-frost"]
+    assert [p["slug"] for p in active] == ["sakura"]
     assert all(c.startswith("#") for p in profiles for c in p["palette"].values())
     # The tile band is the rendered palette: theme defaults merged with the profile's own [palette].
     calm = next(p for p in profiles if p["slug"] == "voice-calm")
@@ -952,7 +955,7 @@ def test_api_switch_and_masters(site):
 
 def test_api_reports_wireless_upload_failure_without_advancing_profile(devices, monkeypatch):
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-hydroshift")
+    ctl.switch(PUMP_AND_STRIMERS)
     cfg = ctl.profile.wireless
     w = dry_wireless(
         devices,
@@ -977,7 +980,7 @@ def test_api_reports_wireless_upload_failure_without_advancing_profile(devices, 
     srv = SiteServer(ctl, preview, port=0)
     srv.open()
     try:
-        status, body = request(srv, "POST", "/api/profile", {"slug": "sakura-frost"})
+        status, body = request(srv, "POST", "/api/profile", {"slug": "sakura"})
         error = json.loads(body)["error"]
         assert status == 500
         assert "WirelessPartialUploadError" in error
@@ -985,7 +988,7 @@ def test_api_reports_wireless_upload_failure_without_advancing_profile(devices, 
         assert all(d.name in error for d in devices)
         status, body = request(srv, "GET", "/api/state")
         state = json.loads(body)
-        assert status == 200 and state["profile"] == "sakura-hydroshift"
+        assert status == 200 and state["profile"] == "pump-and-strimers"
         assert set(state["wireless"]["devices"]) == {d.name for d in devices if d.kind in {"pump", "strimer"}}
     finally:
         srv.close()
@@ -996,7 +999,7 @@ def test_api_reports_wireless_upload_failure_without_advancing_profile(devices, 
 
 def test_api_refuses_profile_that_would_drop_wireless_devices(devices):
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params())
     ctl.attach_wireless(w)
     preview.open()
@@ -1008,17 +1011,17 @@ def test_api_refuses_profile_that_would_drop_wireless_devices(devices):
     srv.open()
     try:
         removed = sorted(d.name for d in devices if d.kind == "fans")
-        status, body = request(srv, "POST", "/api/profile", {"slug": "sakura-hydroshift"})
+        status, body = request(srv, "POST", "/api/profile", {"slug": PUMP_AND_STRIMERS})
         error = json.loads(body)["error"]
         assert status == 400
         assert all(name in error for name in removed)
         assert transport.count == before_packets
         status, body = request(srv, "GET", "/api/state")
         state = json.loads(body)
-        assert status == 200 and state["profile"] == "sakura-frost"
+        assert status == 200 and state["profile"] == "sakura"
         assert set(state["wireless"]["devices"]) == {d.name for d in devices}
         status, body = request(srv, "GET", "/api/profiles")
-        assert [p["slug"] for p in json.loads(body) if p["active"]] == ["sakura-frost"]
+        assert [p["slug"] for p in json.loads(body) if p["active"]] == ["sakura"]
     finally:
         srv.close()
         w.close()
@@ -1050,7 +1053,7 @@ def test_api_refresh_rereads_the_registry_and_reports_what_changed(devices, monk
     full = fake_registry(devices)
     bottom = next(d for d in devices if d.name == "bottom fans")
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     w = dry_wireless(
         devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
         rf_devices={mac: r for mac, r in full.items() if mac != bottom.mac.lower()},
@@ -1142,7 +1145,7 @@ def test_api_state_reports_power_and_profile_slugs(site):
     assert status == 200
     assert state["on"] is True
     # The Home Assistant select binds its options here, so these must be profiles/*.toml slugs.
-    assert {"pink-nebula", "sakura-frost", "glacier-aurora"} <= set(state["profiles"])
+    assert {"pink-nebula", "sakura", "glacier-aurora"} <= set(state["profiles"])
     assert state["profile"] in state["profiles"]
 
 
@@ -1257,7 +1260,7 @@ def test_api_refuses_an_unusable_content_length_unread(site, discards, length):
 def lan_site(devices):
     """`illuminate serve --host 0.0.0.0` as the docs tell Home Assistant users to run it."""
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     preview.open()
     srv = SiteServer(ctl, preview, host="0.0.0.0", port=0)
     srv.open()
@@ -1315,7 +1318,7 @@ def test_printed_url_connects_for_both_binds(site, lan_site):
 def profile_files(site, tmp_path, monkeypatch):
     """An editable catalog isolated from the checked-in profiles and all hardware."""
     source = profiles_dir()
-    for slug in ("sakura-frost", "glacier-aurora"):
+    for slug in ("sakura", "glacier-aurora"):
         (tmp_path / f"{slug}.toml").write_bytes((source / f"{slug}.toml").read_bytes())
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     return tmp_path
@@ -1327,7 +1330,7 @@ def test_api_discovers_new_profiles_at_request_time(site, profile_files):
     (profile_files / "new-profile.toml").write_text('name = "New profile"\ntheme = "sakura_frost"\n')
     status, body = request(site, "GET", "/api/profiles")
     assert status == 200
-    assert {p["slug"] for p in json.loads(body)} == {"sakura-frost", "glacier-aurora", "new-profile"}
+    assert {p["slug"] for p in json.loads(body)} == {"sakura", "glacier-aurora", "new-profile"}
     status, body = request(site, "POST", "/api/profile", {"slug": "new-profile"})
     assert status == 200 and json.loads(body)["profile"] == "new-profile"
 
@@ -1337,21 +1340,21 @@ def test_api_empty_catalog_keeps_running_profile(site, profile_files):
         path.unlink()
     status, body = request(site, "GET", "/api/profiles")
     assert status == 200 and json.loads(body) == []
-    assert site.controller.state()["profile"] == "sakura-frost"
+    assert site.controller.state()["profile"] == "sakura"
 
 
-@pytest.mark.parametrize("slug", ["broken", "sakura-frost"])
+@pytest.mark.parametrize("slug", ["broken", "sakura"])
 def test_api_malformed_profile_does_not_break_catalog_or_active_state(site, profile_files, slug):
     (profile_files / f"{slug}.toml").write_text('theme = [invalid TOML')
     status, body = request(site, "GET", "/api/profiles")
     profiles = {p["slug"]: p for p in json.loads(body)}
     assert status == 200
     assert profiles[slug]["error"] and profiles[slug]["palette"] == {}
-    assert profiles["sakura-frost"]["active"]  # loaded state survives a bad edit on disk
+    assert profiles["sakura"]["active"]  # loaded state survives a bad edit on disk
     assert "error" not in profiles["glacier-aurora"]
     status, body = request(site, "POST", "/api/profile", {"slug": slug})
     assert status == 400 and json.loads(body)["error"]
-    assert site.controller.state()["profile"] == "sakura-frost"
+    assert site.controller.state()["profile"] == "sakura"
     status, _ = request(site, "POST", "/api/profile", {"slug": "glacier-aurora"})
     assert status == 200  # a broken file never prevents selecting another profile
 
@@ -1363,7 +1366,7 @@ def test_api_state_only_offers_profiles_that_can_be_selected(site, profile_files
 
     status, body = request(site, "GET", "/api/state")
     offered = json.loads(body)["profiles"]
-    assert status == 200 and "sakura-frost" in offered
+    assert status == 200 and "sakura" in offered
     assert "broken" not in offered  # the HA select binds its options to this list
     status, _ = request(site, "POST", "/api/profile", {"slug": "broken"})
     assert status == 400  # which is exactly what offering it would have led to
@@ -1371,10 +1374,10 @@ def test_api_state_only_offers_profiles_that_can_be_selected(site, profile_files
 
 def test_api_state_still_offers_the_active_profile_when_its_file_breaks(site, profile_files):
     """The HA select binds its state to `profile` and its options to `profiles`, so the two can't disagree."""
-    (profile_files / "sakura-frost.toml").write_text('theme = [invalid TOML')
+    (profile_files / "sakura.toml").write_text('theme = [invalid TOML')
     status, body = request(site, "GET", "/api/state")
     state = json.loads(body)
-    assert status == 200 and state["profile"] == "sakura-frost"
+    assert status == 200 and state["profile"] == "sakura"
     assert state["profile"] in state["profiles"]  # else HA rejects the state as an invalid option
     assert "glacier-aurora" in state["profiles"]
 
@@ -1386,7 +1389,7 @@ def test_api_profile_disappearing_after_listing_leaves_active_unchanged(site, pr
     status, body = request(site, "POST", "/api/profile", {"slug": "glacier-aurora"})
     assert status == 400 and "no profile" in json.loads(body)["error"]
     status, body = request(site, "GET", "/api/state")
-    assert status == 200 and json.loads(body)["profile"] == "sakura-frost"
+    assert status == 200 and json.loads(body)["profile"] == "sakura"
 
 
 @pytest.mark.parametrize(
@@ -1531,7 +1534,7 @@ def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypat
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
     output = capsys.readouterr()
-    assert "sakura-frost" in output.err
+    assert "sakura" in output.err
     assert "Traceback" not in output.err
 
 
@@ -1541,14 +1544,14 @@ def test_explicit_unusable_wireless_profile_is_not_substituted(
 ):
     from podle.cli import main
 
-    (tmp_path / "sakura-frost.toml").write_text(
+    (tmp_path / "sakura.toml").write_text(
         'theme = "sakura_frost"\n[wireless]\ntargets = ["keyboard"]\n'
     )
     (tmp_path / "working.toml").write_text('theme = "sakura_frost"\n')
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
     assert main([
-        "serve", "sakura-frost", "--duration", "0.01", "--port", "0", *extra
+        "serve", "sakura", "--duration", "0.01", "--port", "0", *extra
     ]) == 1
     output = capsys.readouterr()
     assert "match no device" in output.err
@@ -1579,7 +1582,7 @@ def test_empty_catalog_preserves_explicit_and_wireless_validation(tmp_path, monk
 def test_http_switch_renders_in_install_tick_without_restart(devices, monkeypatch):
     """The POST acknowledges a live install; that very tick renders it on the same engine/buffers."""
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     engine, frames = ctl.engine, dict(ctl.engine.frames)
     lifecycle, installed, rendered = [], [], []
     ready, frame_ready = threading.Event(), threading.Event()
@@ -1644,20 +1647,20 @@ def _pump(devices):
 
 def test_set_palette_applies_live_and_writes_nothing(devices, profile_files):
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     pump = _pump(devices)
     ctl.engine.tick(0.0)
     was = ctl.engine.frames[pump.name].copy()
-    before = (profile_files / "sakura-frost.toml").read_bytes()
+    before = (profile_files / "sakura.toml").read_bytes()
 
-    ctl.set_palette("sakura-frost", {"cyan": "#FF0000"})
+    ctl.set_palette("sakura", {"cyan": "#FF0000"})
 
     ctl.engine.tick(0.1)
     now = ctl.engine.frames[pump.name]
     assert now[:, 0].min() > now[:, 1].max() and now[:, 0].min() > now[:, 2].max()
     assert not (now == was).all()
     assert ctl.state()["colors"] == {"white": "#FFF1E6", "pink": "#FF9ED8", "cyan": "#FF0000"}
-    assert (profile_files / "sakura-frost.toml").read_bytes() == before
+    assert (profile_files / "sakura.toml").read_bytes() == before
     preview.close()
     ctl.close()
 
@@ -1680,18 +1683,18 @@ def test_save_palette_is_a_no_op_for_a_profile_with_no_palette_section(devices, 
 
 def test_set_palette_rejects_an_unknown_colour(devices):
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     with pytest.raises(ValueError, match="gold"):
-        ctl.set_palette("sakura-frost", {"gold": "#FFD700"})
+        ctl.set_palette("sakura", {"gold": "#FFD700"})
     preview.close()
     ctl.close()
 
 
 def test_set_palette_ignores_a_request_for_a_profile_no_longer_active(devices):
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     ctl.switch("glacier-aurora")
-    ctl.set_palette("sakura-frost", {"cyan": "#FF0000"})  # a newer switch already won; no error, no effect
+    ctl.set_palette("sakura", {"cyan": "#FF0000"})  # a newer switch already won; no error, no effect
     assert ctl.profile.slug == "glacier-aurora"
     preview.close()
     ctl.close()
@@ -1700,7 +1703,7 @@ def test_set_palette_ignores_a_request_for_a_profile_no_longer_active(devices):
 def test_save_palette_refuses_when_not_the_active_profile(devices, profile_files):
     before = (profile_files / "glacier-aurora.toml").read_bytes()
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     with pytest.raises(ValueError, match="active profile"):
         ctl.save_palette("glacier-aurora")
     assert (profile_files / "glacier-aurora.toml").read_bytes() == before
@@ -1709,13 +1712,13 @@ def test_save_palette_refuses_when_not_the_active_profile(devices, profile_files
 
 
 def test_save_palette_writes_only_the_palette_colours(devices, profile_files):
-    frost = profile_files / "sakura-frost.toml"
+    frost = profile_files / "sakura.toml"
     frost.write_text(frost.read_text(encoding="utf-8") + '\n[vendor]\nsecret = "keep"\n', encoding="utf-8")
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
-    ctl.set_palette("sakura-frost", {"cyan": "#112233"})
+    ctl.switch("sakura")
+    ctl.set_palette("sakura", {"cyan": "#112233"})
 
-    ctl.save_palette("sakura-frost")
+    ctl.save_palette("sakura")
 
     text = frost.read_text(encoding="utf-8")
     data = tomllib.loads(text)
@@ -1728,26 +1731,26 @@ def test_save_palette_writes_only_the_palette_colours(devices, profile_files):
 
 
 def test_api_palette_preview_and_save(site, profile_files):
-    frost = profile_files / "sakura-frost.toml"
+    frost = profile_files / "sakura.toml"
     frost_before = frost.read_bytes()
     glacier_before = (profile_files / "glacier-aurora.toml").read_bytes()
 
-    status, body = request(site, "POST", "/api/palette", {"slug": "sakura-frost", "colors": {"cyan": "#112233"}})
+    status, body = request(site, "POST", "/api/palette", {"slug": "sakura", "colors": {"cyan": "#112233"}})
     payload = json.loads(body)
     assert status == 200
     assert payload["colors"] == {"white": "#FFF1E6", "pink": "#FF9ED8", "cyan": "#112233"}
     assert frost.read_bytes() == frost_before  # nothing saved yet
 
-    status, body = request(site, "POST", "/api/save", {"slug": "sakura-frost"})
+    status, body = request(site, "POST", "/api/save", {"slug": "sakura"})
     payload = json.loads(body)
-    assert status == 200 and payload["profile"] == "sakura-frost"
+    assert status == 200 and payload["profile"] == "sakura"
     data = tomllib.loads(frost.read_text(encoding="utf-8"))
     assert data["palette"]["cyan"] == "#112233"
     assert (profile_files / "glacier-aurora.toml").read_bytes() == glacier_before
 
 
 def test_api_palette_rejects_unknown_colour(site):
-    status, body = request(site, "POST", "/api/palette", {"slug": "sakura-frost", "colors": {"gold": "#FFD700"}})
+    status, body = request(site, "POST", "/api/palette", {"slug": "sakura", "colors": {"gold": "#FFD700"}})
     assert status == 400 and "gold" in json.loads(body)["error"]
 
 
@@ -1757,26 +1760,26 @@ def test_api_save_refuses_a_profile_that_is_not_active(site, profile_files):
 
 
 def test_api_save_refuses_an_unsupported_palette_form(site, profile_files):
-    frost = profile_files / "sakura-frost.toml"
+    frost = profile_files / "sakura.toml"
     frost.write_text(
         'name = "Sakura Frost"\ntheme = "sakura_frost"\nsignals = ["clock"]\n\n'
         '[palette]\nwhite = ["#FFF1E6"]\npink = "#FF9ED8"\ncyan = "#5CE1E6"\n',
         encoding="utf-8",
     )
     before = frost.read_bytes()
-    status, body = request(site, "POST", "/api/save", {"slug": "sakura-frost"})
+    status, body = request(site, "POST", "/api/save", {"slug": "sakura"})
     assert status == 400
     assert frost.read_bytes() == before
 
 
 @pytest.mark.parametrize("path, body", [
-    ("/api/palette", {"slug": "sakura-frost", "colors": {}}),
-    ("/api/palette", {"slug": "sakura-frost"}),
+    ("/api/palette", {"slug": "sakura", "colors": {}}),
+    ("/api/palette", {"slug": "sakura"}),
     ("/api/palette", {"colors": {"cyan": "#FF0000"}}),
-    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": 5}}),
-    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": None}}),
-    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": ["#FF0000"]}}),
-    ("/api/palette", {"slug": "sakura-frost", "colors": {"cyan": "not a colour"}}),
+    ("/api/palette", {"slug": "sakura", "colors": {"cyan": 5}}),
+    ("/api/palette", {"slug": "sakura", "colors": {"cyan": None}}),
+    ("/api/palette", {"slug": "sakura", "colors": {"cyan": ["#FF0000"]}}),
+    ("/api/palette", {"slug": "sakura", "colors": {"cyan": "not a colour"}}),
     ("/api/save", {}),
 ])
 def test_api_palette_and_save_reject_bad_input(site, path, body):
@@ -1801,7 +1804,7 @@ def test_api_screens_sets_the_mode_and_reports_each_screen(devices):
     ctl, preview = make_controller(devices)
     ctl.screens = ScreenManager(load_screens())  # dry run: DryRunScreenTransport
     ctl.screens.start()
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     srv = SiteServer(ctl, preview, port=0)
     srv.open()
     try:

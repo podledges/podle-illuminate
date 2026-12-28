@@ -7,6 +7,7 @@ Features (all floats; 0..1 unless noted):
   beat                       1.0 on a detected beat, decaying over ~120 ms
   bpm                        tempo estimate in beats per minute (0 until confident)
   bpm_conf                   0..1 confidence of the tempo estimate
+  beat_phase                 how far into the current beat we are, 0..1 (0 = on it), at that tempo
   silent                     1.0 while the input is effectively silent
 """
 
@@ -20,7 +21,7 @@ N_BANDS = 8
 FFT_SIZE = 2048
 BPM_MIN, BPM_MAX = 70.0, 180.0
 BAND_KEYS = tuple(f"band{i}" for i in range(N_BANDS))
-KEYS = ("level", "bass", "mid", "treble", "onset", "beat", "bpm", "bpm_conf", "silent") + BAND_KEYS
+KEYS = ("level", "bass", "mid", "treble", "onset", "beat", "bpm", "bpm_conf", "beat_phase", "silent") + BAND_KEYS
 
 
 class _Agc:
@@ -80,6 +81,7 @@ class AudioAnalyzer:
         self._ring[-n:] = block[-n:]
         self._t += self.dt
         v = self.values
+        v["beat_phase"] = (v["beat_phase"] + self.dt * v["bpm"] / 60.0) % 1.0
 
         rms = float(np.sqrt(np.mean(np.square(block, dtype=np.float32)))) if block.size else 0.0
         if rms < self.silence_rms:
@@ -115,7 +117,7 @@ class AudioAnalyzer:
     def _decay(self, v: dict[str, float]) -> None:
         k = math.exp(-self.dt / 0.25)
         for key in KEYS:
-            if key not in ("bpm", "bpm_conf", "silent"):
+            if key not in ("bpm", "bpm_conf", "beat_phase", "silent"):
                 v[key] *= k
         v["beat"] = 0.0 if v["beat"] < 1e-3 else v["beat"]
         v["silent"] = 1.0
@@ -161,4 +163,9 @@ class AudioAnalyzer:
                 0.7 * self._bpm_smooth + 0.3 * bpm
             )
             v["bpm"] = float(self._bpm_smooth)
+            # Which offset, in steps back from the newest block, puts a beat on most of the onsets.
+            step = 60.0 / v["bpm"] / self.dt
+            back = np.arange(env.size)[::-1]
+            turn = np.exp(-back / (2.0 / self.dt) - 2j * np.pi * back / step)  # the last ~2 s count most
+            v["beat_phase"] = float(-np.angle(np.dot(env, turn)) / (2 * np.pi)) % 1.0
         v["bpm_conf"] = min(conf * 2.0, 1.0)

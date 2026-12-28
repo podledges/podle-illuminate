@@ -122,45 +122,44 @@ def test_usb_transport_write_requires_open():
 PROXY_BUDGET = int(packets.MAX_COMPRESSED_LEN * 0.9)  # 10% margin, since zlib is not the device codec
 
 
-def profile_loop(slug, bpm=None):
-    """A profile's loop as WirelessOutput would upload it: its own [wireless] geometry, the theme alone.
+def profile_loop(slug, bpm=None, mode=None):
+    """A profile's loop as WirelessOutput would upload it: its own [wireless] geometry, in one mode.
 
-    `bpm=None` is the free-running loop, 0.1 s per frame on one fixed signal snapshot. A number is
-    the tempo loop the output uploads instead once audio has a confident beat: the interval becomes
-    `beats * 60 / bpm / frames` and `FakeAudio(bpm)` drives the theme frame by frame. That second
-    loop is the busier of the two - every frame sits at a different point in the bar, so it
-    compresses worse - and it is the one most of the case actually plays while music is on.
-
-    `[[reaction]]` blocks compose on top of the theme and are not covered here.
+    `bpm=None` is the free-running loop, 0.1 s per frame. A number is the tempo loop the output
+    uploads instead once music has a confident beat, at full loudness: the busier of the two, since
+    every frame sits at a different point in the bar and so compresses worse. In voice mode she is
+    speaking, which is the busier half of that mode.
     """
+    from podle import reactivity
     from podle.config import load_profile
-    from podle.loop import fit_to_loop
-    from podle.signals.fake_audio import FakeAudio
+    from podle.outputs.wireless import WirelessOutput
     from podle.themes import build_params, load_theme
+    from test_wireless_output import fake_registry
 
     devices = load_devices()
     prof = load_profile(slug)
     theme = load_theme(prof.theme)
-    beats = int(prof.wireless.get("beats", 8))
-    frames = beats * int(prof.wireless.get("frames_per_beat", 6))
-    interval = 0.1 if bpm is None else beats * 60.0 / bpm / frames
-    buf = LoopBuffer(devices, frames=frames, interval=interval)
-    params = fit_to_loop(theme, build_params(theme, devices, prof.palette, prof.params), buf.period)
-    if bpm is None:
-        return frames, buf.render(theme, params)
-    fake = FakeAudio(bpm)
-    return frames, buf.render(theme, params, signals_at=lambda t: dict(fake.at(t)))
+    react = reactivity.plan(prof, theme, mode)
+    params = build_params(theme, devices, prof.palette, prof.params)
+    beats, per_beat = int(prof.wireless.get("beats", 8)), int(prof.wireless.get("frames_per_beat", 6))
+    out = WirelessOutput(devices, theme, react.render(devices, loop=True), params,
+                         rf_devices=fake_registry(devices), beats=beats, frames_per_beat=per_beat)
+    sound = {"level": 1.0, "bass": 1.0, "mid": 1.0, "treble": 1.0, "voice.speaking": 1.0}
+    key = ("free",) if bpm is None else ("bpm", bpm)
+    _, data, _ = out._render_loop_for(theme, params, out.buf, out._looper.render, beats, key, sound)
+    return beats * per_beat, data
 
 
 # Free-running, then both ends and the middle of the tempo range the audio signal can report.
 TEMPOS = [None, BPM_MIN, 0.5 * (BPM_MIN + BPM_MAX), BPM_MAX]
-TEMPO_IDS = ["free"] + [f"bpm{b:g}" for b in TEMPOS[1:]]
+CASES = [("off", None), *(("music", bpm) for bpm in TEMPOS), ("voice", None)]
+CASE_IDS = [mode if bpm is None else f"{mode}-bpm{bpm:g}" for mode, bpm in CASES]
 
 
 @pytest.mark.skipif(not yuz.available(), reason="yuz.dll not installed")
-@pytest.mark.parametrize("bpm", TEMPOS, ids=TEMPO_IDS)
+@pytest.mark.parametrize("mode, bpm", CASES, ids=CASE_IDS)
 @pytest.mark.parametrize("slug", list_profiles())
-def test_profile_loop_fits_device_cap(slug, bpm):
+def test_profile_loop_fits_device_cap(slug, mode, bpm):
     """Every checked-in profile must reach every device, at any tempo it can be asked to run at.
 
     The authoritative check: L-Connect's own codec, so it needs yuz.dll (Windows).
@@ -169,18 +168,18 @@ def test_profile_loop_fits_device_cap(slug, bpm):
     """
     from podle.wireless.effect import fit_loop
 
-    frames, data = profile_loop(slug, bpm)
+    frames, data = profile_loop(slug, bpm, mode)
     for name, arr in data.items():
         assert (arr & 0b11 == 0).all(), name  # quantised to 6 bits
         try:
             fit_loop(arr)
         except ValueError as e:
-            pytest.fail(f"{slug} on {name} ({frames} frames x {arr.shape[1]} LEDs): {e}")
+            pytest.fail(f"{slug} {mode} on {name} ({frames} frames x {arr.shape[1]} LEDs): {e}")
 
 
-@pytest.mark.parametrize("bpm", TEMPOS, ids=TEMPO_IDS)
+@pytest.mark.parametrize("mode, bpm", CASES, ids=CASE_IDS)
 @pytest.mark.parametrize("slug", list_profiles())
-def test_profile_loop_stays_within_proxy_size_budget(slug, bpm):
+def test_profile_loop_stays_within_proxy_size_budget(slug, mode, bpm):
     """A size budget that runs without yuz.dll, so that loop cannot grow out of range unnoticed.
 
     Measured at MIN_QUANTIZE_BITS, the depth `fit_loop` falls back to: that is the one size a
@@ -191,8 +190,8 @@ def test_profile_loop_stays_within_proxy_size_budget(slug, bpm):
     """
     from podle.wireless.effect import MIN_QUANTIZE_BITS, quantize_
 
-    frames, data = profile_loop(slug, bpm)
+    frames, data = profile_loop(slug, bpm, mode)
     for name, arr in data.items():
         floor = np.ascontiguousarray(quantize_(arr, MIN_QUANTIZE_BITS)).tobytes()
         size = len(zlib.compress(floor, 9))
-        assert size <= PROXY_BUDGET, f"{slug} on {name} ({frames} frames x {arr.shape[1]} LEDs): {size} B"
+        assert size <= PROXY_BUDGET, f"{slug} {mode} on {name} ({frames} frames x {arr.shape[1]} LEDs): {size} B"

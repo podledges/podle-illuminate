@@ -1,0 +1,44 @@
+# Sakura: the reference look (see CLAUDE.md). Fans flow warm white to blush pink, the Strimers carry
+# a pink pulse and the pump ring stays calm cyan. With music, the fans breathe and the Strimers
+# flash pink on the beat. Replaces Sakura Frost, Sakura Music and Sakura HydroShift, whose names
+# still work (OLD_NAMES in src/podle/config.py).
+name = "Sakura"
+theme = "sakura_frost"
+react = "off"       # starts as Sakura Frost; music makes it Sakura Music
+signals = ["clock"]
+fps = 30
+
+[palette]
+white = "#FFF1E6"   # warm white
+pink = "#FF9ED8"    # blush pink
+cyan = "#5CE1E6"    # ice cyan
+
+[params]
+fan_brightness = 0.6
+fan_speed = 0.05
+strimer_brightness = 0.45
+pulse_speed = 0.12
+pump_brightness = 0.5
+
+[[reaction]]
+type = "intensity"
+source = "level"
+targets = ["fans"]
+floor = 0.41       # the old Sakura Music drew its fans at 0.7 brightness, this at 0.6: same light
+ceiling = 1.17
+curve = 1.2
+smooth = 0.08
+
+[[reaction]]
+type = "intensity"
+targets = ["strimer"]
+floor = 1.11       # likewise: 0.5 there, 0.45 here
+ceiling = 1.11
+
+[[reaction]]
+type = "pulse"
+source = "beat"
+targets = ["strimer"]
+color = "#FF9ED8"
+amount = 0.6
+sharpness = 2.0

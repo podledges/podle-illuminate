@@ -1,0 +1,311 @@
+"""Off, music and voice on every profile, and what of it reaches loops the devices play by themselves."""
+
+import gc
+import tracemalloc
+
+import numpy as np
+import pytest
+
+from conftest import PUMP_AND_STRIMERS, stub_encode
+from test_serve import make_controller, request
+from test_wireless_output import Clock, fake_registry
+
+from podle import reactivity
+from podle.config import OLD_NAMES, list_profiles, load_profile
+from podle.loop import LoopBuffer, fit_to_loop
+from podle.outputs import wireless
+from podle.outputs.wireless import MIN_GAP_S, WirelessOutput
+from podle.serve import SiteServer
+from podle.themes import build_params, load_theme
+from podle.wireless.transport import DryRunTransport
+
+LOUD = {"level": 1.0, "bass": 0.9, "mid": 0.8, "treble": 0.7, "beat": 1.0, "voice": 1.0, "voice.speaking": 1.0}
+SONG = {"bpm": 120.0, "bpm_conf": 0.9, "silent": 0.0, "level": 0.8, "bass": 0.8, "mid": 0.5, "treble": 0.5}
+
+
+def frame(slug, devices, signals, mode, t=3.0):
+    p = load_profile(slug)
+    theme = load_theme(p.theme)
+    params = build_params(theme, devices, p.palette, p.params)
+    out = {d.name: np.zeros((d.led_count, 3), np.uint8) for d in devices}
+    reactivity.plan(p, theme, mode).render(devices)(t, signals, params, out)
+    return out
+
+
+def light(frames):
+    return float(np.mean([f.mean() for f in frames.values()]))
+
+
+def output(slug, devices, mode, signals, **kw):
+    """A dry wireless output for one profile in one mode, on a fake clock, recording its loops."""
+    p = load_profile(slug)
+    theme = load_theme(p.theme)
+    react = reactivity.plan(p, theme, mode)
+    clock, loops = Clock(), {}
+    out = WirelessOutput(
+        devices, theme, react.render(devices, loop=True), build_params(theme, devices, p.palette, p.params),
+        rf_devices=fake_registry(devices), transport_factory=DryRunTransport, clock=clock, watch=react.watch,
+        beats=int(p.wireless.get("beats", 8)), frames_per_beat=int(p.wireless.get("frames_per_beat", 6)), **kw,
+    )
+    stub_encode(out, loops)
+    out._upload_device = lambda *a: None
+    out.bind_signals(signals)
+    return out, clock, loops
+
+
+def uploads(out, clock, seconds, change=lambda t: None, step=1 / 30):
+    """Run the output on the fake clock, taking each queued loop at once. Returns when they were queued."""
+    times, start = [], clock.t
+    while clock.t - start < seconds:
+        clock.t += step
+        change(clock.t - start)
+        out.send({})
+        if out._jobs.pop("loop", None):
+            times.append(round(clock.t - start, 2))
+    return times
+
+
+# --- modes ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("slug", list_profiles())
+def test_every_profile_ignores_sound_when_off_and_shows_it_when_on(slug, devices):
+    quiet = {"silent": 1.0}
+    off = frame(slug, devices, quiet, "off")
+    assert light(off) > 1
+    assert all((off[n] == f).all() for n, f in frame(slug, devices, LOUD, "off").items())
+    for mode in ("music", "voice"):
+        still, moved = frame(slug, devices, quiet, mode), frame(slug, devices, LOUD, mode)
+        assert light(moved) > 1.25 * light(still), mode
+        assert light(still) > 0.1 * light(off), f"{mode}: a quiet room must not go dark"
+
+
+def test_pink_nebula_off_is_exactly_the_theme(devices):
+    """The owner's favourite: live and on the devices, the bare theme and nothing else."""
+    p = load_profile("pink-nebula")
+    assert p.react == "off"
+    theme = load_theme(p.theme)
+    params = build_params(theme, devices, p.palette, p.params)
+    bare = {d.name: np.zeros((d.led_count, 3), np.uint8) for d in devices}
+    theme.render(3.0, {}, params, bare)
+    assert all((bare[n] == f).all() for n, f in frame("pink-nebula", devices, LOUD, "off").items())
+
+    out, clock, _ = output("pink-nebula", devices, "off", dict(SONG, bpm=0.0))
+    buf = LoopBuffer(devices, 280, 0.1)
+    before = buf.render(theme, fit_to_loop(theme, params, buf.period), {})
+    for clock.t in (0.0, 7.3):
+        _, now, _ = out._render_loop_for(theme, params, out.buf, out._looper.render, 40, ("free",), {})
+        for name, loop in now.items():  # started later, it is the same loop from a later frame
+            assert (loop == np.roll(before[name], -round(clock.t / 0.1), axis=0)).all()
+
+
+def test_pink_nebula_keeps_its_hue_while_reacting(devices):
+    off = frame("pink-nebula", devices, {}, "off")
+    for mode in ("music", "voice"):
+        for name, f in frame("pink-nebula", devices, LOUD, mode).items():
+            assert f.max() < 255, "bright enough to clip is bright enough to wash out"
+            a, b = off[name].sum(0) / off[name].sum(), f.sum(0) / f.sum()
+            assert np.abs(a - b).max() < 0.02
+
+
+def test_plan_signals_and_watches(devices):
+    def of(slug, mode=None):
+        p = load_profile(slug)
+        r = reactivity.plan(p, load_theme(p.theme), mode)
+        return r.mode, r.signals, r.watch
+
+    assert of("pink-nebula") == ("off", ("clock",), ())
+    assert of("pink-nebula", "music") == ("music", ("clock", "audio"), ("level",))
+    assert of("cyberpunk") == ("music", ("clock", "audio"), ("level",))
+    assert of("cyberpunk", "voice") == ("voice", ("clock", "voice"), ("voice.speaking",))
+    assert of("cyberpunk", "off") == ("off", ("clock",), ())
+    assert of("voice-calm") == ("voice", ("clock", "voice"), ("voice.speaking",))
+    with pytest.raises(ValueError, match="unknown reactivity"):
+        of("cyberpunk", "loud")
+
+
+# --- one Sakura ------------------------------------------------------------------
+
+def test_the_old_sakura_names_are_the_one_sakura(devices):
+    assert [s for s in list_profiles() if "sakura" in s] == ["sakura"]
+    assert {old: load_profile(old).react for old in OLD_NAMES} == {
+        "sakura-frost": "off", "sakura-music": "music", "sakura-hydroshift": "music"}
+    p = load_profile("sakura-hydroshift")
+    assert p.slug == "sakura" and not p.lcd and "targets" not in p.wireless
+
+
+def test_old_names_switch_and_save(devices, tmp_path, monkeypatch):
+    ctl, _ = make_controller(devices)
+    try:
+        for old, (new, mode) in OLD_NAMES.items():
+            ctl.switch(old)
+            assert (ctl.profile.slug, ctl.react.mode) == (new, mode)
+        ctl.set_palette("sakura-music", {"cyan": "#112233"})
+        assert ctl.state()["colors"]["cyan"] == "#112233"
+    finally:
+        ctl.close()
+
+
+# --- control ---------------------------------------------------------------------
+
+def test_the_choice_stays_across_profiles_and_keeps_unsaved_colours(devices):
+    ctl, _ = make_controller(devices)
+    try:
+        ctl.switch("sakura")
+        ctl.set_palette("sakura", {"cyan": "#112233"})
+        ctl.set_react("voice")
+        assert ctl.state()["colors"]["cyan"] == "#112233"
+        assert [s.name for s in ctl.engine.signals] == ["clock", "voice"]
+        ctl.switch("pink-nebula")
+        assert ctl.react.mode == "voice"
+        ctl.set_react("off")
+        assert [s.name for s in ctl.engine.signals] == ["clock"]
+        assert ctl.engine.signal_values["level"] == 0.0
+        with pytest.raises(ValueError):
+            ctl.set_react("loud")
+    finally:
+        ctl.close()
+
+
+def test_api_react(devices):
+    import json
+
+    ctl, preview = make_controller(devices)
+    ctl.switch("pink-nebula")
+    preview.open()
+    srv = SiteServer(ctl, preview, port=0)
+    srv.open()
+    try:
+        state = json.loads(request(srv, "GET", "/api/state")[1])["react"]
+        assert state["mode"] == "off" and state["modes"] == ["off", "music", "voice"] and state["delay"] == ""
+        status, body = request(srv, "POST", "/api/react", {"mode": "music"})
+        react = json.loads(body)["react"]
+        assert status == 200 and react["mode"] == "music" and "seconds" in react["delay"]
+        for bad in ({"mode": "loud"}, {}, {"mode": ["music"]}):
+            assert request(srv, "POST", "/api/react", bad)[0] == 400
+        assert json.loads(request(srv, "GET", "/api/state")[1])["react"]["mode"] == "music"
+    finally:
+        srv.close()
+        preview.close()
+        ctl.close()
+
+
+# --- on the devices ----------------------------------------------------------------
+
+def test_louder_music_is_a_brighter_loop_with_the_beat_in_it(devices):
+    """What used to be impossible: the level at upload time was frozen or replaced by a made-up one."""
+    out, clock, _ = output("pink-nebula", devices, "music", dict(SONG))
+    key = ("bpm", 120)
+
+    def loop(level):
+        return out._render_loop_for(out.theme, out.params, out.buf, out._looper.render, 40, key,
+                                    {**SONG, "level": level})[1]["bottom fans"].reshape(280, -1).mean(axis=1)
+
+    quiet, loud = loop(0.2), loop(1.0)
+    assert loud.mean() > 1.3 * quiet.mean()
+    beats = loud.reshape(40, 7).mean(axis=0)
+    assert beats.argmax() == 0 and beats[0] > 1.15 * beats[-1]
+
+
+def test_a_loudness_change_uploads_once_and_steady_music_only_resyncs(devices):
+    sig = dict(SONG)
+    out, clock, _ = output("cyberpunk", devices, "music", sig, refresh_s=1000.0)
+    assert uploads(out, clock, 30) == [pytest.approx(0.03, abs=0.01)]
+
+    def drop(t):
+        sig["level"] = 0.2
+
+    times = uploads(out, clock, 30, drop)
+    assert 1 <= len(times) <= 3 and times[0] < 2.0
+
+
+def test_wild_sound_never_floods_the_dongle(devices):
+    sig = dict(SONG)
+    out, clock, _ = output("cyberpunk", devices, "music", sig)
+
+    def wild(t):
+        sig["level"] = 1.0 if int(t / 1.7) % 2 else 0.0
+        sig["bpm"] = 80.0 + 60.0 * (int(t / 1.3) % 2)
+        sig["silent"] = float(int(t / 5) % 2)
+
+    times = uploads(out, clock, 60, wild)
+    assert len(times) > 5 and min(np.diff(times)) >= MIN_GAP_S - 0.05
+    out.stats.last_upload_ms = 3000.0  # a slow dongle gets at least as much rest as work
+    times = uploads(out, clock, 60, wild)
+    assert min(np.diff(times)) >= 6.0 - 0.05
+
+
+def test_she_speaks_and_stops(devices):
+    sig = {"voice": 0.0, "voice.speaking": 0.0}
+    out, clock, _ = output("pink-nebula", devices, "voice", sig)
+    assert len(uploads(out, clock, 20)) == 1  # idle: uploaded once, then left alone
+
+    def speak(t):
+        sig["voice.speaking"] = float(t < 10)
+        sig["voice"] = 0.5 + 0.5 * np.sin(9 * t) if t < 10 else 0.0
+
+    times = uploads(out, clock, 20, speak)
+    assert times == [pytest.approx(0.03, abs=0.05), pytest.approx(10.0, abs=0.1)]
+
+
+def test_the_beat_lands_where_the_song_has_it(devices):
+    out, clock, _ = output("audio-pulse", devices, "music", dict(SONG))
+    clock.t = 0.0
+    for clock.t, phase in ((0.0, 0.0), (0.7, 0.25), (3.21, 0.5), (9.9, 0.9)):
+        _, loops, _ = out._render_loop_for(out.theme, out.params, out.buf, out._looper.render, 8, ("bpm", 120),
+                                           {**SONG, "beat_phase": phase})
+        lit = loops["HS II S1"].reshape(48, -1).sum(axis=1).astype(float)
+        first = lit[:6].argmax()  # frames until the next beat, six to a beat
+        assert first == pytest.approx((1.0 - phase) % 1.0 * 6, abs=1.0), phase
+
+
+def test_a_failed_upload_is_tried_again(devices):
+    out, clock, _ = output("pink-nebula", devices, "off", {})
+    assert len(uploads(out, clock, 10)) == 1
+    out._failed = True
+    assert uploads(out, clock, 1) != []
+
+
+def test_a_waiting_lcd_block_goes_out_between_two_devices(devices):
+    """That block carries the pump speed, so it must not wait for a whole pass."""
+    out, _, _ = output(PUMP_AND_STRIMERS, devices, "music", {}, lcd=load_profile(PUMP_AND_STRIMERS).lcd)
+    order = []
+    out._write_lcd = lambda *a: order.append("lcd")
+
+    def upload(device, rf, eff):
+        order.append(device.name)
+        if len(order) == 2:
+            out._jobs["lcd"] = ("lcd", None)
+
+    out._upload_device = upload
+    out._upload(0.1, {d.name: np.zeros((1, d.led_count, 3), np.uint8) for d in out.devices})
+    assert order[:4] == [devices[0].name, devices[1].name, "lcd", devices[2].name]
+
+
+def test_following_the_sound_does_not_allocate(devices):
+    sig = dict(SONG)
+    out, clock, _ = output("cyberpunk", devices, "music", sig, refresh_s=1e9)
+    uploads(out, clock, 5)
+    gc.collect()
+    flt = [tracemalloc.Filter(False, tracemalloc.__file__)]
+    tracemalloc.start()
+    try:
+        for _ in range(200):
+            clock.t += 0.03
+            out.send({})
+        before = tracemalloc.take_snapshot()
+        for _ in range(5000):
+            clock.t += 0.03
+            out.send({})
+        after = tracemalloc.take_snapshot()
+    finally:
+        tracemalloc.stop()
+    stats = after.filter_traces(flt).compare_to(before.filter_traces(flt), "lineno")
+    assert sum(s.size_diff for s in stats) < 2048, "\n".join(map(str, stats[:4]))
+
+
+def test_the_delay_we_promise_covers_the_limits_we_set():
+    from podle.signals.voice import HOLD_S
+
+    one_pass = 0.8  # measured
+    assert MIN_GAP_S + one_pass <= 3.0  # voice, starting
+    assert HOLD_S + one_pass <= 4.0 and wireless.SMOOTH_S + MIN_GAP_S + one_pass <= 5.0

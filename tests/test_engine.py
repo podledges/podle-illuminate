@@ -84,7 +84,7 @@ class Recorder(Output):
 
 def test_run_opens_and_closes(devices):
     rec = Recorder()
-    engine = make_engine("sakura-frost", devices, [rec])
+    engine = make_engine("sakura", devices, [rec])
     engine.run(duration=0.3)
     assert rec.opened == 1 and rec.closed == 1
     assert 5 <= rec.sends <= 12  # ~9 at 30 fps
@@ -92,7 +92,7 @@ def test_run_opens_and_closes(devices):
 
 def test_run_closes_outputs_on_error(devices):
     good, bad = Recorder(), Recorder(fail_on_send=True)
-    engine = make_engine("sakura-frost", devices, [good, bad])
+    engine = make_engine("sakura", devices, [good, bad])
     with pytest.raises(RuntimeError):
         engine.run(duration=1.0)
     assert good.closed == 1 and bad.closed == 1
@@ -100,7 +100,7 @@ def test_run_closes_outputs_on_error(devices):
 
 def test_preview_serves_layout_and_frames(devices):
     out = PreviewOutput(devices, port=0)
-    engine = make_engine("sakura-frost", devices, [out])
+    engine = make_engine("sakura", devices, [out])
     out.open()
     try:
         layout = json.load(urllib.request.urlopen(out.url + "layout", timeout=5))

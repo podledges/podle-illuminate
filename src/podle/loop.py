@@ -78,17 +78,19 @@ class LoopBuffer:
         params: dict,
         signals: dict | None = None,
         signals_at: SignalsAt | None = None,
+        start: float = 0.0,
     ) -> dict[str, np.ndarray]:
         """Fill every frame. `signals` is a fixed snapshot; `signals_at(t)` instead gives per-frame
         values (e.g. `FakeAudio(bpm).at` for a tempo-synced beat). Pass params already fitted with
-        `fit_to_loop` for a seamless loop."""
+        `fit_to_loop` for a seamless loop. `start` is the time of the first frame, so a loop can go
+        on from where the previous one is."""
         snapshot = signals if signals is not None else {}
         custom = getattr(theme, "render_loop", None)
         if custom is not None and signals_at is None:
             custom(params, snapshot, self.data, self.interval)
         else:
             for i, frame in enumerate(self._frame_views):
-                t = i * self.interval
+                t = start + i * self.interval
                 theme.render(t, signals_at(t) if signals_at else snapshot, params, frame)
         if self.quantize_bits is not None:
             for arr in self.data.values():

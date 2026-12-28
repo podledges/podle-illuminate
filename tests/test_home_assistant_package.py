@@ -36,7 +36,7 @@ def package() -> dict:
 @contextmanager
 def serving(devices):
     ctl, preview = make_controller(devices)
-    ctl.switch("sakura-frost")
+    ctl.switch("sakura")
     preview.open()
     srv = SiteServer(ctl, preview, port=0)
     srv.open()

@@ -16,6 +16,9 @@ DEFAULTS = {
     "flash": 0.45,  # how far a full beat pulls toward the flash colour
 }
 
+# What it draws with music off: lit and still, not the near-dark floor.
+REST = {"beat": 0.5, "bass": 0.35}
+
 # Params in cycles per second; rounded to whole cycles per loop when rendering uploadable loops.
 LOOP_SPEEDS = ("sweep_speed",)
 

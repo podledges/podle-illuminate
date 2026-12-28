@@ -172,7 +172,7 @@ def test_serve_with_a_cooling_replay_opens_no_wireless_output(monkeypatch, tmp_p
         return original(self, duration=0.01, on_ready=None)
 
     monkeypatch.setattr(control.Controller, "run", run)
-    assert cli.main(["serve", "sakura-frost", "--preview-only", "--cooling-replay", str(path), "--port", "0"]) == 0
+    assert cli.main(["serve", "sakura", "--preview-only", "--cooling-replay", str(path), "--port", "0"]) == 0
     assert seen == {"outputs": ["PreviewOutput"], "cooling": "replay"}
 
 

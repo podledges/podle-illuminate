@@ -9,7 +9,7 @@ import sys
 from podle.config import load_devices, load_profile
 from podle.engine import Engine
 from podle.outputs.leddmx import COLOR_ORDER_OPTIONS, DISPLAY_NAME, LedDmxOutput, scan_leddmx
-from podle.reactions import compose, make_reaction
+from podle import reactivity
 from podle.signals import make_signal
 from podle.themes import build_params, load_theme
 
@@ -32,9 +32,9 @@ def cmd_run(args) -> int:
     profile = load_profile(args.profile)
     theme = load_theme(profile.theme)
     params = build_params(theme, devices, profile.palette, profile.params)
-    signals = [make_signal(name) for name in profile.signals]
-    reactions = [make_reaction(cfg, devices) for cfg in profile.reactions]
-    render = compose(theme.render, reactions)
+    react = reactivity.plan(profile, theme)
+    signals = [make_signal(name) for name in react.signals]
+    render = react.render(devices)
     output = LedDmxOutput(
         devices,
         send=args.send,

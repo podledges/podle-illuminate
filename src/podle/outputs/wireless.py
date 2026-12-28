@@ -3,14 +3,20 @@
 The devices can't take per-frame updates; they loop an uploaded animation. So instead of sending
 every engine frame, this output:
 
-1. checks once per tick whether an upload is due (tempo changed, or `refresh_s` elapsed). After
-   rendering settings change it waits `settle_s` first, so a burst of quick changes uploads only the last one;
-2. if so, renders `beats` beats of animation at the detected BPM (theme + reactions, with a
-   synthetic beat at that tempo) into a preallocated loop buffer, on the engine thread;
+1. checks once per tick whether an upload is due: the tempo changed, a watched signal (loudness, a
+   voice agent speaking) moved by `STEP` since the last upload, or `refresh_s` elapsed with a beat to
+   stay aligned to. Never sooner than `MIN_GAP_S` after the previous one, nor with the dongle busy
+   more than half the time. After rendering settings change it waits `settle_s` first, so a burst of
+   quick changes uploads only the last one;
+2. if so, renders `beats` beats of animation at the detected BPM (theme + reactions, with the beat and
+   speech shapes of `podle.reactivity` at the loudness heard now) into a preallocated loop buffer, on
+   the engine thread. It goes on from where the playing loop is, allowing for how long each device's
+   upload takes, so a new loop does not jump and beats land on time;
 3. hands the loop to a background worker, which compresses every device's loop before it uploads
    any of them, so a loop that is too big refuses the whole switch instead of half-applying it.
 
 Confirmed profile switches settle on the caller thread, render on the engine thread, then compress and upload on the caller thread before the controller commits the profile.
+LCD blocks, which carry the pump speed, go out between two devices of a loop and never wait for all of it.
 With `lcd` settings it also sends the HydroShift LCD block every `lcd_interval` seconds.
 That block also sets the pump speed, so it is only ever built by the pump's `AioComposer`, at the
 moment it is written: see `podle.wireless.aio` for its single-owner and conflict rules.
@@ -32,12 +38,21 @@ import numpy as np
 
 from podle.config import Device
 from podle.loop import LoopBuffer, fit_to_loop
-from podle.signals.fake_audio import FakeAudio
+from podle.reactivity import beat_shape, speech_shape
 from podle.wireless import registry
 from podle.wireless.aio import AioComposer, AioRoute, AioSettings, PumpConflict
 from podle.wireless.effect import Effect, fit_loop
 from podle.wireless.packets import EffectHeader, new_effect_index, parse_mac, upload_plan
 from podle.wireless.transport import DryRunTransport, UsbTransport, execute
+
+# A full pass over the six devices was measured at 796 ms, so live sound cannot be streamed to them.
+MIN_GAP_S = 2.0  # between two automatic loop uploads
+STEP = 0.18  # how far a watched signal (0..1) must move before a new loop is worth it
+SMOOTH_S = 1.2  # loudness is averaged over about this long first
+TEMPO_HOLD_S = 1.0  # a new tempo, or the beat going away, must last this long
+SAME_BPM = 1.5  # tempo estimates this close are the same song
+SOUND_KEYS = ("level", "bass", "mid", "treble")
+MAX_LEAD_S = 3.0  # cap on the measured upload delay a loop is rendered ahead by
 
 LCD_SLOTS = ("cpu_temp", "cpu_load", "gpu_temp", "gpu_load")
 
@@ -105,6 +120,8 @@ class _Retarget:
     refresh_s: float
     beats: int
     frames_per_beat: int
+    watch: tuple[str, ...]
+    heard: dict = field(default_factory=dict)  # the signals its loop was rendered from
     tempo_key: tuple | None = None
     next_upload: float = 0.0
     next_lcd: float = 0.0
@@ -140,6 +157,7 @@ class WirelessOutput:
         lcd: dict | None = None,
         lcd_interval: float = 1.0,
         leave_pump: bool = False,
+        watch: tuple[str, ...] = ("level",),
         rf_devices: dict[str, registry.RfDevice] | None = None,
         registry_source: registry.RegistrySource | None = None,
         transport_factory: Callable | None = None,
@@ -162,7 +180,6 @@ class WirelessOutput:
         self.settle_s, self.beats, self.min_conf = settle_s, beats, min_conf
         self.frames_per_beat = frames_per_beat
         self.buf = LoopBuffer(self.devices, frames=beats * frames_per_beat, interval=0.1)
-        self._fake = FakeAudio()
 
         self.pump = next((d for d in self.devices if d.kind == "pump"), None)
         # The single owner of the pump's LCD block, and so of its speed. `leave_pump` is --no-lcd's
@@ -175,6 +192,14 @@ class WirelessOutput:
         self.lcd_interval = lcd_interval
 
         self.signals: dict = {}
+        self._watch(watch, {})
+        self._origin: float | None = None  # when the animation started; loops continue from there
+        self._rendered_at = 0.0
+        self._lead: dict[str, float] = {}  # measured seconds from rendering a loop to each device playing it
+        self._last_upload = float("-inf")
+        self._failed = False  # the last background loop did not go out: the lights are behind
+        self._new_key: tuple | None = None
+        self._new_key_since = 0.0
         self.stats = WirelessStats()
         self._clock = clock
         self._factory = transport_factory or (
@@ -196,8 +221,16 @@ class WirelessOutput:
 
     # -- Output interface ----------------------------------------------------------
     def bind_signals(self, values: dict) -> None:
-        """The engine's live signal dict (read at upload time)."""
+        """The engine's live signal dict."""
         self.signals = values
+        self._watch(self.watch, values)
+
+    def _watch(self, keys, values: dict) -> None:
+        """Start following these signals, from what they are in `values`."""
+        self.watch = tuple(keys)
+        self._live = {k: float(values.get(k, 0.0)) for k in dict.fromkeys((*SOUND_KEYS, *self.watch))}
+        self._sent = dict(self._live)  # what the loop now playing was rendered from
+        self._followed: float | None = None
 
     @property
     def suspended(self) -> bool:
@@ -214,6 +247,7 @@ class WirelessOutput:
         refresh_s: float | None = None,
         beats: int | None = None,
         frames_per_beat: int | None = None,
+        watch: tuple[str, ...] | None = None,
         rf_devices: dict | None = None,
         unavailable: dict[str, str] | None = None,
         release: frozenset[str] = frozenset(),
@@ -264,6 +298,7 @@ class WirelessOutput:
             refresh_s=next_refresh,
             beats=next_beats,
             frames_per_beat=next_frames,
+            watch=self.watch if watch is None else tuple(watch),
         )
 
     def pause_for_retarget(self) -> None:
@@ -293,6 +328,9 @@ class WirelessOutput:
         self.refresh_s, self.beats = plan.refresh_s, plan.beats
         self.frames_per_beat = plan.frames_per_beat
         self._tempo_key = plan.tempo_key
+        self._watch(plan.watch, plan.heard or self.signals)
+        self._failed = False
+        self._last_upload = self._clock()
         self._next_upload = plan.next_upload
         self._next_lcd = plan.next_lcd
         self.stats.last_bpm = plan.last_bpm
@@ -384,7 +422,9 @@ class WirelessOutput:
             finally:
                 self._busy.clear()
         self._tempo_key = key
-        self._next_upload = self._clock() + self.refresh_s
+        self._watch(self.watch, self.signals)
+        self._last_upload = self._clock()
+        self._next_upload = self._last_upload + self.refresh_s
         self._next_lcd = self._clock() + self.lcd_interval if lcd is not None else 0.0
         self._settle_until = 0.0
         self.stats.last_bpm = bpm
@@ -402,6 +442,7 @@ class WirelessOutput:
         interval, loops, bpm = self._render_loop_for(
             plan.theme, plan.params, plan.buf, plan.render, plan.beats, key, signals
         )
+        plan.heard = dict(signals)
         lcd = self._lcd_job(plan.pump, plan.lcd, plan.lcd_slots, signals)
         return _RenderedRetarget(key, interval, loops, bpm, lcd)
 
@@ -451,6 +492,7 @@ class WirelessOutput:
         if self._suspended.is_set():
             return
         now = self._clock()
+        self._follow(now)
         if now >= self._next_lcd:
             job = self._lcd_job(self.pump, self.lcd, self.lcd_slots, self.signals)
             if job is not None:
@@ -459,11 +501,40 @@ class WirelessOutput:
         if self._busy.is_set() or now < self._settle_until:
             return
         key = self._tempo()
-        # Re-sync tempo loops every refresh_s; a free-running (no-tempo) loop only needs uploading once.
-        if key != self._tempo_key or (key[0] == "bpm" and now >= self._next_upload):
+        if self._due(key, now):
             self._tempo_key = key
+            self._last_upload = now
             self._next_upload = now + self.refresh_s
+            self._sent.update(self._live)
             self._queue(("loop", self._render_loop(key)))
+
+    def _follow(self, now: float) -> None:
+        """Keep `_live` up to date: loudness averaged, on/off signals as they are."""
+        last, self._followed = self._followed, now
+        k = 1.0 if last is None else 1.0 - math.exp(-max(now - last, 0.0) / SMOOTH_S)
+        live, signals = self._live, self.signals
+        for key in live:
+            x = signals.get(key, 0.0)
+            live[key] = x if key.startswith(("voice.", "focus.")) else live[key] + (x - live[key]) * k
+
+    def _due(self, key: tuple, now: float) -> bool:
+        """Is a new loop worth an upload now? See the module docstring for the rules."""
+        old = self._tempo_key
+        if old is None:  # nothing uploaded yet, or the user changed something
+            return True
+        if key != self._new_key:
+            self._new_key, self._new_key_since = key, now
+        if now - self._last_upload < max(MIN_GAP_S, 2.0 * self.stats.last_upload_ms / 1000.0):
+            return False
+        if self._failed or (key == old and key[0] == "bpm" and now >= self._next_upload):
+            return True
+        if key != old and now - self._new_key_since >= TEMPO_HOLD_S:
+            return True
+        live, sent = self._live, self._sent
+        for name in self.watch:
+            if abs(live[name] - sent[name]) >= STEP:
+                return True
+        return False
 
     def close(self) -> None:
         self._stop.set()
@@ -484,13 +555,21 @@ class WirelessOutput:
     # -- rendering (engine thread) ------------------------------------------------
     def _tempo(self, signals: dict | None = None) -> tuple:
         s = self.signals if signals is None else signals
-        if s.get("silent", 0.0) >= 1.0 or s.get("bpm_conf", 0.0) < self.min_conf or s.get("bpm", 0.0) <= 0:
+        old = self._tempo_key
+        locked = old is not None and old[0] == "bpm"
+        bpm = s.get("bpm", 0.0)
+        # A beat once found is kept through a passage where it is harder to hear.
+        conf = self.min_conf * (0.6 if locked else 1.0)
+        if s.get("silent", 0.0) >= 1.0 or s.get("bpm_conf", 0.0) < conf or bpm <= 0:
             return ("free",)
-        return ("bpm", round(s["bpm"]))
+        if locked and abs(bpm - old[1]) < SAME_BPM:
+            return old
+        return ("bpm", round(bpm))
 
     def _render_loop(self, key: tuple) -> tuple[float, dict[str, bytes]]:
         interval, loops, bpm = self._render_loop_for(
-            self.theme, self.params, self.buf, self._looper.render, self.beats, key, self.signals
+            self.theme, self.params, self.buf, self._looper.render, self.beats, key,
+            {**self.signals, **self._live},
         )
         self.stats.last_bpm = bpm
         return interval, loops
@@ -506,26 +585,36 @@ class WirelessOutput:
         signals: dict,
     ) -> tuple[float, dict[str, np.ndarray], float]:
         snapshot = dict(signals)
-        if key[0] == "bpm":
-            bpm = float(key[1])
-            self._fake.bpm = bpm
-            buf.interval = beats * 60.0 / bpm / buf.frames
-            fake = self._fake
+        snapshot["beat"] = snapshot["onset"] = 0.0
+        speaking = snapshot.get("voice.speaking", 0.0) > 0.0
+        snapshot["voice"] = 0.0
+        bpm = float(key[1]) if key[0] == "bpm" else 0.0
+        buf.interval = beats * 60.0 / bpm / buf.frames if bpm else 0.1
+        period = buf.period
+        now = self._rendered_at = self._clock()
+        if self._origin is None:
+            self._origin = now
+        # On a whole frame: an unchanged look is then the same frames again, only started elsewhere.
+        start = round((now - self._origin) / buf.interval) % buf.frames * buf.interval
+        shift = 0.0
+        if bpm:  # move the loop's beats onto the song's, by at most half a beat
+            behind = signals.get("beat_phase", 0.0) - start * bpm / 60.0
+            shift = (behind - round(behind)) * 60.0 / bpm
 
-            def at(t):
-                v = dict(snapshot)
-                v.update(fake.at(t))
-                return v
-        else:
-            bpm = 0.0
-            buf.interval = 0.1
-            snapshot["beat"] = 0.0
+        def at(t):
+            if bpm:
+                beat_shape((t + shift) % period, bpm, period, signals, snapshot)
+            if speaking:
+                snapshot["voice"] = speech_shape(t, period)
+            return snapshot
 
-            def at(t):
-                return snapshot
-        fitted = fit_to_loop(theme, params, buf.period)
-        data = buf.render(SimpleNamespace(render=render), fitted, signals_at=at)
-        return buf.interval, {name: arr.copy() for name, arr in data.items()}, bpm
+        fitted = fit_to_loop(theme, params, period)
+        data = buf.render(SimpleNamespace(render=render), fitted, signals_at=at, start=start)
+        # Each device starts its loop when its own upload lands, so it starts that much further on.
+        loops = {
+            name: np.roll(arr, -round(self._lead.get(name, 0.0) / buf.interval), axis=0) for name, arr in data.items()
+        }
+        return buf.interval, loops, bpm
 
     def _resolve_targets(
         self, targets: list[str] | None, rf_devices: dict, unavailable: dict[str, str]
@@ -665,7 +754,9 @@ class WirelessOutput:
                             if self._stop.is_set() or self._suspended.is_set() or self._transport is None:
                                 continue
                             if kind == "loop":
+                                self._failed = True
                                 self._upload(*payload)
+                                self._failed = False
                             else:
                                 self._write_lcd(self.rf, payload)
                         finally:
@@ -674,7 +765,17 @@ class WirelessOutput:
                     self.stats.errors.append(f"{kind}: {type(e).__name__}: {e}")
 
     def _upload(self, interval_s: float, loops: dict[str, np.ndarray]) -> None:
-        self._upload_devices(self.devices, self.rf, interval_s, loops)
+        self._upload_devices(self.devices, self.rf, interval_s, loops, between=self._write_waiting_lcd)
+
+    def _write_waiting_lcd(self) -> None:
+        """An LCD block that came due during a loop upload goes out now, not after the last device."""
+        with self._jobs_lock:
+            job = self._jobs.pop("lcd", None)
+        if job is not None:
+            try:
+                self._write_lcd(self.rf, job[1])
+            except Exception as e:  # its own failure, not the loop's
+                self.stats.errors.append(f"lcd: {type(e).__name__}: {e}")
 
     def _upload_devices(
         self,
@@ -685,6 +786,7 @@ class WirelessOutput:
         *,
         lcd: tuple[Device, AioSettings | None, dict] | None = None,
         confirmed_switch: bool = False,
+        between: Callable[[], None] | None = None,
     ) -> None:
         start = time.perf_counter()
         effects, bits = self._encode_loops(devices, interval_s, loops)
@@ -697,6 +799,10 @@ class WirelessOutput:
                 if lcd is not None and d.name == lcd[0].name:
                     self._write_lcd(rf, lcd)
                 completed.append(d.name)
+                lead = min(max(self._clock() - self._rendered_at, 0.0), MAX_LEAD_S)
+                self._lead[d.name] = 0.5 * (self._lead.get(d.name, lead) + lead)
+                if between is not None:
+                    between()
             except Exception as e:
                 if isinstance(e, _DeviceUploadError) and e.transmission_started:
                     touched.append(d.name)
