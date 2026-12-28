@@ -1,4 +1,4 @@
-# TL fan screens
+# Screens: TL fans and the CPU cooler
 
 The three TL Wireless fan LCDs are their own USB devices (WinUSB `1cbe:0006`), separate from the RF dongle that carries lighting, fan speed and the pump.
 PodleIlluminate drives them over USB only: no RF, and no fan, pump or lighting command is involved.
@@ -28,14 +28,15 @@ With none of them set, Photo refuses and names the ways to set one.
 
 ## Picture library and placement
 
-In the site, under **fan screens**, the round view is the screen picked in the list, showing exactly the JPEG Photo would send it: the server draws it with the same `Card.photo` as the frame (`GET /api/screens/preview`).
+In the site, under **screens**, the preview is the screen picked in the list (round for a fan screen, square for the CPU cooler), showing exactly the JPEG Photo would send it: the server draws it with the same `Card.photo` as the frame (`GET /api/screens/preview`).
 - **+** adds pictures from this PC (JPEG, PNG or WebP stills, at most 25 MB, 64x64 to 64 megapixels; GIF, MP4 or iPhone MOV clips, at most 100 MB, 64x64 up to 4096x2160 and 4096 px per side).
   An upload is streamed to a temporary file, not held whole in memory.
   Each still is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
   A GIF, MP4 or MOV is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps; whatever is longer than 10 s, past the first 600 source frames, or past 32 MB of sampled JPEGs is dropped; Photo then streams those frames as ordinary `PushJpg` transfers.
+  The CPU cooler has its own limit on clips (below).
   The upload's file name is kept only as a label in `index.json`, never as a path, and the site serves library pictures by id alone, never a filesystem path.
 - A thumbnail picks that picture for the screen, at the default fit; **×** on a thumbnail removes it, unless a screen shows it.
-- Drag the round view to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.
+- Drag the preview to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.
   The **Zoom** slider, **Rotate** (a quarter turn clockwise) and **Reset** (fill the screen, centred) do the same.
 
 Personal pictures stay on this PC: every picture endpoint on `illuminate serve` (library list, a picture by id, the preview, upload, removing a picture, and saving a pick or placement) answers only requests from a loopback client address, whatever `--host` the site is bound to.
@@ -63,7 +64,7 @@ Home Assistant's four endpoints are under `/api/ha/screens` (`src/podle/screens/
 
 Playing the picture a screen already has keeps its placement; another one starts at the default fit.
 
-A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the round screen with the picture's centre square, never stretched:
+A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the screen with the picture's centre square, never stretched:
 `x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
 Picks are saved in `state/screen-images/picks.json`, by screen serial.
 
@@ -91,6 +92,7 @@ illuminate serve --screens --image <file>                    # the same, with th
 `--send` takes exactly one `--serial`, so a first write reaches one known screen.
 The site holds to the same rule: when it really sends, Photo, Identify and Stats name the one screen picked in its screen list (the API refuses a live write with no serial or with several), and Off reaches every screen.
 `illuminate serve --screens` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
+The CPU cooler has a further gate (below).
 In the site the screens start **Off** (nothing sent; each keeps whatever it last showed) until **Photo**, **Identify** or **Stats** is clicked.
 
 ## From a phone
@@ -112,14 +114,16 @@ Another user's device, a tagged device, an unknown one, or no answer from Tailsc
 So does this PC itself, because Home Assistant's server on this PC would look the same; use the control site here.
 After the redirect the secret is in that browser's address bar and history, as when the printed URL is opened by hand.
 
-The round view on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement.
+The preview on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement: round (400x400) for fan screens and square 1:1 (480x480) for the CPU cooler.
+`/edit?target=h2s` passes the allowlisted `h2s` hint across the owner-checked redirect so Home Assistant's **Edit / crop** button opens straight onto the square CPU cooler target.
 **Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
+The page then waits a few seconds and says the screen is showing it, shows the screen's error, or says there is no confirmation yet.
 A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
 `--send` is still required for a live write.
 
 ## What they show
 
-- **Photo**: the chosen picture placed as picked (by default centre-cropped to a square and scaled to 400x400, never stretched), with its EXIF rotation applied.
+- **Photo**: the chosen picture placed as picked (by default centre-cropped to a square and scaled to 400x400, or 480x480 on the CPU cooler, never stretched), with its EXIF rotation applied.
   A still is decoded once and shared by every screen showing it (the last few pictures stay decoded); a GIF, MP4 or MOV is the sampled JPEG loop, held to 8 fps so a slow write never bursts catch-up frames.
   A missing or unreadable file changes no screen and says why.
 - **Identify**: a big number (its place in `devices.toml`), its label, and the last eight characters of its serial.
@@ -128,7 +132,7 @@ A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed a
   GPU readings come from NVIDIA's `nvml.dll` and CPU load from psutil.
   CPU temperature stays `n/a`: there is no standard-user source for the real Tctl/Tdie on this PC yet, and thermal-zone or ACPI values are not substituted for it.
 
-## The protocol
+## The fan screen protocol
 
 Each frame is one `PushJpg` (command 101) bulk transfer on endpoint `0x01`, as L-Connect's `slv3.WinUsb.Send` builds it:
 
@@ -146,5 +150,37 @@ The transport decrypts the header and refuses anything that is not a whole 10240
 ## Failure isolation
 
 Each screen has its own worker thread and a latest-only slot: a newer card replaces one not yet sent, so a slow or unplugged screen holds at most one waiting frame.
-A failed open or write is shown on that screen's line in the site, closes its USB handle, and is retried after 5 s (a photo or identify frame is held for that retry, unless a newer card replaces it or Off drops it); the other screens, the lights and the engine are not involved.
-Rendering and framing reuse one canvas, one JPEG buffer and one 100 KB transfer buffer per screen.
+A failed open or write is shown on that screen's line in the site and closes its USB handle.
+On a fan screen it is retried after 5 s (a photo or identify frame is held for that retry, unless a newer card replaces it or Off drops it); the cooler is never retried (below).
+The other screens, the lights and the engine are not involved.
+Rendering and framing reuse one canvas, one JPEG buffer and one transfer buffer per screen (about 100 KB for a fan screen, 500 KB for the cooler).
+
+## HydroShift II LCD-S cooler screen (USB 1cbe:a034)
+
+The CPU cooler (`HS II S1` in `devices.toml`, marked with `screen_kind = "h2s"`) appears as a fourth screen target labelled **CPU cooler** with a square 1:1 (480x480) preview and crop.
+It shares the same picture library as the three fan screens (`state/screen-images/`) and supports **Photo** and **Off** only (no fan Identify or Stats cards).
+Its USB LCD path (`src/podle/screens/h2s_frame.py` and `src/podle/outputs/h2s_lcd.py`) is separate from the TL fan transport and from the RF dongle.
+
+### Prerequisites and live send gate
+
+Custom media on the HydroShift II LCD-S requires Lian Li's USB 2.0 cable connected from the radiator (behind the decorative cover) to a free motherboard USB 2.0 header (USB 9P) so Windows enumerates `USB\VID_1CBE&PID_A034`.
+Without that cable and the serial pin, upload, square framing and dry-run preview still work, while live writes to **CPU cooler** stay gated off and the UI states why.
+Pinning the measured USB serial in the git-ignored `state/screens.toml` is the opt-in for live writes:
+
+```toml
+[h2s]
+serial = "<measured-usb-serial>"
+```
+
+`illuminate serve --screens` (and so `scripts/lights.ps1 -Screens`) then writes to the cooler whenever it writes to the fan screens, except with `--no-lcd`.
+
+`illuminate screens list` reports any attached `1cbe:a034` devices in a separate read-only section without claiming them or sending initialization commands.
+Standalone `illuminate screens phone` previews the cooler but never writes to it, even with `--send`.
+Live cooler media is stills-only: animated clips render at 480x480 in dry run and will be enabled for live sends after the first supervised still test.
+
+### Protocol, stop semantics and cooling safety
+
+Each still is framed as a 500-byte plaintext header (command 101 for JPEG, magic `1a 6d`, 32-bit little-endian ms clock, 32-bit big-endian payload length, zeros after), DES-CBC encrypted with `slv3tuzx` to 504 bytes, followed by six zero bytes, trailer `a1 1a`, and the raw 480x480 JPEG (`512 + n` bytes total).
+The transport validates every frame before writing, refuses non-media commands (including pump speed 97, params 250, fan sync 251, RGB 252, video 121 and desktop switch 150) and cross-protocol TL frames, performs one bounded write plus one bounded 512-byte reply read, and fails closed without automatic retry.
+**Stop** cancels queued work and releases the cooler's USB handle; as with the fan screens, the last frame may remain visible on the display.
+Custom cooler media never calls `AioComposer`, never touches RF commands (`0x12 0x21`, `0x12 0x19`, `0x12 0x22`), and never changes pump speed; lighting profiles and cooling keep their existing RF owner (`docs/cooling.md`).

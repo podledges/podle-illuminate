@@ -1,4 +1,4 @@
-"""The TL Wireless fan screens: their USB framing, what we draw on them, and the PC readings they show."""
+"""The TL Wireless fan screens and the cooler screen: USB framing, what we draw on them, and PC readings."""
 
 
 class Refused(ValueError):

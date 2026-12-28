@@ -98,8 +98,8 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   - `POST /api/profile`: switch profile.
   - `POST /api/fans`: hold the named fans at a colour and brightness, or release them.
   - `POST /api/refresh`: re-read the registry source the run started from (`docs/inventory.md`), with a report of what changed.
-  - `POST /api/screens`: what the fan screens show (`off`, `photo`, `identify`, `stats`), with `illuminate serve --screens` (`docs/screens.md`).
-    With `image` and `placement` it picks what one screen shows in Photo; `GET /api/screens/library`, `GET /api/screens/picture/<id>`, `GET /api/screens/preview`, `POST /api/screens/upload` and `POST /api/screens/library` (remove) serve the picture library and the round preview.
+  - `POST /api/screens`: what the screens show (`off`, `photo`, `identify`, `stats`; the CPU cooler takes `off` and `photo` only), with `illuminate serve --screens` (`docs/screens.md`).
+    With `image` and `placement` it picks what one screen shows in Photo; `GET /api/screens/library`, `GET /api/screens/picture/<id>`, `GET /api/screens/preview`, `POST /api/screens/upload` and `POST /api/screens/library` (remove) serve the picture library and the screen preview.
     All of them answer loopback clients only (`docs/screens.md`). A phone uses the phone page instead (`docs/screens.md`, "From a phone").
   - `/api/ha/screens`: Home Assistant's own list, play, stop and upload, by name and only with its key (`docs/screens.md`).
   - `POST /api/palette`: live colour tweak (preview only, writes nothing).

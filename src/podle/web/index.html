@@ -148,11 +148,11 @@
         <p class="text-xs font-mono text-error empty:hidden" id="fan-error" role="alert"></p>
       </div>
 
-      <!-- Fan screens: POST /api/screens. Shown only when the server was started with --screens. -->
+      <!-- Screens: POST /api/screens. Shown only when the server was started with --screens. -->
       <div id="screens-box" hidden>
-        <div class="divider my-0 text-xs font-mono opacity-60">fan screens</div>
+        <div class="divider my-0 text-xs font-mono opacity-60">screens</div>
         <div class="grid gap-3 mt-6">
-          <div class="join" role="group" aria-label="What the fan screens show">
+          <div class="join" role="group" aria-label="What the screens show">
             <button class="join-item btn btn-sm" data-screens="off">Off</button>
             <button class="join-item btn btn-sm" data-screens="photo">Photo</button>
             <button class="join-item btn btn-sm" data-screens="identify">Identify</button>
@@ -163,10 +163,10 @@
             <select class="select select-sm select-bordered" id="screens-pick" aria-label="Screen the buttons act on"></select>
           </label>
           <!-- Picture and placement for the screen picked above: GET /api/screens/library, POST /api/screens/upload,
-               and POST /api/screens with image/placement. The round view is the server's own frame
-               (GET /api/screens/preview), so it is exactly what Photo sends. Shown when the run keeps a library. -->
+               and POST /api/screens with image/placement. The preview is the server's own frame
+               (GET /api/screens/preview), round for fan screens and square for the cooler. Shown when the run keeps a library. -->
           <div class="grid gap-3" id="screens-editor" hidden>
-            <div class="screen-face" id="screens-face" tabindex="0" role="group"
+            <div class="screen-face" id="screens-face" data-shape="circle" tabindex="0" role="group"
                  aria-label="Picture position. Drag or use the arrow keys to move it, the wheel or plus and minus to zoom"
                  aria-describedby="screens-face-hint">
               <img id="screens-preview" alt="" draggable="false" hidden>
@@ -582,8 +582,11 @@
     const now = screensShown.find((s) => s.serial === $("screens-pick").value);
     const mode = now ? now.mode : null;
     for (const b of document.querySelectorAll("[data-screens]")) {
-      b.classList.toggle("btn-primary", b.dataset.screens === mode);
-      b.setAttribute("aria-pressed", String(b.dataset.screens === mode));
+      const m = b.dataset.screens;
+      const on = m === mode;
+      b.classList.toggle("btn-primary", on);
+      b.setAttribute("aria-pressed", String(on));
+      b.disabled = Boolean(now) && (!now.modes.includes(m) || (m !== "off" && !now.available));
     }
   }
   function showScreens(sc) {
@@ -609,9 +612,14 @@
     list.replaceChildren();
     for (const s of sc.screens) {
       const li = document.createElement("li");
-      const sent = s.frames ? `${s.frames} sent${s.age_s !== null ? `, ${s.age_s}s ago` : ""}` : "nothing sent";
-      li.textContent = `${s.index}. ${s.label} · ${s.mode} · ${s.error ? "error: " + s.error : sent}`;
-      li.className = s.error ? "text-error" : "opacity-70";
+      if (!s.available) {
+        li.textContent = `${s.index}. ${s.label} · unavailable · ${s.unavailable_reason}`;
+        li.className = "opacity-60";
+      } else {
+        const sent = s.frames ? `${s.frames} sent${s.age_s !== null ? `, ${s.age_s}s ago` : ""}` : "nothing sent";
+        li.textContent = `${s.index}. ${s.label} · ${s.mode} · ${s.error ? "error: " + s.error : sent}`;
+        li.className = s.error ? "text-error" : "opacity-70";
+      }
       list.append(li);
     }
     if (!sc.sending) {
@@ -629,9 +637,9 @@
   }
 
   // --- picture and placement for the picked screen ---------------------------------------------
-  // A placement is relative to the default fit (the picture fills the round screen, centred):
+  // A placement is relative to the default fit (the picture fills the screen, centred):
   // x and y move the picture's centre by a fraction of the screen's width, zoom multiplies the fit,
-  // rotate turns it clockwise in quarters. The server owns the drawing: the round view is the JPEG
+  // rotate turns it clockwise in quarters. The server owns the drawing: the preview is the JPEG
   // GET /api/screens/preview returns, which is drawn exactly as the frame Photo sends.
   let zoomDragging = false;
   const FIT = { x: 0, y: 0, zoom: 1, rotate: 0 };
@@ -697,6 +705,11 @@
     if (!zoomDragging) zoom.value = Math.round(p.zoom * 100);
     readout(zoom);
     $("screens-reset").disabled = !c.has || JSON.stringify(p) === JSON.stringify(FIT);
+    $("screens-face").dataset.shape = s.shape;
+    $("screens-face").setAttribute(
+      "aria-label",
+      `${s.shape === "square" ? "Square" : "Round"} ${s.size} by ${s.size} picture position. Drag or use the arrow keys to move it, the wheel or plus and minus to zoom`,
+    );
     $("screens-face").classList.toggle("ready", c.has);
     $("screens-face").setAttribute("aria-disabled", String(!c.has));
     for (const t of document.querySelectorAll("[data-picture]")) {

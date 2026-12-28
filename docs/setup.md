@@ -49,8 +49,8 @@ illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump 
 `illuminate inventory import` saves our own snapshot of L-Connect's bindings, and `--registry snapshot` on `run` or `serve` drives from it.
 Details: `docs/inventory.md`.
 
-## Fan screens
-`illuminate screens photo`, `identify` and `stats` drive the three TL fan screens over USB; `illuminate serve --screens` adds them to the control site.
+## Screens
+`illuminate screens photo`, `identify` and `stats` drive the three TL fan screens over USB; `illuminate serve --screens` adds them, and the CPU cooler screen when configured, to the control site (`docs/screens.md`).
 They are dry runs unless `--send`, which takes one `--serial` at a time.
 `illuminate screens phone` is a separate page for a phone on Tailscale: it prints a secret URL, keeps the control site's picture library loopback-only, and still needs `--send` for a live write.
 `illuminate serve --screens --phone` runs that page inside the control site, and `illuminate screens home-assistant` makes the key for the Home Assistant card (`docs/home-assistant.md`).
@@ -109,7 +109,7 @@ It selects Cyberpunk by default and opens the site; `-NoBrowser` leaves the brow
 .\scripts\lights.ps1                                             # Cyberpunk
 .\scripts\lights.ps1 sakura-music                                # any profile
 .\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # real lights, reachable from the LAN
-.\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser -Screens           # and the fan screens, for the Home Assistant card
+.\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser -Screens           # and the screens, for the Home Assistant card
 .\scripts\lights.ps1 -DryRun -NoBrowser                          # wireless dry run, L-Connect left alone
 .\scripts\lights.ps1 -Registry snapshot                          # bindings from our snapshot (docs/inventory.md)
 ```

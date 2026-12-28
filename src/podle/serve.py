@@ -18,7 +18,7 @@ the static site from `podle.web` and a small API.
     POST /api/refresh      {}  re-read the run's registry source (`--registry`); answers with the state plus a "refresh"
                            report of what came back, what went, and what changed identity
     POST /api/screens      {"mode": "photo"|"identify"|"stats"|"off", "serials": ["69F1BC42741E1666"]}  (serials optional:
-                           all screens, but a live write names exactly one); answers with the state, whose "screens" says what each one last did
+                           all screens that have the mode, but a live write names exactly one); answers with the state, whose "screens" says what each one last did
                            and which picture and placement each shows in Photo. With "image" (a library id) and/or
                            "placement" ({"x", "y", "zoom", "rotate"}, docs/screens.md), picks and saves what one
                            screen shows in Photo (and refreshes it if already in Photo); needs exactly one serial,
@@ -29,7 +29,7 @@ the static site from `podle.web` and a small API.
     GET  /api/screens/picture/<id>       a library picture (?thumb=1 for its small copy); ids only, never a path (loopback only)
     GET  /api/screens/preview?serial=..  the JPEG that screen would get in Photo (&image=<id>&x=&y=&zoom=&rotate=
                                          to try another picture or placement); drawn as the sent frame is, sends nothing (loopback only)
-    GET  /api/ha/screens                 the fan screens and library by name, for Home Assistant: {"sending", "screens", "pictures"}
+    GET  /api/ha/screens                 the screens and library by name, for Home Assistant: {"sending", "screens", "pictures"}
     POST /api/ha/screens/play            {"screen": "<name>", "picture": "<name>"}  show that library item on that screen
     POST /api/ha/screens/stop            {"screen": "<name>"}
     POST /api/ha/screens/upload?name=<file> raw bytes, as /api/screens/upload; answers {"added": "<name>"}.
@@ -292,7 +292,7 @@ class _SiteHandler(RefusingHandler, _Handler):
         if key is not None and hmac.compare_digest(self.headers.get("Authorization", "").encode(), key.encode()):
             return True
         if key is None:
-            code, message = 403, "Home Assistant has no access to the fan screens: run `illuminate screens home-assistant`"
+            code, message = 403, "Home Assistant has no access to the screens: run `illuminate screens home-assistant`"
         else:
             code, message = 401, "wrong or missing key: copy the one from `illuminate screens home-assistant` again"
         self._refuse_unread(code, message)

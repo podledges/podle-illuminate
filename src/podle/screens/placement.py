@@ -1,4 +1,4 @@
-"""Where a picture sits on a round 400x400 fan screen: move, zoom and quarter turns.
+"""Where a picture sits on a screen (round fan or square cooler): move, zoom and quarter turns.
 
 A `Placement` is relative to the default fit, which fills the screen edge to edge (the picture's
 shorter side spans the panel, centred, never stretched):

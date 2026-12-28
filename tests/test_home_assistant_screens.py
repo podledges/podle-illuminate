@@ -14,6 +14,7 @@ import re
 import shlex
 import socket
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -24,7 +25,8 @@ from jinja2.nativetypes import NativeEnvironment
 
 pytest.importorskip("PIL")
 
-from podle.config import Screen, load_screens  # noqa: E402
+from podle.config import COOLER_SCREEN_LABEL, Screen, load_screens, media_screens  # noqa: E402
+from podle.outputs.h2s_lcd import DryRunH2STransport  # noqa: E402
 from podle.outputs.tl_lcd import ScreenManager  # noqa: E402
 from podle.screens import home_assistant, phone  # noqa: E402
 from podle.screens.library import ScreenLibrary  # noqa: E402
@@ -68,12 +70,30 @@ def _named(name: str, data: bytes) -> str:
     return f"{name} ({hashlib.sha256(data).hexdigest()[:8]})"
 
 
-def _serve(devices, tmp_path, key=KEY, host="127.0.0.1", screens=True, transport=None, listed=None):
+def _serve(
+    devices,
+    tmp_path,
+    key=KEY,
+    host="127.0.0.1",
+    screens=True,
+    transport=None,
+    listed=None,
+    send=True,
+    cooler_live=False,
+    h2s_transport=None,
+):
     ctl, preview = make_controller(devices)
     srv = SiteServer(ctl, preview, host=host, port=0, ha_key=key)
     srv.lib, srv.rec = ScreenLibrary(tmp_path / "lib"), transport or Recorder()
     if screens:
-        ctl.screens = ScreenManager(listed or load_screens(), send=True, transport_factory=srv.rec, library=srv.lib)
+        ctl.screens = ScreenManager(
+            listed or load_screens(),
+            send=send,
+            cooler_live=cooler_live,
+            transport_factory=srv.rec,
+            h2s_transport_factory=h2s_transport,
+            library=srv.lib,
+        )
         ctl.screens.start()
     srv.open()
     return srv
@@ -108,7 +128,15 @@ def test_play_stop_and_upload_by_name(site):
 
     status, view = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": sky})
     idle(site.controller.screens)
-    assert status == 200 and view["screens"]["rear LCD"] == {"mode": "photo", "picture": sky, "error": None}
+    assert status == 200 and view["screens"]["rear LCD"] == {
+        "mode": "photo",
+        "picture": sky,
+        "error": None,
+        "shape": "circle",
+        "size": 400,
+        "available": True,
+        "reason": None,
+    }
     assert set(site.rec.made) == {REAR}  # one named screen, never the others
 
     ask(site, "POST", "/api/ha/screens/play", {"screen": names[0], "picture": sky})
@@ -411,7 +439,8 @@ def test_a_refused_key_reaches_the_card_in_the_pcs_words(devices, tmp_path, pack
     finally:
         srv.close()
         srv.controller.close()
-    pc = poll(package, {"screens": {"attic": {}}}, reply)
+    attic = {"mode": "off", "error": None, "shape": "circle", "size": 400, "available": True, "reason": None}
+    pc = poll(package, {"screens": {"attic": attic}}, reply)
     block = package["template"][0]
     sensor = block["sensor"][0]
     assert render(sensor["availability"], pc=pc) is True and render(block["select"][0]["availability"], pc=pc) is False
@@ -485,7 +514,8 @@ def test_the_card_uses_stock_cards_and_only_what_the_package_creates(site, packa
         for domain in ("select", "sensor"):
             made |= {f"{domain}.{e['name'].lower().replace(' ', '_')}" for e in block[domain]}
     assert used <= made and {f"script.{s}" for s in package["script"]} <= used
-    assert [urlparse(u).path for u in urls] == ["/edit"]  # the address without the secret
+    assert [urlparse(u).path for u in urls] == ["/edit", "/edit"]  # no secret in either conditional link
+    assert sorted(urlparse(u).query for u in urls) == ["", "target=h2s"]
 
     content = card["cards"][-1]["content"]
     pc = ask(site, "GET", "/api/ha/screens")[1]
@@ -501,7 +531,7 @@ OWNER, OTHER = 11, 22
 
 @pytest.fixture
 def page(tmp_path):
-    mgr = ScreenManager(load_screens(), send=False, library=ScreenLibrary(tmp_path / "lib"))
+    mgr = ScreenManager(media_screens(), send=False, library=ScreenLibrary(tmp_path / "lib"))
     srv = phone.PhoneServer(mgr, "secret-token", "127.0.0.1", port=0)
     srv.open()
     yield srv
@@ -509,13 +539,13 @@ def page(tmp_path):
     mgr.close()
 
 
-def edit(page, peer, monkeypatch, owners, host=None):
+def edit(page, peer, monkeypatch, owners, host=None, path="/edit"):
     monkeypatch.setattr(phone, "tailnet_owner", owners.get)
     handler = page._server.RequestHandlerClass
     monkeypatch.setattr(handler, "setup", lambda self, _s=handler.setup: (setattr(self, "client_address", (peer, 1)), _s(self))[1])
     port = page._server.server_address[1]
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-    conn.request("GET", "/edit", headers={"Host": host or f"127.0.0.1:{port}"})
+    conn.request("GET", path, headers={"Host": host or f"127.0.0.1:{port}"})
     r = conn.getresponse()
     body = r.read()
     conn.close()
@@ -523,8 +553,11 @@ def edit(page, peer, monkeypatch, owners, host=None):
 
 
 def test_edit_sends_the_owners_other_devices_to_the_page(page, monkeypatch):
-    status, location, _ = edit(page, "100.1.1.2", monkeypatch, {"127.0.0.1": OWNER, "100.1.1.2": OWNER})
-    assert (status, location) == (302, "/p/secret-token/")
+    owners = {"127.0.0.1": OWNER, "100.1.1.2": OWNER}
+    assert edit(page, "100.1.1.2", monkeypatch, owners)[:2] == (302, "/p/secret-token/")
+    assert edit(page, "100.1.1.2", monkeypatch, owners, path="/edit?target=h2s")[:2] == (302, "/p/secret-token/?target=h2s")
+    # Unlisted query params are stripped, never echoed
+    assert edit(page, "100.1.1.2", monkeypatch, owners, path="/edit?target=evil")[:2] == (302, "/p/secret-token/")
 
 
 @pytest.mark.parametrize(("peer", "owners", "host"), [
@@ -587,3 +620,91 @@ def test_serve_runs_the_phone_page_over_its_own_screens(monkeypatch, capsys):
     assert main([*base, "--screens", "--phone"]) == 0  # the lights never wait for Tailscale
     assert "edit page -> off" in capsys.readouterr().err
     assert main([*base, "--phone"]) == 2
+
+
+# --- CPU cooler (HydroShift II LCD-S) in Home Assistant ------------------------------------------
+
+def _pinned(serial):
+    *fans, cooler = media_screens()
+    return [*fans, replace(cooler, usb_serial=serial)]
+
+
+def test_cooler_appears_as_fourth_square_target_redacts_ids_and_gates_live_writes(devices, tmp_path, package):
+    listed = _pinned("A034SECRET99")
+    assert len(listed) == 4 and listed[3].label == COOLER_SCREEN_LABEL
+
+    # 1. Live server with --no-lcd: fans work, cooler is listed as square 480 unavailable
+    srv = _serve(devices, tmp_path, listed=listed, send=True, cooler_live=False)
+    try:
+        sky = _named("sky", png())
+        assert ask(srv, "POST", "/api/ha/screens/upload?name=sky.png", png())[0] == 200
+        status, view = ask(srv, "GET", "/api/ha/screens")
+        assert status == 200 and list(view["screens"])[-1] == COOLER_SCREEN_LABEL
+        cooler = view["screens"][COOLER_SCREEN_LABEL]
+        assert cooler["shape"] == "square" and cooler["size"] == 480
+        assert cooler["available"] is False
+        assert cooler["reason"] and "--no-lcd" in cooler["reason"]
+        # Redaction: never leak logical H2S key, MAC, or USB pin
+        raw = json.dumps(view)
+        assert "H2S-" not in raw and "120EE4E566E1" not in raw and "A034SECRET99" not in raw
+
+        # Play on unavailable cooler is refused with safe reason; Stop is still 200 idempotent
+        st_play, ans_play = ask(srv, "POST", "/api/ha/screens/play", {"screen": COOLER_SCREEN_LABEL, "picture": sky})
+        assert st_play == 400 and "--no-lcd" in ans_play["error"]
+        assert ask(srv, "POST", "/api/ha/screens/stop", {"screen": COOLER_SCREEN_LABEL})[0] == 200
+
+        # Card markdown clearly surfaces square 480x480 and unavailable reason
+        content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
+        shown = text(content, state_attr=lambda e, a: view.get(a))
+        assert "CPU cooler" in shown and "square" in shown and "480" in shown and "--no-lcd" in shown
+    finally:
+        srv.close()
+        srv.controller.close()
+
+    # 2. Dry-run server: upload, play, crop retention, and stop work on CPU cooler by name
+    h2s_rec: dict[str, DryRunH2STransport] = {}
+    srv_dry = _serve(
+        devices,
+        tmp_path / "dry",
+        listed=listed,
+        send=False,
+        h2s_transport=lambda ser: h2s_rec.setdefault(ser, DryRunH2STransport(ser)),
+    )
+    try:
+        sky = _named("sky", png())
+        assert ask(srv_dry, "POST", "/api/ha/screens/upload?name=sky.png", png())[0] == 200
+        status, view = ask(srv_dry, "POST", "/api/ha/screens/play", {"screen": COOLER_SCREEN_LABEL, "picture": sky})
+        idle(srv_dry.controller.screens)
+        assert status == 200 and view["screens"][COOLER_SCREEN_LABEL]["mode"] == "photo"
+        assert view["screens"][COOLER_SCREEN_LABEL]["picture"] == sky
+        assert h2s_rec["A034SECRET99"].count == 1
+        assert ask(srv_dry, "POST", "/api/ha/screens/stop", {"screen": COOLER_SCREEN_LABEL})[0] == 200
+        assert ask(srv_dry, "GET", "/api/ha/screens")[1]["screens"][COOLER_SCREEN_LABEL]["mode"] == "off"
+    finally:
+        srv_dry.close()
+        srv_dry.controller.close()
+
+
+def test_lan_screens_mode_treats_the_cooler_like_the_fans(devices, tmp_path):
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))
+        lan = probe.getsockname()[0]
+    except OSError:
+        pytest.skip("this machine has no non-loopback IPv4 address")
+    finally:
+        probe.close()
+    listed = _pinned("A034LAN01")
+    h2s_serial = listed[3].serial
+    srv = _serve(devices, tmp_path, host="0.0.0.0", listed=listed, send=False, h2s_transport=DryRunH2STransport)
+    try:
+        pid = srv.lib.add(png(), "a.png")["id"]
+        srv.controller.screens.set_pick(h2s_serial, pid)
+        srv.controller.screens.set_pick(REAR, pid)
+        for serial in (h2s_serial, REAR):
+            for mode in ("photo", "off"):
+                st, _ = ask(srv, "POST", "/api/screens", {"mode": mode, "serials": [serial]}, headers={}, ip=lan)
+                assert st == 200
+    finally:
+        srv.close()
+        srv.controller.close()

@@ -1,6 +1,6 @@
-"""What the fan screens show, drawn on the host: a photo, an identify card and a live stats card.
+"""What the screens show, drawn on the host: a photo, an identify card and a live stats card.
 
-Each `Card` owns one 400x400 canvas and one JPEG output buffer, both reused for every frame.
+Each `Card` owns one square canvas at its screen's size and one JPEG output buffer, both reused for every frame.
 Pillow is optional (`pip install -e ".[screens]"`); without it the screen output reports itself
 unavailable and nothing else changes. The palette is Sakura Frost (`CLAUDE.md`).
 """
@@ -38,25 +38,27 @@ def _font(size: int):
 class Card:
     """One screen's canvas and JPEG buffer. Not thread-safe: one per screen worker."""
 
-    def __init__(self) -> None:
+    def __init__(self, size: int = SIZE, max_jpeg: int = MAX_JPEG) -> None:
         from PIL import Image, ImageDraw
 
-        self.image = Image.new("RGB", (SIZE, SIZE), BACKGROUND)
+        self.size = size
+        self.max_jpeg = max_jpeg
+        self.image = Image.new("RGB", (size, size), BACKGROUND)
         self.draw = ImageDraw.Draw(self.image)
         self._jpeg = io.BytesIO()
         self._fonts = {s: _font(s) for s in (22, 30, 44, 88)}
 
     def _center(self, y: int, text: str, size: int, fill) -> None:
-        self.draw.text((SIZE // 2, y), text, font=self._fonts[size], fill=fill, anchor="mm")
+        self.draw.text((self.size // 2, y), text, font=self._fonts[size], fill=fill, anchor="mm")
 
     def _ring(self, color, width: int = 10) -> None:
-        # The screens are round behind a square frame buffer: keep everything inside this circle.
+        # The fan screens are round behind a square frame buffer: keep everything inside this circle.
         pad = width // 2 + 2
-        self.draw.ellipse((pad, pad, SIZE - pad, SIZE - pad), outline=color, width=width)
+        self.draw.ellipse((pad, pad, self.size - pad, self.size - pad), outline=color, width=width)
 
     def identify(self, label: str, serial: str, index: int) -> bytes:
         """A card that says which screen this is: big number, the label, and its USB serial."""
-        self.draw.rectangle((0, 0, SIZE, SIZE), fill=BACKGROUND)
+        self.draw.rectangle((0, 0, self.size, self.size), fill=BACKGROUND)
         self._ring(PINK)
         self._center(150, str(index), 88, WHITE)
         self._center(235, label[:18], 30, PINK)
@@ -74,8 +76,8 @@ class Card:
         if placement.rotate:  # clockwise; Pillow's ROTATE_* names count counter-clockwise
             turn = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}
             image = image.transpose(turn[placement.rotate])
-        self.draw.rectangle((0, 0, SIZE, SIZE), fill=BACKGROUND)
-        spot = layout(image.width, image.height, placement, SIZE)
+        self.draw.rectangle((0, 0, self.size, self.size), fill=BACKGROUND)
+        spot = layout(image.width, image.height, placement, self.size)
         if spot is not None:
             box, (left, top, right, bottom) = spot
             part = image.convert("RGB").resize((right - left, bottom - top), Image.Resampling.LANCZOS, box=box)
@@ -84,7 +86,7 @@ class Card:
 
     def stats(self, readings: dict[str, float | None]) -> bytes:
         """CPU and GPU temperature and load; a missing or impossible reading shows as 'n/a'."""
-        self.draw.rectangle((0, 0, SIZE, SIZE), fill=BACKGROUND)
+        self.draw.rectangle((0, 0, self.size, self.size), fill=BACKGROUND)
         self._ring(CYAN, width=6)
         for y, who in ((128, "cpu"), (272, "gpu")):
             temp = _shown(readings.get(f"{who}_temp"), "°C", 0, 150)
@@ -100,7 +102,7 @@ class Card:
             self._jpeg.seek(0)
             self._jpeg.truncate()
             self.image.save(self._jpeg, "JPEG", quality=q)
-            if self._jpeg.tell() <= MAX_JPEG:
+            if self._jpeg.tell() <= self.max_jpeg:
                 return self._jpeg.getvalue()
         raise ValueError("could not encode the card under the screen's size limit")
 
