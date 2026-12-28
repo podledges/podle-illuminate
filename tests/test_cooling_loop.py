@@ -584,7 +584,7 @@ def test_the_served_site_refresh_after_a_reorder_stops_the_fan_writes(serve, lco
 
     def drive(ctl):
         try:
-            until(lambda: beat.exists() and int(beat.read_text()) >= 2)
+            until(lambda: beat.exists() and int(beat.read_text() or 0) >= 2)  # empty while it is being rewritten
             edit_saved(lconnect, reorder)
             ctl.refresh_devices()
             until(lambda: ctl.state()["cooling"]["state"] == "unverified")
