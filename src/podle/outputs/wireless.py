@@ -204,7 +204,7 @@ class WirelessOutput:
         self._watch(watch, {})
         self._origin: float | None = None  # when the animation started; loops continue from there
         self._rendered_at = 0.0
-        self._lead: dict[str, float] = {}  # measured seconds from rendering a loop to each device playing it
+        self._lead: dict[str, tuple[int, float]] = {}  # per device: loop frames, seconds from render to playing
         self._last_upload = float("-inf")
         self._failed = False  # a background loop may not have gone out: the lights are behind
         self._new_key: tuple | None = None
@@ -623,9 +623,15 @@ class WirelessOutput:
         data = buf.render(SimpleNamespace(render=render), fitted, signals_at=at, start=start)
         # Each device starts its loop when its own upload lands, so it starts that much further on.
         loops = {
-            name: np.roll(arr, -round(self._lead.get(name, 0.0) / buf.interval), axis=0) for name, arr in data.items()
+            name: np.roll(arr, -round(self._lead_for(name, buf.frames) / buf.interval), axis=0)
+            for name, arr in data.items()
         }
         return buf.interval, loops, bpm
+
+    def _lead_for(self, name: str, frames: int) -> float:
+        """The delay measured for this device, scaled to a loop of `frames`: compressing is most of it."""
+        measured, lead = self._lead.get(name, (frames, 0.0))
+        return min(lead * frames / measured, MAX_LEAD_S)
 
     def _resolve_targets(
         self, targets: list[str] | None, rf_devices: dict, unavailable: dict[str, str]
@@ -813,8 +819,10 @@ class WirelessOutput:
                 if lcd is not None and d.name == lcd[0].name:
                     self._write_lcd(rf, lcd)
                 completed.append(d.name)
+                frames = len(loops[d.name])
                 lead = min(max(self._clock() - self._rendered_at, 0.0), MAX_LEAD_S)
-                self._lead[d.name] = 0.5 * (self._lead.get(d.name, lead) + lead)
+                measured, last = self._lead.get(d.name, (frames, lead))
+                self._lead[d.name] = (frames, 0.5 * (last + lead) if measured == frames else lead)
                 if between is not None:
                     between()
             except Exception as e:

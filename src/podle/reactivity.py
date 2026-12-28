@@ -31,7 +31,8 @@ MUSIC = (
 VOICE = ({"type": "speak"},)
 
 SOUND_SIGNALS = ("audio", "fake_audio", "app_audio", "voice")
-SPIKES = ("beat", "onset")  # over in a moment: a loop plays its own beat instead of a snapshot of one
+# Never worth a new loop by themselves: a loop plays its own beat and swell instead of a snapshot of these.
+DRAWN = ("beat", "onset", "voice")
 
 # What to expect on the real lights, said the same way in the site and docs/reactivity.md.
 DELAY = {
@@ -90,13 +91,13 @@ def plan(profile: Profile, theme: ModuleType, mode: str | None = None) -> Reacti
     elif mode == "voice":
         signals.append("voice")
         reactions = profile.voice or VOICE
-        watch = ["voice.speaking"]
+        watch = ["voice.speaking", *(r["source"] for r in reactions if "source" in r)]
     else:
         reactions, watch = (), []
     return Reactivity(
         mode=mode,
         signals=tuple(dict.fromkeys(signals)),
-        watch=tuple(k for k in dict.fromkeys(watch) if k not in SPIKES),
+        watch=tuple(k for k in dict.fromkeys(watch) if k not in DRAWN),
         still=None if mode == "music" else dict(rest or {}),
         reactions=tuple(reactions),
         theme=theme,
@@ -134,7 +135,7 @@ def beat_shape(t: float, bpm: float, period: float, live: dict, out: dict) -> No
     accent = 1.0 if int(beats) % 4 == 0 else 0.7
     hit = accent * math.exp(-7.0 * (beats % 1.0))
     level = live.get("level", 0.0)
-    out["beat"] = hit * (0.4 + 0.6 * level)
+    out["beat"] = out["onset"] = hit * (0.4 + 0.6 * level)
     out["level"] = min(level * (0.8 + 0.6 * hit), 1.0)
     out["bass"] = min(live.get("bass", 0.0) * (0.6 + 1.2 * hit), 1.0)
     out["mid"] = min(live.get("mid", 0.0) * (1.0 + 0.4 * math.sin(_turns(t, 0.7, period))), 1.0)

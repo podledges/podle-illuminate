@@ -6,6 +6,7 @@ pump codes a managed pump may use, and check that every path refuses a slow code
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from podle.config import load_devices, load_profile
@@ -266,7 +267,8 @@ def make_output(lcd="profile", leave_pump=False, targets=None):
         rf_devices=fake_registry(devices), transport_factory=lambda: t, clock=Clock(), settle_s=0.0,
     )
     out._upload_device = lambda *a: None
-    out._render_loop_for = lambda *a: (0.1, {}, 0.0)
+    loops = {d.name: np.zeros((1, d.led_count, 3), np.uint8) for d in devices}
+    out._render_loop_for = lambda *a: (0.1, loops, 0.0)
     stub_encode(out)
     out.test_transport = t
     return out

@@ -388,6 +388,81 @@ def test_she_speaks_and_stops(devices):
     assert times == [pytest.approx(0.03, abs=0.05), pytest.approx(10.0, abs=0.1)]
 
 
+def test_a_voice_blocks_own_source_reaches_the_devices(devices, tmp_path):
+    path = tmp_path / "front.toml"
+    path.write_text(
+        'theme = "sakura_frost"\nsignals = ["clock", "focus"]\nreact = "voice"\n'
+        '[[voice]]\ntype = "intensity"\nsource = "focus.discord"\nfloor = 0.2\n'
+        '[[voice]]\ntype = "intensity"\nsource = "voice"\nfloor = 1.0\n'
+    )
+    sig = {"focus.discord": 0.0, "voice": 0.0, "voice.speaking": 0.0}
+    out, clock, loops = output(str(path), devices, "voice", sig)
+    sent, queue = [], out._queue
+
+    def keep(job):
+        sent.append(job[1][1]["HS II S1"].mean())
+        queue(job)
+
+    out._queue = keep
+    uploads(out, clock, 5)
+    uploads(out, clock, 5, lambda t: sig.update(voice=float(int(t) % 2)))
+    assert len(sent) == 1
+    uploads(out, clock, 5, lambda t: sig.update({"focus.discord": 1.0}))
+    assert len(sent) == 2 and sent[1] > 3 * sent[0]
+
+
+def test_an_onset_reaction_flashes_on_the_beat_of_the_uploaded_loop(devices, tmp_path):
+    path = tmp_path / "onset.toml"
+    path.write_text(
+        'theme = "sakura_frost"\nreact = "music"\n'
+        '[[reaction]]\ntype = "pulse"\nsource = "onset"\ncolor = "#00FF00"\namount = 1.0\nsharpness = 1.0\n'
+    )
+    out, _, loops = output(str(path), devices, "music", dict(SONG), settle_s=0.0)
+    out.open()
+    try:
+        out.upload_current()
+    finally:
+        out.close()
+    pump = loops["HS II S1"].astype(float)
+    green = (pump[..., 1] / pump.sum(axis=2)).mean(axis=1).reshape(8, 6)
+    assert (green[:, 0] > green[:, 5] + 0.2).all()
+
+
+@pytest.mark.parametrize("short_delay", [1.4, 0.6])
+def test_the_beat_stays_on_time_when_the_loop_changes_length(devices, short_delay):
+    """A device starts a loop `delay` after it was rendered on a beat, so beats 0.5 s apart fall where
+    that leaves them. Compressing is what takes the time, and a shorter loop takes less of it."""
+    sig = {**SONG, "beat_phase": 0.0}
+    out, clock, loops = output("audio-pulse", devices, "music", sig)
+    record = out._encode_loops
+    delays = {280: 2.8, 140: short_delay}
+
+    def encode(targets, interval_s, rendered, between=None):
+        clock.t += delays[len(rendered["HS II S1"])]
+        return record(targets, interval_s, rendered, between)
+
+    out._encode_loops = encode
+
+    def upload(beats):
+        plan = out.prepare_retarget(out.theme, out._looper.render, out.params, beats=beats, frames_per_beat=7)
+        out.upload_retarget(plan, out.render_retarget(plan, sig))
+        out.apply_retarget(plan)
+        return int(loops["HS II S1"][:7].reshape(7, -1).sum(axis=1).argmax())
+
+    def due(delay):
+        return round((-delay % 0.5) / 0.5 * 7) % 7
+
+    out.open()
+    try:
+        upload(40)
+        first = upload(20)
+        if short_delay == 1.4:
+            assert first == due(1.4)
+        assert upload(20) == due(short_delay)
+    finally:
+        out.close()
+
+
 def test_the_beat_lands_where_the_song_has_it(devices):
     out, clock, _ = output("audio-pulse", devices, "music", dict(SONG))
     clock.t = 0.0
