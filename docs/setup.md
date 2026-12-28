@@ -89,7 +89,8 @@ Use `--dry-run` to validate every wireless packet without sending anything.
 `illuminate check-dongle` answers whether there is an RF sender to drive at all, exit 0 with the count or 1 with the reason; counting claims nothing, so it answers the same while L-Connect still owns the dongle, which is why `.\scripts\lights.ps1` asks it before taking anything down.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
 `--cooling-replay demo` (or a trace file) shows the offline cooling policy replaying a trace in the site's Cooling panel; it is display only and L-Connect still drives the fans and pump (`docs/cooling.md`).
-`--cooling fixed-full` runs that policy for real speeds, but only with `--dry-run`: a real run is refused (`docs/cooling.md`).
+`--dry-run --cooling fixed-full --fan-reference <captures>` steps the policy live against a simulated receiver and records the commands it would send.
+Nothing is sent, and a real run is refused (`docs/cooling.md`).
 
 Run the real-lights lines directly only when L-Connect is already stopped; otherwise use `.\scripts\lights.ps1` below, which stops it for you.
 The `--dry-run` and `--preview-only` lines open no dongle, so they need nothing stopped.
