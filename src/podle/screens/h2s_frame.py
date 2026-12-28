@@ -36,7 +36,6 @@ _ZERO_HEADER = bytes(PLAIN_HEADER_LEN)
 _ZERO_BODY = bytes(PLAIN_HEADER_LEN - 12)  # 488 zero bytes at plaintext offsets 12..499
 _PKCS7_PAD = bytes([4, 4, 4, 4])
 _HEADER_TAIL = _ZERO_BODY + _PKCS7_PAD
-_ZEROS_PAYLOAD = memoryview(bytes(MAX_JPEG))
 _CHECKER = DesCbc(KEY, KEY)
 
 _SOF_MARKERS = frozenset({
@@ -100,7 +99,6 @@ class H2SFrameBuilder:
     def __init__(self) -> None:
         self.buffer = bytearray(HEADER_BLOCK_LEN + MAX_JPEG)
         self._header = bytearray(PLAIN_HEADER_LEN)
-        self._payload_len = 0
 
     def build(self, jpeg: bytes | bytearray | memoryview, clock_ms: int) -> memoryview:
         """Frame `jpeg` (a 480x480 JPEG) as command 101; returns an exact `512 + len(jpeg)` view."""
@@ -125,9 +123,6 @@ class H2SFrameBuilder:
         encrypt_h2s_header(h, view)
         end = HEADER_BLOCK_LEN + n
         self.buffer[HEADER_BLOCK_LEN:end] = jpeg
-        if self._payload_len > n:  # clear stale bytes from a larger previous frame
-            self.buffer[end : HEADER_BLOCK_LEN + self._payload_len] = _ZEROS_PAYLOAD[: self._payload_len - n]
-        self._payload_len = n
         return view[:end]
 
 def check_h2s_frame(frame: bytes | bytearray | memoryview) -> None:

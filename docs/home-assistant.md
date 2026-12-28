@@ -127,7 +127,9 @@ The card names no picture and only one screen: the two **Edit / crop** condition
   The PC takes JPEG, PNG, WebP, GIF, MP4 and MOV; anything else is refused with a notification saying why.
 - **Edit / crop** opens the phone page, for placement, cropping, and files over 20 MB.
   It works on your own devices with Tailscale on, not on the PC itself.
-  When `CPU cooler` is selected in the card, the button links to `/edit?target=h2s` and opens straight onto the square 1:1 (480x480) crop preview; fan screens keep the round 400x400 mask.
+  When `CPU cooler` is selected in the card, the button links to `/edit?target=h2s` and opens straight onto the square 1:1 (480x480) crop preview.
+  For a fan screen it opens on the first screen, with the round 400x400 mask.
+  It shows what each screen has now, so play a picture first, then choose its screen there.
   Until the cooler's USB 2.0 cable is connected and its serial is pinned in `state/screens.toml`, the card shows why the cooler is unavailable for live playback while upload and dry-run/preview remain usable (`docs/screens.md`).
 
 From a script or scene, name both, or leave either out for the card's pick:

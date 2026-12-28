@@ -824,13 +824,17 @@ test("with no wireless output there is no registry to re-read, so no button", as
 
 // --- fan screens ------------------------------------------------------------------------------
 
+const FIT = { x: 0, y: 0, zoom: 1, rotate: 0 };
 function screensState(extra = {}) {
+  const fan = (serial, label, index) => ({
+    serial, label, index, kind: "tl", shape: "circle", size: 400, modes: ["off", "photo", "identify", "stats"],
+    available: true, unavailable_reason: null, sending: extra.sending !== false,
+    mode: "off", frames: 0, last_ms: 0, age_s: null, error: null,
+    image: null, picture: null, placement: { ...FIT },
+  });
   return {
     sending: true, notes: [], readings: {},
-    screens: [
-      { serial: "69F1BC42741E1666", label: "side 1", index: 1, mode: "off", frames: 0, last_ms: 0, age_s: null, error: null },
-      { serial: "E6920940141F0866", label: "rear LCD", index: 2, mode: "off", frames: 0, last_ms: 0, age_s: null, error: null },
-    ],
+    screens: [fan("69F1BC42741E1666", "side 1", 1), fan("E6920940141F0866", "rear LCD", 2)],
     ...extra,
   };
 }
@@ -1001,10 +1005,8 @@ test("a latched cooling fault is named, and an unwritable target says so", async
 // --- a screen's picture and placement --------------------------------------------------------
 
 const REAR = "E6920940141F0866";
-const FIT = { x: 0, y: 0, zoom: 1, rotate: 0 };
 function pickerState(rear = {}) {
   const sc = screensState({ library: true, sending: false });
-  for (const s of sc.screens) Object.assign(s, { image: null, picture: null, placement: { ...FIT } });
   Object.assign(sc.screens[1], rear);
   return sc;
 }
@@ -1252,12 +1254,7 @@ test("switching to the square CPU cooler sets square preview shape and disables 
   const p = await page();
   p.server.library = [{ id: "aaaaaaaaaaaaaaaa", name: "sky", width: 1600, height: 900 }];
   const sc = screensState({ library: true, sending: true });
-  for (const s of sc.screens) {
-    Object.assign(s, {
-      kind: "tl", shape: "circle", size: 400, modes: ["off", "photo", "identify", "stats"],
-      available: true, unavailable_reason: null, image: "aaaaaaaaaaaaaaaa", picture: "library", placement: { ...FIT },
-    });
-  }
+  for (const s of sc.screens) Object.assign(s, { image: "aaaaaaaaaaaaaaaa", picture: "library" });
   sc.screens.push({
     serial: "H2S-120EE4E566E1", label: "CPU cooler", index: 3, kind: "h2s", shape: "square", size: 480,
     modes: ["off", "photo"], available: false,

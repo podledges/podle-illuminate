@@ -1,4 +1,4 @@
-"""The fan screens' picture library and each screen's pick, kept on this PC under `state/screen-images/`.
+"""The screens' picture library and each screen's pick, kept on this PC under `state/screen-images/`.
 
 `state/` is git-ignored, so nothing here is ever committed: not the pictures, not their names.
 

@@ -323,7 +323,7 @@ class Controller:
         self.holds = FanHolds(devices)
         self.engine = Engine(devices, self.render, {}, (), (), fps=fps)
         self.wireless = None
-        self.screens = None  # podle.outputs.tl_lcd.ScreenManager: the fan screens, apart from the engine
+        self.screens = None  # podle.outputs.tl_lcd.ScreenManager: the screens, apart from the engine
         self._wireless_targets: list[str] | None = None
         # A read-only cooling view for the site (``podle.cooling.replay.ReplayView``). It is never
         # given to the engine or an output, so nothing it decides can reach a fan or the pump.
@@ -593,13 +593,13 @@ class Controller:
 
     def set_screens(self, mode: str, serials: list[str] | None = None) -> None:
         if self.screens is None:
-            raise Refused("the fan screens are off; start `illuminate serve` with --screens")
+            raise Refused("the screens are off; start `illuminate serve` with --screens")
         self.screens.set_mode(mode, serials)
 
     def screens_with_library(self):
         """The screen manager, when it keeps a picture library (`illuminate serve --screens`)."""
         if self.screens is None:
-            raise Refused("the fan screens are off; start `illuminate serve` with --screens")
+            raise Refused("the screens are off; start `illuminate serve` with --screens")
         if getattr(self.screens, "library", None) is None:
             raise Refused("this run keeps no picture library")
         return self.screens

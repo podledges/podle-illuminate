@@ -66,18 +66,14 @@ cards:
   - type: markdown
     content: |
       {% set screens = state_attr('sensor.podleilluminate_screens', 'screens') or {} %}
-      {%- set picked = states('select.podleilluminate_screen') %}
-      {%- set active = screens.get(picked) %}
       {%- set error = state_attr('sensor.podleilluminate_screens', 'error') %}
       {%- if error %}
       The PC refused Home Assistant: {{ error }}
       {%- elif not screens %}
       The screens are not running on the PC.
-      {%- elif active %}
-      Selected: **{{ picked }}** · {{ active.shape | default('circle') }} {{ active.size | default(400) }} × {{ active.size | default(400) }}{% if active.available is defined and not active.available %} · {{ active.reason or 'Connect cooler USB' }}{% endif %}
       {%- endif %}
       {%- for name, s in screens.items() %}
-      - **{{ name }}**{% if s.shape | default('circle') == 'square' %} (square {{ s.size | default(480) }}×{{ s.size | default(480) }}){% endif %}: {{ s.reason if (s.available is defined and not s.available and s.reason) else 'unavailable' if (s.available is defined and not s.available) else s.error or ((s.picture or 'its own picture') if s.mode == 'photo' else 'stopped' if s.mode == 'off' else s.mode) }}
+      - **{{ name }}**{% if s.shape == 'square' %} (square {{ s.size }}×{{ s.size }}){% endif %}: {{ s.reason if not s.available else s.error or ((s.picture or 'its own picture') if s.mode == 'photo' else 'stopped' if s.mode == 'off' else s.mode) }}
       {%- endfor %}
       {%- if screens and not state_attr('sensor.podleilluminate_screens', 'sending') %}
 

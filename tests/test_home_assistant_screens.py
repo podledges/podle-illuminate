@@ -439,13 +439,14 @@ def test_a_refused_key_reaches_the_card_in_the_pcs_words(devices, tmp_path, pack
     finally:
         srv.close()
         srv.controller.close()
-    pc = poll(package, {"screens": {"attic": {}}}, reply)
+    attic = {"mode": "off", "error": None, "shape": "circle", "size": 400, "available": True, "reason": None}
+    pc = poll(package, {"screens": {"attic": attic}}, reply)
     block = package["template"][0]
     sensor = block["sensor"][0]
     assert render(sensor["availability"], pc=pc) is True and render(block["select"][0]["availability"], pc=pc) is False
     attributes = {k: render(v, pc=pc) for k, v in sensor["attributes"].items()}
     content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
-    shown = text(content, state_attr=lambda e, a: attributes[a], states=lambda e: "")
+    shown = text(content, state_attr=lambda e, a: attributes[a])
     assert reply[1]["error"] in shown and "not running" not in shown
 
 
@@ -463,7 +464,7 @@ def test_the_lists_and_card_show_whatever_screens_the_pc_has(devices, tmp_path, 
     assert render(select["state"], pc=pc, this=type("This", (), {"state": "unknown"})) == "attic"
     attributes = {k: render(v, pc=pc) for k, v in block["sensor"][0]["attributes"].items()}
     content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
-    shown = text(content, state_attr=lambda e, a: attributes[a], states=lambda e: "attic")
+    shown = text(content, state_attr=lambda e, a: attributes[a])
     assert [line for line in shown.splitlines() if line.startswith("- ")] == ["- **attic**: stopped", "- **porch**: stopped"]
 
 
@@ -518,9 +519,9 @@ def test_the_card_uses_stock_cards_and_only_what_the_package_creates(site, packa
 
     content = card["cards"][-1]["content"]
     pc = ask(site, "GET", "/api/ha/screens")[1]
-    shown = text(content, state_attr=lambda e, a: pc.get(a), states=lambda e: "side 1")
+    shown = text(content, state_attr=lambda e, a: pc.get(a))
     assert [line for line in shown.splitlines() if line.startswith("- ")] == [f"- **{n}**: stopped" for n in pc["screens"]]
-    assert "not running" in text(content, state_attr=lambda e, a: None, states=lambda e: "")
+    assert "not running" in text(content, state_attr=lambda e, a: None)
 
 
 # --- the Edit / crop address ---------------------------------------------------------------------
@@ -654,7 +655,7 @@ def test_cooler_appears_as_fourth_square_target_redacts_ids_and_gates_live_write
 
         # Card markdown clearly surfaces square 480x480 and unavailable reason
         content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
-        shown = text(content, state_attr=lambda e, a: view.get(a), states=lambda e: COOLER_SCREEN_LABEL)
+        shown = text(content, state_attr=lambda e, a: view.get(a))
         assert "CPU cooler" in shown and "square" in shown and "480" in shown and "--no-lcd" in shown
     finally:
         srv.close()

@@ -326,7 +326,7 @@ def local_path(value: str, base: Path) -> Path:
 
 
 def screen_image(override: str | Path | None = None) -> Path | None:
-    """The picture the fan screens show: `override` (a --image flag), else `image` in
+    """The picture the screens show: `override` (a --image flag), else `image` in
     `state/screens.toml`, else None. Personal pictures stay on the PC; nothing in Git names one.
     """
     if override is not None:
@@ -414,9 +414,6 @@ def media_screens(path: Path | None = None, image: Path | None = None) -> list[S
         return screens
     dev = h2s_devs[0]
     logical = h2s_logical_serial(dev.mac)
-    if any(s.serial == logical for s in screens):
-        src = path or home() / "devices.toml"
-        raise ValueError(f"{src}: screen key {logical} collides with a [[screen]] serial")
     if any(s.label == COOLER_SCREEN_LABEL for s in screens):
         src = path or home() / "devices.toml"
         raise ValueError(f"{src}: a [[screen]] already uses label {COOLER_SCREEN_LABEL!r}")

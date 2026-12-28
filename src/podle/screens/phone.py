@@ -1,4 +1,4 @@
-"""A one-screen phone bridge for the TL fan LCDs.
+"""A phone bridge for the TL fan LCDs and the CPU cooler screen, one screen at a time.
 
 The control site's picture library stays loopback-only (`docs/screens.md`). This command is a
 separate bind on this PC's Tailscale IPv4 address, never on every interface: it never shares
@@ -91,7 +91,7 @@ const api = (path, opt) => fetch(path, opt).then(async r => {
   if (type.includes("json")) return JSON.parse(t);
   return t;
 });
-const state = { screens: [], sending: false, unsaved: false, image: null, placement: {x:0,y:0,zoom:1,rotate:0}, dragging: null };
+const state = { screens: [], unsaved: false, image: null, placement: {x:0,y:0,zoom:1,rotate:0}, dragging: null };
 const $ = id => document.getElementById(id);
 const serial = () => $("serial").value;
 const currentScreen = () => state.screens.find(x => x.serial === serial()) || null;
@@ -102,8 +102,8 @@ function qs() {
   return q;
 }
 function applyScreenMeta(screen) {
-  const shape = screen && screen.shape === "square" ? "square" : "circle";
-  const size = (screen && screen.size) || (shape === "square" ? 480 : 400);
+  if (!screen) return;
+  const { shape, size } = screen;
   const f = $("face");
   f.dataset.shape = shape;
   f.setAttribute("aria-label", shape === "square"
@@ -113,11 +113,10 @@ function applyScreenMeta(screen) {
     ? `JPEG, PNG, WebP, GIF, MP4 or MOV. The square ${size}x${size} view is what the screen will show.`
     : `JPEG, PNG, WebP, GIF, MP4 or MOV. The round ${size}x${size} view is what the screen will show.`;
   $("target-meta").textContent = shape === "square" ? `Square · ${size}x${size}` : `Round · ${size}x${size}`;
-  const available = !screen || screen.available !== false;
-  $("show").disabled = !available;
-  if (!available) {
-    $("mode").textContent = screen.unavailable_reason || "Screen is unavailable for live writes.";
-  } else if (!state.sending || (screen && screen.sending === false)) {
+  $("show").disabled = !screen.available;
+  if (!screen.available) {
+    $("mode").textContent = screen.unavailable_reason;
+  } else if (!screen.sending) {
     $("mode").textContent = "Dry run: nothing is sent to the screens.";
   } else {
     $("mode").textContent = "";
@@ -162,7 +161,6 @@ function adopt(screen) {
 async function load() {
   const data = await api("state");
   state.screens = data.screens;
-  state.sending = !!data.sending;
   $("serial").innerHTML = data.screens.map(s =>
     `<option value="${s.serial}">${s.label}</option>`).join("");
   const target = new URLSearchParams(location.search).get("target");
@@ -225,11 +223,9 @@ $("show").onclick = async () => {
     const next = await api("show", { method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({ serial: targetSerial, image: state.image, placement: state.placement }) });
     state.screens = next.screens;
-    state.sending = !!next.sending;
     state.unsaved = false;
-    const shown = next.screens.find(x => x.serial === targetSerial);
     applyScreenMeta(currentScreen());
-    const live = next.sending && (!shown || shown.sending !== false);
+    const live = next.screens.find(x => x.serial === targetSerial).sending;
     $("note").textContent = live ? "Showing on " + targetLabel + "." : "Dry run: would show on " + targetLabel + ".";
   } catch (e) { $("error").textContent = e.message; }
 };

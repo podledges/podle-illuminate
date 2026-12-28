@@ -41,10 +41,6 @@ class Card:
     def __init__(self, size: int = SIZE, max_jpeg: int = MAX_JPEG) -> None:
         from PIL import Image, ImageDraw
 
-        if size <= 0:
-            raise ValueError(f"card size must be positive, got {size}")
-        if max_jpeg <= 0:
-            raise ValueError(f"card max_jpeg must be positive, got {max_jpeg}")
         self.size = size
         self.max_jpeg = max_jpeg
         self.image = Image.new("RGB", (size, size), BACKGROUND)

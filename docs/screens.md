@@ -1,4 +1,4 @@
-# TL fan screens
+# Screens: TL fans and the CPU cooler
 
 The three TL Wireless fan LCDs are their own USB devices (WinUSB `1cbe:0006`), separate from the RF dongle that carries lighting, fan speed and the pump.
 PodleIlluminate drives them over USB only: no RF, and no fan, pump or lighting command is involved.

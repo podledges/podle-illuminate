@@ -143,7 +143,7 @@ def _screen_manager(screens, send: bool, sensors: bool = True, library=None, *, 
     from podle.screens.sensors import Sensors
 
     if not pillow_available():
-        raise RuntimeError('the fan screens need Pillow: pip install -e ".[screens]"')
+        raise RuntimeError('the screens need Pillow: pip install -e ".[screens]"')
     return ScreenManager(
         screens,
         send=send,
@@ -293,7 +293,7 @@ def cmd_screens_phone(args) -> int:
 
 
 def cmd_screens_home_assistant(args) -> int:
-    """Make the key that lets Home Assistant list, play, stop and add fan screen media. Never prints it."""
+    """Make the key that lets Home Assistant list, play, stop and add screen media. Never prints it."""
     from podle.screens import home_assistant
 
     path = home_assistant.key_path()
@@ -638,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("--to", help="snapshot file (default: state/inventory.json)")
     imp.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
     imp.set_defaults(fn=cmd_inventory_import)
-    scr = sub.add_parser("screens", help="the TL fan screens (USB): list them, show the photo, identify them, live stats")
+    scr = sub.add_parser("screens", help="the USB screens (TL fans; list and phone add the CPU cooler): list, photo, identify, live stats")
     scr_sub = scr.add_subparsers(dest="screens_cmd", required=True)
     scr_sub.add_parser("list", help="attached screens and their devices.toml labels (writes nothing)").set_defaults(
         fn=cmd_screens_list)

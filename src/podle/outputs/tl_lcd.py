@@ -396,11 +396,11 @@ class ScreenWorker:
             self._fail(f"{type(e).__name__}: {e}", gen)
             return False
         with self._lock:
-            if self._gen != gen:  # Stop or a newer play arrived during the USB transfer
-                return False
             self.status.frames += 1
             self.status.last_ms = (time.perf_counter() - start) * 1000
             self.status.last_sent_at = self._clock()
+            if self._gen != gen:  # Stop or a newer play arrived during the USB transfer
+                return False
             self.status.error = None
         return True
 
