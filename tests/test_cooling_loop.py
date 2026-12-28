@@ -513,6 +513,25 @@ def test_refresh_after_the_pump_moved_stops_the_pump_block_for_good(served, lcon
     assert_nothing_is_cooled(s)
 
 
+@pytest.mark.parametrize("source", ["lconnect", "snapshot"])
+@pytest.mark.parametrize("damage, error", [
+    (lambda saved: saved[: len(saved) // 2], ValueError),
+    (lambda saved: b"5", TypeError),
+], ids=["half-written", "not-a-list"])
+def test_refresh_of_an_unparseable_saved_list_stops_all_cooling_for_good(served, lconnect, source, damage, error):
+    s = served(source)
+    assert fan_commands(s.run(5)) and s.state["state"] == "ok"
+    saved_path = lconnect / "slv3" / "config" / "savedDevices.config"
+    saved = saved_path.read_bytes()
+    saved_path.write_bytes(damage(saved))
+    with pytest.raises(error):
+        s.ctl.refresh_devices()
+    assert_nothing_is_cooled(s)
+    saved_path.write_bytes(saved)
+    s.ctl.refresh_devices()
+    assert_nothing_is_cooled(s)
+
+
 def test_a_moved_pump_gets_no_block_when_the_refresh_upload_fails(served, lconnect):
     s = served()
     s.run(5)

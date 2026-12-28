@@ -22,7 +22,7 @@ from pathlib import Path
 
 from podle.wireless import inventory
 from podle.wireless.fake_rx import FakeDevice, FakeRx
-from podle.wireless.inventory import InventoryError, Snapshot
+from podle.wireless.inventory import Snapshot
 from podle.wireless.status import MAX_PAGES, Binding, Reading, StatusError, StatusMonitor, Topology, parse_reply
 
 from .fan_reference import DryRunFanCommand, FanDuty, ReferenceMap, encode_dry_run, fan_groups, topology
@@ -137,19 +137,23 @@ class CoolingLoop:
     def refresh_inventory(self) -> None:
         """Re-check the fan map against the bindings as they are now (control thread, on Refresh).
 
-        A map that no longer matches stays stale for the rest of the run. An ``InventoryError`` makes it
-        stale too and is passed on; any other failure to read passes on and changes nothing.
+        A map that no longer matches stays stale for the rest of the run. An inventory that is there but
+        can't be parsed or isn't consistent makes it stale too, and stops the pump unless L-Connect's
+        saved list still shows its binding unchanged. A missing or inaccessible file (``OSError``) changes
+        nothing. Every error is passed on.
         """
         with self._lock:
             try:
                 found = self._inventories()
-            except InventoryError:
+            except OSError:
+                raise
+            except Exception:
                 self._stale = STALE_MAP
                 try:
                     self._check_pump(inventory.build_snapshot(inventory.read_vendor_files(), consistent=False))
                 except FileNotFoundError:
                     pass
-                except (OSError, ValueError):
+                except Exception:
                     self._pump_moved = True
                 raise
             if any(topology(snap) != self._ref_map.topology for snap in found):
