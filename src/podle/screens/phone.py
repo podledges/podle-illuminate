@@ -326,10 +326,14 @@ $("reset").onclick = () => {
   redraw();
 };
 $("file").onclick = () => { state.picking = true; };
-$("file").oncancel = () => { state.picking = false; };
+const closedPicker = () => {
+  state.picking = false;
+  if (!state.unsaved && !state.image) load().catch(fail("The PC refused."));
+};
+$("file").oncancel = closedPicker;
 $("file").onchange = async () => {
   const file = $("file").files[0];
-  if (!file) { state.picking = false; return; }
+  if (!file) { closedPicker(); return; }
   say("Adding " + file.name + " ...");
   try {
     const r = await reach("upload?name=" + encodeURIComponent(file.name), {
@@ -346,7 +350,7 @@ $("file").onchange = async () => {
     say("Added " + body.picture.name + extra + ".");
     await refreshPreview();
   } catch (e) { fail("File not added.")(e); }
-  finally { $("file").value = ""; state.picking = false; }
+  finally { $("file").value = ""; closedPicker(); }
 };
 let showSeq = 0;
 $("show").onclick = async () => {

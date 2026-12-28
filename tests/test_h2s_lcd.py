@@ -747,13 +747,11 @@ const mode = process.argv[2];
     console.log(JSON.stringify({ dropped, recovered }));
   } else {
     await wait(() => element("mode").textContent === "not connected");
-    if (mode === "cancel-then-reconnect") {
-      element("file").onclick();
-      element("file").oncancel();
-    }
+    if (mode === "cancel-then-reconnect") element("file").onclick();
     const dropped = { mode: element("mode").textContent, picked: picked(), error: element("error").textContent };
     offline = false;
     for (const fn of listeners.visibilitychange || []) fn();
+    if (mode === "cancel-then-reconnect") element("file").oncancel();
     await wait(() => element("preview").hidden === false && element("mode").textContent !== "not connected");
     const recovered = {
       mode: element("mode").textContent,
