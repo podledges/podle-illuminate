@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
 
-from podle.config import SCREEN_SPECS, ScreenSpec
+from podle.config import ScreenSpec
 from podle.screens import Refused, clips
 from podle.screens.frame import FrameBuilder, check_frame
 from podle.screens.h2s_frame import H2SFrameBuilder
@@ -190,19 +190,6 @@ class ScreenStatus:
     available: bool = True
     unavailable_reason: str | None = None
     sending: bool = False
-    queued: bool = False
-
-    @property
-    def availability(self) -> str:
-        if not self.available:
-            return "usb_setup_needed"
-        if not self.sending:
-            return "dry_run"
-        if self.error:
-            return "error"
-        if self.queued:
-            return "queued"
-        return "ready"
 
     def as_dict(self, now: float) -> dict:
         return {
@@ -215,7 +202,6 @@ class ScreenStatus:
             "modes": list(self.modes),
             "available": self.available,
             "unavailable_reason": self.unavailable_reason,
-            "availability": self.availability,
             "sending": self.sending,
             "mode": self.mode,
             "frames": self.frames,
@@ -223,23 +209,6 @@ class ScreenStatus:
             "age_s": None if self.last_sent_at is None else round(now - self.last_sent_at, 1),
             "error": self.error,
         }
-
-
-class _RefusingTransport:
-    """Guard transport for an unavailable target: never opens USB."""
-
-    def __init__(self, serial: str, reason: str = "screen is not available for live writes"):
-        self.serial = serial
-        self._reason = reason
-
-    def open(self) -> None:
-        raise Refused(self._reason)
-
-    def write(self, frame) -> None:
-        raise Refused(self._reason)
-
-    def close(self) -> None:
-        pass
 
 
 class ScreenWorker:
@@ -293,7 +262,6 @@ class ScreenWorker:
             self._close_requested = False
             self._gen += 1
             gen = self._gen
-            self.status.queued = True
             self._idle.clear()
         self._wake.set()
         return gen
@@ -322,7 +290,6 @@ class ScreenWorker:
             self._loop = ()
             self._gen += 1
             self.status.error = None
-            self.status.queued = False
             if self._close_on_cancel:
                 self._close_requested = True
             self._idle.set()
@@ -357,7 +324,6 @@ class ScreenWorker:
                     self._job = None
                     self._loop = ()
                     self._gen += 1
-                    self.status.queued = False
         self._close()
         if self._retry_on_error:
             self._retry_at = self._clock() + RETRY_S
@@ -390,7 +356,6 @@ class ScreenWorker:
                     self._idle.clear()
                 gen = self._gen
                 if jpeg is None:
-                    self.status.queued = False
                     self._idle.set()
             if should_close:
                 self._close()
@@ -422,7 +387,6 @@ class ScreenWorker:
                     self._next = (self._next + 1) % len(self._loop)
                     self._wake.set()
                 if self._job is None or (not ok and self._gen == gen):  # a held retry is not work in flight
-                    self.status.queued = False
                     self._idle.set()
             if close_after:
                 self._close()
@@ -461,8 +425,7 @@ class ScreenManager:
         screens: list,  # podle.config.Screen
         *,
         send: bool = False,
-        pump_media: bool = False,
-        h2s_clips: bool = False,
+        cooler_live: bool = False,  # may this run write the cooler; the pinned USB serial opts in
         sensors=None,
         stats_interval: float = MIN_STATS_INTERVAL,
         transport_factory: Callable | None = None,
@@ -475,8 +438,6 @@ class ScreenManager:
         if stats_interval < MIN_STATS_INTERVAL:
             raise ValueError(f"stats refresh is at most once every {MIN_STATS_INTERVAL:g} s")
         self.send_for_real = send
-        self.pump_media = bool(pump_media)
-        self.h2s_clips = bool(h2s_clips)
         self.sensors = sensors
         self.stats_interval = stats_interval
         self._clock = clock
@@ -485,7 +446,6 @@ class ScreenManager:
                 transport_factory = UsbScreenTransport
             else:
                 transport_factory = DryRunScreenTransport
-        self._custom_card_factory = card_factory is not None
         if card_factory is None:
             from podle.screens.render import Card
 
@@ -501,9 +461,7 @@ class ScreenManager:
         self._images = {s.serial: s.image for s in screens}
         self._image_ids = {s.serial: s.image_id for s in screens}  # library picture, or None for a file
         self._placements = {s.serial: s.placement for s in screens}
-        self._specs: dict[str, ScreenSpec] = {
-            s.serial: getattr(s, "spec", SCREEN_SPECS["tl"]) for s in screens
-        }
+        self._specs: dict[str, ScreenSpec] = {s.serial: s.spec for s in screens}
         self._cards: dict[str, object] = {}
         self._preview_cards: dict[str, object] = {}
         self.workers: dict[str, ScreenWorker] = {}
@@ -512,31 +470,12 @@ class ScreenManager:
             if spec.kind == "h2s":
                 from podle.outputs.h2s_lcd import DryRunH2STransport, H2SUsbTransport
 
-                usb_pin = getattr(s, "usb_serial", None)
-                if not send:
-                    available, reason, target_sending = True, None, False
-                    w_factory = h2s_transport_factory or DryRunH2STransport
-                    w_serial = usb_pin or s.serial
-                elif not self.pump_media:
-                    available = False
-                    reason = "Connect the cooler USB 2.0 cable and enable --pump-media after supervised testing"
-                    target_sending = False
-                    w_factory = lambda ser, r=reason: _RefusingTransport(ser, r)
-                    w_serial = s.serial
-                elif h2s_transport_factory is not None:
-                    available, reason, target_sending = True, None, True
-                    w_factory = h2s_transport_factory
-                    w_serial = usb_pin or s.serial
-                elif not usb_pin:
-                    available = False
+                reason = None
+                if send and not cooler_live:
+                    reason = "Live cooler media is off with --no-lcd and on the standalone phone page"
+                elif send and not s.usb_serial:
                     reason = "Connect the cooler USB 2.0 cable and pin [h2s] serial in state/screens.toml"
-                    target_sending = False
-                    w_factory = lambda ser, r=reason: _RefusingTransport(ser, r)
-                    w_serial = s.serial
-                else:
-                    available, reason, target_sending = True, None, True
-                    w_factory = H2SUsbTransport
-                    w_serial = usb_pin
+                live = send and reason is None
                 status = ScreenStatus(
                     serial=s.serial,
                     label=s.label,
@@ -545,16 +484,16 @@ class ScreenManager:
                     shape=spec.shape,
                     size=spec.size,
                     modes=spec.modes,
-                    available=available,
+                    available=reason is None,
                     unavailable_reason=reason,
-                    sending=target_sending,
+                    sending=live,
                 )
                 self.workers[s.serial] = ScreenWorker(
                     status,
-                    w_factory,
+                    h2s_transport_factory or (H2SUsbTransport if live else DryRunH2STransport),
                     clock,
                     builder_factory=H2SFrameBuilder,
-                    transport_serial=w_serial,
+                    transport_serial=s.usb_serial or s.serial,
                     retry_on_error=False,
                     close_on_cancel=True,
                 )
@@ -577,23 +516,21 @@ class ScreenManager:
         self._thread: threading.Thread | None = None
 
     def _new_card(self, spec: ScreenSpec):
-        if self._custom_card_factory:
-            try:
-                return self._card_factory(size=spec.size, max_jpeg=spec.max_jpeg)
-            except TypeError:
-                return self._card_factory()
         return self._card_factory(size=spec.size, max_jpeg=spec.max_jpeg)
 
     def _validate_target(self, w: ScreenWorker, mode: str, *, has_clip: bool = False) -> None:
-        """Check per-target mode support, availability, and live clip qualification before mutating state."""
+        """Check per-target mode support, availability, and the live cooler's stills-only limit before mutating state."""
         if mode == "off":
             return
         if mode not in w.status.modes:
             raise Refused(f"{w.status.label} does not support {mode} mode")
         if not w.status.available:
             raise Refused(w.status.unavailable_reason or f"{w.status.label} is not available")
-        if has_clip and w.status.kind == "h2s" and self.send_for_real and not self.h2s_clips:
-            raise Refused("animated clips on the CPU cooler are not qualified yet; choose a still picture")
+        if has_clip and w.status.kind == "h2s" and self.send_for_real:
+            raise Refused(
+                "animated clips on the CPU cooler will be enabled after the first supervised still test; "
+                "choose a still picture"
+            )
 
     # -- lifecycle -------------------------------------------------------------------
     def start(self) -> None:

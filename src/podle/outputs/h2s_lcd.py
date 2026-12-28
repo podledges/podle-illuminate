@@ -9,7 +9,7 @@ composer (`podle.wireless.aio`):
 * Validates the expected interface and endpoints before claiming, never resets, detaches kernel
   drivers, installs drivers, updates firmware, or runs vendor initialization (`SetFrameRate`,
   `GetH2Params`, `SendPumpFan`, `SwitchToDesktop`).
-* Passes every write through `check_h2s_frame` (defaulting to command 101 JPEG only) and performs
+* Passes every write through `check_h2s_frame` (command 101 JPEG only) and performs
   one bounded write plus one bounded 512-byte reply read, failing closed on short write, timeout,
   or empty reply.
 * Guards against concurrent opens both in-process and across processes with an advisory lock.
@@ -53,7 +53,6 @@ class DryRunH2STransport:
     """Checks and records H2S frames (the last 8). Never touches USB."""
 
     serial: str
-    allow_png: bool = False
     frames: deque = field(default_factory=lambda: deque(maxlen=8))
     count: int = 0
     is_open: bool = False
@@ -64,7 +63,7 @@ class DryRunH2STransport:
     def write(self, frame) -> None:
         if not self.is_open:
             raise RuntimeError("H2S transport not open")
-        check_h2s_frame(frame, allow_png=self.allow_png)
+        check_h2s_frame(frame)
         self.frames.append(bytes(frame))
         self.count += 1
 
@@ -147,7 +146,6 @@ class H2SUsbTransport:
         interface: int = INTERFACE,
         ep_out: int = EP_OUT,
         ep_in: int = EP_IN,
-        allow_png: bool = False,
         lock_path: Path | None = None,
     ):
         pin = (serial or "").strip().upper()
@@ -158,12 +156,10 @@ class H2SUsbTransport:
         self.interface = interface
         self.ep_out = ep_out
         self.ep_in = ep_in
-        self.allow_png = allow_png
         self._lock_path = lock_path
         self._dev = None
         self._lock_fh = None
         self._held_in_process = False
-        self.last_reply: bytes | None = None
 
     def _default_lock_path(self) -> Path:
         from podle.config import home
@@ -215,7 +211,7 @@ class H2SUsbTransport:
     def write(self, frame) -> None:
         if self._dev is None:
             raise RuntimeError("H2S transport not open")
-        check_h2s_frame(frame, allow_png=self.allow_png)
+        check_h2s_frame(frame)
         n = self._dev.write(self.ep_out, frame, timeout=WRITE_TIMEOUT_MS)
         if n != len(frame):
             raise OSError(f"short write to H2S screen {self.serial}: {n}/{len(frame)}")
@@ -225,7 +221,6 @@ class H2SUsbTransport:
             raise OSError(f"H2S screen {self.serial} reply failed: {e}") from e
         if reply is None or len(reply) == 0:
             raise OSError(f"H2S screen {self.serial} returned an empty reply")
-        self.last_reply = bytes(reply)
 
     def _release_locks(self) -> None:
         fh, self._lock_fh = self._lock_fh, None

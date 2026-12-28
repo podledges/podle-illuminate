@@ -336,6 +336,9 @@ class Factory:
 
 
 class FakeCard:
+    def __init__(self, size, max_jpeg):
+        pass
+
     def identify(self, label, serial, index):
         return JPEG
 
@@ -971,6 +974,7 @@ def test_screens_photo_with_an_unreadable_image_says_so_and_exits_1(tmp_path, mo
 
 
 def test_screens_list_releases_every_usb_handle(monkeypatch, capsys):
+    import podle.outputs.h2s_lcd as h2s_lcd
     import podle.outputs.tl_lcd as tl_lcd
     from podle.cli import main
 
@@ -978,8 +982,24 @@ def test_screens_list_releases_every_usb_handle(monkeypatch, capsys):
     devs = [("69F1BC42741E1666", object()), (None, object())]
     monkeypatch.setattr(tl_lcd, "list_screens", lambda *a: devs)
     monkeypatch.setattr(tl_lcd, "_dispose", lambda d: disposed.append(d))
+    monkeypatch.setattr(h2s_lcd, "list_h2s", lambda *a: [])
     assert main(["screens", "list"]) == 0
     assert disposed == [d for _, d in devs]
+
+
+def test_screens_list_reports_a_failed_cooler_enumeration_instead_of_none_attached(monkeypatch, capsys):
+    import podle.outputs.h2s_lcd as h2s_lcd
+    import podle.outputs.tl_lcd as tl_lcd
+    from podle.cli import main
+
+    def broken(*a):
+        raise OSError("usb backend exploded")
+
+    monkeypatch.setattr(tl_lcd, "list_screens", lambda *a: [])
+    monkeypatch.setattr(h2s_lcd, "list_h2s", broken)
+    assert main(["screens", "list"]) == 1
+    out = capsys.readouterr()
+    assert "usb backend exploded" in out.err and "HydroShift II LCD-S screen(s) attached" not in out.out
 
 
 def test_two_screens_with_one_serial_are_refused_and_every_handle_released(monkeypatch):

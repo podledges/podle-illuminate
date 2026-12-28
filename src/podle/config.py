@@ -10,6 +10,8 @@ from pathlib import Path, PureWindowsPath
 
 import numpy as np
 
+from podle.screens import frame as tl_frame
+from podle.screens import h2s_frame
 from podle.screens.placement import DEFAULT as DEFAULT_PLACEMENT
 from podle.screens.placement import Placement
 
@@ -272,8 +274,8 @@ class ScreenSpec:
 
 
 SCREEN_SPECS: dict[str, ScreenSpec] = {
-    "tl": ScreenSpec("tl", "circle", 400, ("off", "photo", "identify", "stats"), 101888),
-    "h2s": ScreenSpec("h2s", "square", 480, ("off", "photo"), 512000),
+    "tl": ScreenSpec("tl", "circle", tl_frame.SIZE, ("off", "photo", "identify", "stats"), tl_frame.MAX_JPEG),
+    "h2s": ScreenSpec("h2s", "square", h2s_frame.SIZE, ("off", "photo"), h2s_frame.MAX_JPEG),
 }
 SCREEN_KINDS = tuple(SCREEN_SPECS)
 
@@ -313,7 +315,6 @@ class Screen:
 _SERIAL = re.compile(r"^[0-9A-F]{8,32}\Z")
 _H2S_USB_SERIAL = re.compile(r"^[0-9A-Za-z._-]{4,64}\Z")
 _MAC_HEX = re.compile(r"^[0-9A-Fa-f]{12}\Z")
-_UNSET = object()
 SCREEN_SETTINGS = "screens.toml"  # in state/, git-ignored: this PC's own picture, never committed
 COOLER_SCREEN_LABEL = "CPU cooler"
 
@@ -401,12 +402,7 @@ def h2s_usb_serial(path: Path | None = None) -> str | None:
     return value.strip().upper()
 
 
-def media_screens(
-    path: Path | None = None,
-    image: Path | None = None,
-    *,
-    h2s_serial: str | None | object = _UNSET,
-) -> list[Screen]:
+def media_screens(path: Path | None = None, image: Path | None = None) -> list[Screen]:
     """Every media-capable screen from `devices.toml`: TL fan screens, plus one configured H2S cooler if declared."""
     screens = load_screens(path, image=image)
     devices = load_devices(path)
@@ -424,15 +420,6 @@ def media_screens(
     if any(s.label == COOLER_SCREEN_LABEL for s in screens):
         src = path or home() / "devices.toml"
         raise ValueError(f"{src}: a [[screen]] already uses label {COOLER_SCREEN_LABEL!r}")
-    if h2s_serial is _UNSET:
-        usb_pin = h2s_usb_serial()
-    elif h2s_serial is None:
-        usb_pin = None
-    else:
-        pin = str(h2s_serial).strip()
-        if not _H2S_USB_SERIAL.match(pin):
-            raise ValueError(f"invalid H2S USB serial pin: {h2s_serial!r}")
-        usb_pin = pin.upper()
     screens.append(
         Screen(
             serial=logical,
@@ -440,7 +427,7 @@ def media_screens(
             image=image,
             index=len(screens) + 1,
             kind="h2s",
-            usb_serial=usb_pin,
+            usb_serial=h2s_usb_serial(),
         )
     )
     return screens

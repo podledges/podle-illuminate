@@ -105,11 +105,10 @@ def view(manager) -> dict:
                 "mode": s["mode"],
                 "picture": names.get(s["image"]),
                 "error": s["error"] and SCREEN_ERROR,
-                "shape": s.get("shape", "circle"),
-                "size": s.get("size", 400),
-                "available": s.get("available", True),
-                "availability": s.get("availability", "ready" if state["sending"] else "dry_run"),
-                "reason": s.get("unavailable_reason"),
+                "shape": s["shape"],
+                "size": s["size"],
+                "available": s["available"],
+                "reason": s["unavailable_reason"],
             }
             for name, s in _screens(state).items()
         },

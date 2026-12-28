@@ -136,7 +136,7 @@ def cmd_check_dongle(args) -> int:
     return 0
 
 
-def _screen_manager(screens, send: bool, sensors: bool = True, library=None, *, pump_media: bool = False):
+def _screen_manager(screens, send: bool, sensors: bool = True, library=None, *, cooler_live: bool = False):
     """A ScreenManager for these screens, or an error naming what is missing (Pillow)."""
     from podle.outputs.tl_lcd import ScreenManager
     from podle.screens.render import pillow_available
@@ -147,7 +147,7 @@ def _screen_manager(screens, send: bool, sensors: bool = True, library=None, *, 
     return ScreenManager(
         screens,
         send=send,
-        pump_media=pump_media,
+        cooler_live=cooler_live,
         sensors=Sensors() if sensors else None,
         library=library,
     )
@@ -211,11 +211,11 @@ def cmd_screens_list(args) -> int:
 
     # Separate H2S cooler inventory (1cbe:a034); read-only enumeration, never initializes or claims.
     pinned = h2s_usb_serial()
-    h2s_found = []
     try:
         h2s_found = h2s_lcd.list_h2s()
-    except (ImportError, OSError, RuntimeError, ValueError):
-        h2s_found = []
+    except (ImportError, OSError, RuntimeError, ValueError) as e:
+        print(f"error: HydroShift II LCD-S screen (USB 1cbe:a034): {e}", file=sys.stderr)
+        return 1
     try:
         print(f"{len(h2s_found)} HydroShift II LCD-S screen(s) attached (USB 1cbe:a034)")
         for serial, _ in h2s_found:
@@ -227,6 +227,15 @@ def cmd_screens_list(args) -> int:
         for _, dev in h2s_found:
             _dispose(dev)
     return 0
+
+
+def _print_cooler_state(mgr) -> None:
+    """The cooler has its own live gate, so its startup line comes from its own worker, not from --send."""
+    for w in mgr.workers.values():
+        s = w.status
+        if s.kind == "h2s":
+            state = "SENDING" if s.sending else "dry run" if s.available else f"unavailable: {s.unavailable_reason}"
+            print(f"  cooler screen -> {state}")
 
 
 def cmd_screens_phone(args) -> int:
@@ -254,7 +263,6 @@ def cmd_screens_phone(args) -> int:
         print("error: devices.toml lists no [[screen]]", file=sys.stderr)
         return 1
     try:
-        # Standalone phone page can preview the cooler, but never live-drives the pump outside serve --pump-media.
         mgr = _screen_manager(screens, send=args.send, sensors=False, library=ScreenLibrary())
     except RuntimeError as e:
         print(f"error: {e}", file=sys.stderr)
@@ -266,7 +274,9 @@ def cmd_screens_phone(args) -> int:
         site.open()
         mode = "SENDING to the named screen" if args.send else "dry run (frames built and checked, nothing sent)"
         print(f"screens phone -> {site.url}")
-        print(f"  {len(screens)} screen(s)   {mode}")
+        fans = sum(1 for w in mgr.workers.values() if w.status.kind == "tl")
+        print(f"  {fans} fan screen(s)   {mode}")
+        _print_cooler_state(mgr)
         print("  open that URL on the phone; it is this launch only")
         try:
             while True:
@@ -377,12 +387,6 @@ def cmd_serve(args) -> int:
     if args.phone and not args.screens:
         print("error: --phone only applies with --screens", file=sys.stderr)
         return 2
-    if args.pump_media and not args.screens:
-        print("error: --pump-media only applies with --screens", file=sys.stderr)
-        return 2
-    if args.pump_media and args.no_lcd:
-        print("error: --pump-media cannot be combined with --no-lcd", file=sys.stderr)
-        return 2
     phone = None
     try:
         ha_key = home_assistant.load_key(home_assistant.key_path())
@@ -392,15 +396,13 @@ def cmd_serve(args) -> int:
     if args.screens:
         from podle.screens.library import ScreenLibrary
 
-        # Fan screens send whenever the lights do; live cooler media stays off unless --pump-media is set.
-        pump_media = bool(args.pump_media and send and not args.no_lcd)
-        extra_kw = {"pump_media": True} if pump_media else {}
+        # Screens send whenever the lights do; --no-lcd also keeps the cooler's LCD untouched.
         try:
             ctl.screens = _screen_manager(
                 _chosen_screens(args.image, include_h2s=True),
                 send=send,
                 library=ScreenLibrary(),
-                **extra_kw,
+                cooler_live=not args.no_lcd,
             )
         except RuntimeError as e:
             print(f"error: {e}", file=sys.stderr)
@@ -444,10 +446,9 @@ def cmd_serve(args) -> int:
                     print(f"  not driven -> {_unavailable_line(ctl.wireless.unavailable)}")
             if ctl.screens is not None:
                 fans = sum(1 for w in ctl.screens.workers.values() if w.status.kind == "tl")
-                coolers = sum(1 for w in ctl.screens.workers.values() if w.status.kind == "h2s")
-                parts = [f"{fans} fan screen(s)"] + ([f"{coolers} cooler screen"] if coolers else [])
-                print(f"  screens -> {', '.join(parts)}, off until picked in the site   "
+                print(f"  screens -> {fans} fan screen(s), off until picked in the site   "
                       f"{'SENDING' if send else 'dry run'}")
+                _print_cooler_state(ctl.screens)
                 if ha_key is not None:
                     print("  home assistant -> can list, play, stop and add screen media with its key")
                 if args.phone:
@@ -608,10 +609,8 @@ def main(argv: list[str] | None = None) -> int:
                         "or snapshot (`illuminate inventory import`); Refresh re-reads the same one")
     v.add_argument("--screens", action="store_true",
                    help="also drive the screens (devices.toml [[screen]] and configured cooler) from the site; "
-                        "fan screens send only when the lights do")
-    v.add_argument("--pump-media", action="store_true",
-                   help="with --screens: opt in to live USB media sends to the HydroShift II LCD-S cooler "
-                        "(off by default; requires [h2s] serial in state/screens.toml and cannot be used with --no-lcd)")
+                        "they send only when the lights do, and the cooler also needs [h2s] serial in "
+                        "state/screens.toml and no --no-lcd")
     v.add_argument("--image", help="with --screens: the picture Photo shows on every screen (default: each screen's pick in the "
                         "site, else image in state/screens.toml)")
     v.add_argument("--phone", action="store_true",

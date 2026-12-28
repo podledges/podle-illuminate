@@ -1261,8 +1261,8 @@ test("switching to the square CPU cooler sets square preview shape and disables 
   sc.screens.push({
     serial: "H2S-120EE4E566E1", label: "CPU cooler", index: 3, kind: "h2s", shape: "square", size: 480,
     modes: ["off", "photo"], available: false,
-    unavailable_reason: "Connect the cooler USB 2.0 cable and enable --pump-media after supervised testing",
-    availability: "usb_setup_needed", sending: false, mode: "off", frames: 0, last_ms: 0, age_s: null, error: null,
+    unavailable_reason: "Connect the cooler USB 2.0 cable and pin [h2s] serial in state/screens.toml",
+    sending: false, mode: "off", frames: 0, last_ms: 0, age_s: null, error: null,
     image: "aaaaaaaaaaaaaaaa", picture: "library", placement: { ...FIT },
   });
   p.server.state = { ...p.server.state, screens: sc };

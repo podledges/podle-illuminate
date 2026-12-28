@@ -11,6 +11,7 @@ import io
 import threading
 import time
 import tracemalloc
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -33,11 +34,10 @@ from podle.config import (
 from podle.outputs import h2s_lcd, tl_lcd
 from podle.outputs.h2s_lcd import DryRunH2STransport, H2SUsbTransport
 from podle.outputs.tl_lcd import ScreenManager
-from podle.screens import Refused, clips, frame as tl_frame
+from podle.screens import Refused, frame as tl_frame
 from podle.screens.des import DesCbc
 from podle.screens.h2s_frame import (
     CMD_PUSH_JPG,
-    CMD_PUSH_PNG,
     ENCRYPTED_HEADER_LEN,
     HEADER_BLOCK_LEN,
     MAX_JPEG,
@@ -50,20 +50,12 @@ from podle.screens.h2s_frame import (
 )
 from podle.screens.library import ScreenLibrary
 from podle.screens.placement import Placement
-from podle.screens.render import Card
 
 
 def _make_jpeg(size: tuple[int, int] = (SIZE, SIZE), color=(92, 225, 230)) -> bytes:
     im = Image.new("RGB", size, color)
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=85)
-    return buf.getvalue()
-
-
-def _make_png(size: tuple[int, int] = (SIZE, SIZE), color=(0, 0, 0, 0)) -> bytes:
-    im = Image.new("RGBA", size, color)
-    buf = io.BytesIO()
-    im.save(buf, "PNG")
     return buf.getvalue()
 
 
@@ -136,24 +128,12 @@ def test_h2s_builder_builds_exact_length_frames_handles_clock_wrap_and_clears_ta
     )
 
 
-def test_h2s_png_command_102_is_guarded_separately_from_ordinary_photos():
-    builder = H2SFrameBuilder()
-    png = _make_png()
-    frame = bytes(builder.build_png(png, clock_ms=100))
-    assert len(frame) == HEADER_BLOCK_LEN + len(png)
-    with pytest.raises(PermissionError, match="allowed media command"):
-        check_h2s_frame(frame)  # default allow_png=False refuses 102
-    check_h2s_frame(frame, allow_png=True)
-
-
-@pytest.mark.parametrize("cmd", [10, 11, 15, 40, 51, 52, 97, 98, 121, 122, 123, 150, 250, 251, 252])
+@pytest.mark.parametrize("cmd", [10, 11, 15, 40, 51, 52, 97, 98, 102, 121, 122, 123, 150, 250, 251, 252])
 def test_non_media_commands_are_refused_before_usb(cmd):
     jpg = _make_jpeg()
     bad = _build_raw_header_frame(cmd, jpg)
     with pytest.raises(PermissionError):
         check_h2s_frame(bad)
-    with pytest.raises(PermissionError):
-        check_h2s_frame(bad, allow_png=True)
 
 
 def test_corrupt_envelope_padding_length_dimensions_and_cross_protocol_are_refused():
@@ -195,13 +175,6 @@ def test_corrupt_envelope_padding_length_dimensions_and_cross_protocol_are_refus
         builder.build(jpg_400, clock_ms=1)
     with pytest.raises(PermissionError, match="480x480"):
         check_h2s_frame(_build_raw_header_frame(CMD_PUSH_JPG, jpg_400))
-
-    # Wrong PNG dimensions
-    png_400 = _make_png((400, 400))
-    with pytest.raises(ValueError, match="480x480"):
-        builder.build_png(png_400, clock_ms=1)
-    with pytest.raises(PermissionError, match="480x480"):
-        check_h2s_frame(_build_raw_header_frame(CMD_PUSH_PNG, png_400), allow_png=True)
 
     # Bad PKCS#7 padding in decrypted plaintext
     plain_bad_pad = bytearray(504)
@@ -293,7 +266,6 @@ def test_h2s_usb_transport_pins_serial_verifies_descriptors_and_fails_closed(mon
     t.write(frame)
     assert len(dev.writes) == 1 and dev.writes[0][0] == h2s_lcd.EP_OUT
     assert len(dev.reads) == 1 and dev.reads[0][0] == h2s_lcd.EP_IN
-    assert t.last_reply == b"\x65" + bytes(511)
     # Concurrent open in same process refused
     t2 = H2SUsbTransport("H2SPIN0001", lock_path=tmp_path / "h2s2.lock")
     with pytest.raises(RuntimeError, match="already open"):
@@ -488,18 +460,19 @@ def test_h2s_live_gates_mode_limits_and_no_auto_retry_or_revival(tmp_path):
     tl_s = Screen("E6920940141F0866", "rear LCD", index=1)
     h2s_s = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=2, kind="h2s", usb_serial=None)
 
-    # 1. Live server without --pump-media keeps cooler unavailable; fans still work
-    mgr = ScreenManager([tl_s, h2s_s], send=True, pump_media=False, transport_factory=tl_lcd.DryRunScreenTransport, library=lib)
+    # 1. A live run that may not write the cooler (--no-lcd, standalone phone) refuses it even when pinned
+    mgr = ScreenManager([tl_s, replace(h2s_s, usb_serial="PINNED123")], send=True,
+                        transport_factory=tl_lcd.DryRunScreenTransport, library=lib)
     mgr.start()
     try:
         st = {s["serial"]: s for s in mgr.state()["screens"]}
-        assert st[tl_s.serial]["available"] is True and st[tl_s.serial]["availability"] == "ready"
-        assert st[h2s_s.serial]["available"] is False and st[h2s_s.serial]["availability"] == "usb_setup_needed"
-        assert "--pump-media" in st[h2s_s.serial]["unavailable_reason"]
+        assert st[tl_s.serial]["available"] is True and st[tl_s.serial]["sending"] is True
+        assert st[h2s_s.serial]["available"] is False and st[h2s_s.serial]["sending"] is False
+        assert "--no-lcd" in st[h2s_s.serial]["unavailable_reason"]
         # Preview & saving pick still work offline while Show/Play is refused
         assert len(mgr.preview(h2s_s.serial, pic["id"])) > 0
         mgr.set_pick(h2s_s.serial, pic["id"], Placement(zoom=1.5), show=False)
-        with pytest.raises(Refused, match="pump-media"):
+        with pytest.raises(Refused, match="--no-lcd"):
             mgr.play(h2s_s.serial, pic["id"])
         # Fan-only modes refused on H2S
         for bad_mode in ("identify", "stats"):
@@ -510,8 +483,9 @@ def test_h2s_live_gates_mode_limits_and_no_auto_retry_or_revival(tmp_path):
     finally:
         mgr.close()
 
-    # 2. Live server with --pump-media=True but no USB serial pin still refuses
-    mgr2 = ScreenManager([tl_s, h2s_s], send=True, pump_media=True, transport_factory=tl_lcd.DryRunScreenTransport, library=lib)
+    # 2. No USB serial pin means no live cooler sends
+    mgr2 = ScreenManager([tl_s, h2s_s], send=True, cooler_live=True,
+                         transport_factory=tl_lcd.DryRunScreenTransport, library=lib)
     try:
         st = {s["serial"]: s for s in mgr2.state()["screens"]}
         assert st[h2s_s.serial]["available"] is False
@@ -548,7 +522,7 @@ def test_h2s_live_gates_mode_limits_and_no_auto_retry_or_revival(tmp_path):
     mgr3 = ScreenManager(
         [tl_s, pinned],
         send=True,
-        pump_media=True,
+        cooler_live=True,
         transport_factory=tl_lcd.DryRunScreenTransport,
         h2s_transport_factory=ControlledH2S,
         library=lib,
@@ -559,7 +533,7 @@ def test_h2s_live_gates_mode_limits_and_no_auto_retry_or_revival(tmp_path):
         assert mgr3.workers[pinned.serial].wait_idle(5.0)
         assert opens == ["PINNED123"] and closes == ["PINNED123"]
         st = {s["serial"]: s for s in mgr3.state()["screens"]}[pinned.serial]
-        assert "usb disconnect" in st["error"] and st["availability"] == "error"
+        assert "usb disconnect" in st["error"] and st["sending"] is True
         # Wait briefly: must NOT auto-retry on H2S
         time.sleep(0.15)
         assert opens == ["PINNED123"]
@@ -586,7 +560,7 @@ def test_h2s_live_gates_mode_limits_and_no_auto_retry_or_revival(tmp_path):
         mgr3.close()
 
 
-def test_h2s_clips_work_in_dry_run_respect_rendered_byte_cap_and_are_refused_live_until_qualified(tmp_path):
+def test_h2s_clips_work_in_dry_run_and_are_refused_live(tmp_path):
     lib = ScreenLibrary(tmp_path / "lib")
     # Build a 3-frame animated GIF
     frames = [Image.new("RGB", (128, 128), c) for c in ((255, 0, 0), (0, 255, 0), (0, 0, 255))]
@@ -615,26 +589,23 @@ def test_h2s_clips_work_in_dry_run_respect_rendered_byte_cap_and_are_refused_liv
     finally:
         mgr_dry.close()
 
-    # Live run with h2s_clips=False refuses clips cleanly without mutating state
+    # A live run refuses clips on both Play and Photo without mutating state
     mgr_live = ScreenManager(
         [pinned],
         send=True,
-        pump_media=True,
-        h2s_clips=False,
+        cooler_live=True,
         h2s_transport_factory=DryRunH2STransport,
         library=lib,
     )
     try:
-        with pytest.raises(Refused, match="not qualified yet"):
+        with pytest.raises(Refused, match="supervised still test"):
             mgr_live.play(pinned.serial, gif_item["id"])
+        mgr_live.set_pick(pinned.serial, gif_item["id"], show=False)
+        with pytest.raises(Refused, match="supervised still test"):
+            mgr_live.set_mode("photo", [pinned.serial])
         assert mgr_live.state()["screens"][0]["mode"] == "off"
     finally:
         mgr_live.close()
-
-    # Rendered-byte cap catches oversized rendered loops
-    zip_path = lib.path(gif_item["id"]).with_suffix(".zip")
-    with pytest.raises(ValueError, match="oversized rendered clip"):
-        clips.render(zip_path, Card(size=480, max_jpeg=MAX_JPEG), Placement(), max_bytes=100)
 
 
 def test_h2s_frame_builder_has_no_memory_growth_across_repeated_frames():

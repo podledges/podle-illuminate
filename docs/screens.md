@@ -91,6 +91,7 @@ illuminate serve --screens --image <file>                    # the same, with th
 `--send` takes exactly one `--serial`, so a first write reaches one known screen.
 The site holds to the same rule: when it really sends, Photo, Identify and Stats name the one screen picked in its screen list (the API refuses a live write with no serial or with several), and Off reaches every screen.
 `illuminate serve --screens` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
+The CPU cooler has a further gate (below).
 In the site the screens start **Off** (nothing sent; each keeps whatever it last showed) until **Photo**, **Identify** or **Stats** is clicked.
 
 ## From a phone
@@ -158,22 +159,20 @@ Its USB LCD path (`src/podle/screens/h2s_frame.py` and `src/podle/outputs/h2s_lc
 
 ### Prerequisites and live send gate
 
-Custom pictures and clips on the HydroShift II LCD-S require Lian Li's USB 2.0 cable connected from the radiator (behind the decorative cover) to a free motherboard USB 2.0 header (USB 9P) so Windows enumerates `USB\VID_1CBE&PID_A034`.
-Without that cable, or while live sends are not enabled, upload, square framing and dry-run preview still work, while live writes to **CPU cooler** stay gated off and the UI states why.
-Real sends to the cooler require both:
+Custom media on the HydroShift II LCD-S requires Lian Li's USB 2.0 cable connected from the radiator (behind the decorative cover) to a free motherboard USB 2.0 header (USB 9P) so Windows enumerates `USB\VID_1CBE&PID_A034`.
+Without that cable and the serial pin, upload, square framing and dry-run preview still work, while live writes to **CPU cooler** stay gated off and the UI states why.
+Pinning the measured USB serial in the git-ignored `state/screens.toml` is the opt-in for live writes:
 
-1. Pinning the measured USB serial in the git-ignored `state/screens.toml`:
+```toml
+[h2s]
+serial = "<measured-usb-serial>"
+```
 
-   ```toml
-   [h2s]
-   serial = "<measured-usb-serial>"
-   ```
-
-2. Starting `illuminate serve --screens --pump-media` (never combined with `--no-lcd`, `--dry-run`, or `--preview-only`).
+`illuminate serve --screens` (and so `scripts/lights.ps1 -Screens`) then writes to the cooler whenever it writes to the fan screens, except with `--no-lcd`.
 
 `illuminate screens list` reports any attached `1cbe:a034` devices in a separate read-only section without claiming them or sending initialization commands.
-Standalone `illuminate screens phone` previews the cooler but never enables live pump media.
-Animated clips render at 480x480 in dry run and stay gated off on live sends until verified on hardware.
+Standalone `illuminate screens phone` previews the cooler but never writes to it, even with `--send`.
+Live cooler media is stills-only: animated clips render at 480x480 in dry run and will be enabled for live sends after the first supervised still test.
 
 ### Protocol, stop semantics and cooling safety
 
@@ -181,4 +180,3 @@ Each still is framed as a 500-byte plaintext header (command 101 for JPEG, magic
 The transport validates every frame before writing, refuses non-media commands (including pump speed 97, params 250, fan sync 251, RGB 252, video 121 and desktop switch 150) and cross-protocol TL frames, performs one bounded write plus one bounded 512-byte reply read, and fails closed without automatic retry.
 **Stop** cancels queued work and releases the cooler's USB handle; as with the fan screens, the last frame may remain visible on the display.
 Custom cooler media never calls `AioComposer`, never touches RF commands (`0x12 0x21`, `0x12 0x19`, `0x12 0x22`), and never changes pump speed; lighting profiles and cooling keep their existing RF owner (`docs/cooling.md`).
-On a LAN bind, unauthenticated `POST /api/screens` requests cannot activate cooler media (they return `403`); use loopback, the keyed Home Assistant endpoints, or the authenticated phone page.

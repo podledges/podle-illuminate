@@ -99,7 +99,8 @@ While the PC is off or not serving, the select is unavailable and Home Assistant
 
 A second package and a card pick a picture or clip from the PC's library, play it on a fan screen or the square CPU cooler screen, stop it, and add new files, all inside the Home Assistant app.
 The card is made of Home Assistant's own cards: no HACS and no custom JavaScript.
-It names no screen and no picture; both lists come from the PC (the three round 400x400 fan screens, plus the square 480x480 `CPU cooler` when configured).
+Both lists come from the PC (the three round 400x400 fan screens, plus the square 480x480 `CPU cooler` when configured).
+The card names no picture and only one screen: the two **Edit / crop** conditions match the PC's `CPU cooler` label, so they must stay the same as it.
 
 ### Install it
 
@@ -126,7 +127,7 @@ It names no screen and no picture; both lists come from the PC (the three round 
 - **Edit / crop** opens the phone page, for placement, cropping, and files over 20 MB.
   It works on your own devices with Tailscale on, not on the PC itself.
   When `CPU cooler` is selected in the card, the button links to `/edit?target=h2s` and opens straight onto the square 1:1 (480x480) crop preview; fan screens keep the round 400x400 mask.
-  Until the cooler's USB 2.0 cable is connected, its serial is pinned in `state/screens.toml`, and `illuminate serve --screens --pump-media` is enabled, the card shows why the cooler is unavailable for live playback while upload and dry-run/preview remain usable (`docs/screens.md`).
+  Until the cooler's USB 2.0 cable is connected and its serial is pinned in `state/screens.toml`, the card shows why the cooler is unavailable for live playback while upload and dry-run/preview remain usable (`docs/screens.md`).
 
 From a script or scene, name both, or leave either out for the card's pick:
 
@@ -172,7 +173,7 @@ The fan screens package uses these, with the key on each request:
 
 | Endpoint | Used for |
 |---|---|
-| `GET /api/ha/screens` | `screens` (by name: `mode`, `picture`, `error`, `shape`, `size`, `available`, `availability`, `reason`), `pictures` (full names, newest first), `sending`. Polled every 10 s, and after each action. |
+| `GET /api/ha/screens` | `screens` (by name: `mode`, `picture`, `error`, `shape`, `size`, `available`, `reason`), `pictures` (full names, newest first), `sending`. Polled every 10 s, and after each action. |
 | `POST /api/ha/screens/play` `{"screen": "...", "picture": "..."}` | Play; answers like the list |
 | `POST /api/ha/screens/stop` `{"screen": "..."}` | Stop; answers like the list |
 | `POST /api/ha/screens/upload?name=<file>` (raw bytes) | Upload; answers `{"added": "<full name>"}` |

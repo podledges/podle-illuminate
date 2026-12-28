@@ -1857,22 +1857,30 @@ def test_api_screens_live_writes_need_one_named_screen(devices):
 @pytest.mark.parametrize(("extra", "sending"), [([], True), (["--dry-run"], False)])
 def test_serve_screens_send_exactly_when_the_lights_do(extra, sending, monkeypatch, capsys):
     pytest.importorskip("PIL")
+    from dataclasses import replace
+
     from podle.cli import main
 
     made = []
 
-    def manager(screens, send, sensors=True, library=None):
-        from podle.outputs.tl_lcd import ScreenManager
+    def manager(screens, send, sensors=True, library=None, *, cooler_live=False):
+        from podle.outputs.tl_lcd import DryRunScreenTransport, ScreenManager
 
         made.append(send)
         assert library is not None  # the site can pick each screen's picture
-        return ScreenManager(screens, send=False, library=library)  # never real USB in a test
+        assert cooler_live
+        return ScreenManager(  # never real USB in a test
+            [replace(s, usb_serial=None) for s in screens], send=send, cooler_live=cooler_live,
+            transport_factory=DryRunScreenTransport, library=library,
+        )
 
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless([]))
     monkeypatch.setattr("podle.cli._screen_manager", manager)
     assert main(["serve", "--screens", "--duration", "0.01", "--port", "0", *extra]) == 0
     assert made == [sending]
-    assert "screens -> 3 fan screen(s), 1 cooler screen, off until picked in the site" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "screens -> 3 fan screen(s), off until picked in the site" in out
+    assert ("cooler screen -> unavailable: Connect the cooler" if sending else "cooler screen -> dry run") in out
 
 
 def test_serve_without_screens_drives_none(monkeypatch):

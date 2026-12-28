@@ -14,6 +14,7 @@ import re
 import shlex
 import socket
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -78,7 +79,7 @@ def _serve(
     transport=None,
     listed=None,
     send=True,
-    pump_media=False,
+    cooler_live=False,
     h2s_transport=None,
 ):
     ctl, preview = make_controller(devices)
@@ -88,7 +89,7 @@ def _serve(
         ctl.screens = ScreenManager(
             listed or load_screens(),
             send=send,
-            pump_media=pump_media,
+            cooler_live=cooler_live,
             transport_factory=srv.rec,
             h2s_transport_factory=h2s_transport,
             library=srv.lib,
@@ -127,16 +128,13 @@ def test_play_stop_and_upload_by_name(site):
 
     status, view = ask(site, "POST", "/api/ha/screens/play", {"screen": "rear LCD", "picture": sky})
     idle(site.controller.screens)
-    assert status == 200 and view["screens"]["rear LCD"]["availability"] in ("queued", "ready")
-    _, settled = ask(site, "GET", "/api/ha/screens")
-    assert settled["screens"]["rear LCD"] == {
+    assert status == 200 and view["screens"]["rear LCD"] == {
         "mode": "photo",
         "picture": sky,
         "error": None,
         "shape": "circle",
         "size": 400,
         "available": True,
-        "availability": "ready",
         "reason": None,
     }
     assert set(site.rec.made) == {REAR}  # one named screen, never the others
@@ -621,18 +619,21 @@ def test_serve_runs_the_phone_page_over_its_own_screens(monkeypatch, capsys):
     assert main([*base, "--screens", "--phone"]) == 0  # the lights never wait for Tailscale
     assert "edit page -> off" in capsys.readouterr().err
     assert main([*base, "--phone"]) == 2
-    assert main([*base, "--pump-media"]) == 2
-    assert main([*base, "--screens", "--pump-media", "--no-lcd"]) == 2
 
 
 # --- CPU cooler (HydroShift II LCD-S) in Home Assistant ------------------------------------------
 
+def _pinned(serial):
+    *fans, cooler = media_screens()
+    return [*fans, replace(cooler, usb_serial=serial)]
+
+
 def test_cooler_appears_as_fourth_square_target_redacts_ids_and_gates_live_writes(devices, tmp_path, package):
-    listed = media_screens(h2s_serial="A034SECRET99")
+    listed = _pinned("A034SECRET99")
     assert len(listed) == 4 and listed[3].label == COOLER_SCREEN_LABEL
 
-    # 1. Live server without --pump-media: fans work, cooler is listed as square 480 unavailable
-    srv = _serve(devices, tmp_path, listed=listed, send=True, pump_media=False)
+    # 1. Live server with --no-lcd: fans work, cooler is listed as square 480 unavailable
+    srv = _serve(devices, tmp_path, listed=listed, send=True, cooler_live=False)
     try:
         sky = _named("sky", png())
         assert ask(srv, "POST", "/api/ha/screens/upload?name=sky.png", png())[0] == 200
@@ -640,21 +641,21 @@ def test_cooler_appears_as_fourth_square_target_redacts_ids_and_gates_live_write
         assert status == 200 and list(view["screens"])[-1] == COOLER_SCREEN_LABEL
         cooler = view["screens"][COOLER_SCREEN_LABEL]
         assert cooler["shape"] == "square" and cooler["size"] == 480
-        assert cooler["available"] is False and cooler["availability"] == "usb_setup_needed"
-        assert cooler["reason"] and "--pump-media" in cooler["reason"]
+        assert cooler["available"] is False
+        assert cooler["reason"] and "--no-lcd" in cooler["reason"]
         # Redaction: never leak logical H2S key, MAC, or USB pin
         raw = json.dumps(view)
         assert "H2S-" not in raw and "120EE4E566E1" not in raw and "A034SECRET99" not in raw
 
         # Play on unavailable cooler is refused with safe reason; Stop is still 200 idempotent
         st_play, ans_play = ask(srv, "POST", "/api/ha/screens/play", {"screen": COOLER_SCREEN_LABEL, "picture": sky})
-        assert st_play == 400 and "--pump-media" in ans_play["error"]
+        assert st_play == 400 and "--no-lcd" in ans_play["error"]
         assert ask(srv, "POST", "/api/ha/screens/stop", {"screen": COOLER_SCREEN_LABEL})[0] == 200
 
         # Card markdown clearly surfaces square 480x480 and unavailable reason
         content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
         shown = text(content, state_attr=lambda e, a: view.get(a), states=lambda e: COOLER_SCREEN_LABEL)
-        assert "CPU cooler" in shown and "square" in shown and "480" in shown and "--pump-media" in shown
+        assert "CPU cooler" in shown and "square" in shown and "480" in shown and "--no-lcd" in shown
     finally:
         srv.close()
         srv.controller.close()
@@ -683,7 +684,7 @@ def test_cooler_appears_as_fourth_square_target_redacts_ids_and_gates_live_write
         srv_dry.controller.close()
 
 
-def test_lan_unauthenticated_screens_mode_cannot_activate_cooler_but_allows_off_and_fans(devices, tmp_path):
+def test_lan_screens_mode_treats_the_cooler_like_the_fans(devices, tmp_path):
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         probe.connect(("192.0.2.1", 9))
@@ -692,22 +693,17 @@ def test_lan_unauthenticated_screens_mode_cannot_activate_cooler_but_allows_off_
         pytest.skip("this machine has no non-loopback IPv4 address")
     finally:
         probe.close()
-    listed = media_screens(h2s_serial="A034LAN01")
+    listed = _pinned("A034LAN01")
     h2s_serial = listed[3].serial
     srv = _serve(devices, tmp_path, host="0.0.0.0", listed=listed, send=False, h2s_transport=DryRunH2STransport)
     try:
         pid = srv.lib.add(png(), "a.png")["id"]
         srv.controller.screens.set_pick(h2s_serial, pid)
         srv.controller.screens.set_pick(REAR, pid)
-        # Unauthenticated LAN POST /api/screens activating cooler -> 403
-        st, ans = ask(srv, "POST", "/api/screens", {"mode": "photo", "serials": [h2s_serial]}, headers={}, ip=lan)
-        assert st == 403 and "forbidden" in ans["error"]
-        # Stop over LAN stays allowed
-        st_off, _ = ask(srv, "POST", "/api/screens", {"mode": "off", "serials": [h2s_serial]}, headers={}, ip=lan)
-        assert st_off == 200
-        # Existing TL fan mode over LAN stays allowed
-        st_fan, _ = ask(srv, "POST", "/api/screens", {"mode": "photo", "serials": [REAR]}, headers={}, ip=lan)
-        assert st_fan == 200
+        for serial in (h2s_serial, REAR):
+            for mode in ("photo", "off"):
+                st, _ = ask(srv, "POST", "/api/screens", {"mode": mode, "serials": [serial]}, headers={}, ip=lan)
+                assert st == 200
     finally:
         srv.close()
         srv.controller.close()
