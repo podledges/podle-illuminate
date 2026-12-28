@@ -485,9 +485,19 @@ def assert_nothing_is_cooled(s):
     assert "identity:HS II S1" in s.state["faults"]
 
 
+def empty_the_list(rows):
+    rows.clear()
+
+
+def move_pump_while_a_fan_row_is_malformed(rows):
+    move_pump_rx(rows)
+    del row(rows, BOTTOM)["LedNum"]
+
+
 @pytest.mark.parametrize("source", ["lconnect", "snapshot"])
 @pytest.mark.parametrize("change", [
     move_pump_rx, move_pump_channel, move_pump_while_a_fan_group_is_mid_rebind, unbind_pump,
+    empty_the_list, move_pump_while_a_fan_row_is_malformed,
 ])
 def test_refresh_after_the_pump_moved_stops_the_pump_block_for_good(served, lconnect, source, change):
     s = served(source)

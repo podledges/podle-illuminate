@@ -73,7 +73,7 @@ With `--registry snapshot`, L-Connect's saved list is checked too when it is the
 - A re-bind or reorder: the map is stale until a restart with a new capture.
   No fan is written, the state is `unverified` with the reason on the site, the heartbeat stops, and the pump stays at full speed while its own binding holds.
 - The pump's own binding (bound, master, channel, rx, device type) differs, or the pump is gone, in any inventory read: the pump is not written either, until a restart, even if the old binding comes back.
-  When the inventory isn't consistent, L-Connect's saved list is still read for this.
+  When the inventory isn't consistent, L-Connect's saved list is still read for this, and if that list is there but can't be read, the pump counts as moved.
 - An inventory that isn't consistent (mid-rebind, or a snapshot L-Connect has moved away from) also makes the map stale, and Refresh reports the error.
 - A registry that can't be read at all changes nothing, and Refresh reports it.
 

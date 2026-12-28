@@ -15,7 +15,6 @@ cooling", whatever the reason: a hang, a lost dongle, a re-bound fan, a wake fro
 
 from __future__ import annotations
 
-import contextlib
 import threading
 import time
 from collections.abc import Callable
@@ -146,8 +145,12 @@ class CoolingLoop:
                 found = self._inventories()
             except InventoryError:
                 self._stale = STALE_MAP
-                with contextlib.suppress(FileNotFoundError):
+                try:
                     self._check_pump(inventory.build_snapshot(inventory.read_vendor_files(), consistent=False))
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError):
+                    self._pump_moved = True
                 raise
             if any(topology(snap) != self._ref_map.topology for snap in found):
                 self._stale = STALE_MAP
