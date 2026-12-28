@@ -4,7 +4,8 @@ Each step reads the receiver's status, turns it into a ``Sample``, and hands the
 ``write`` (``WirelessOutput.write_cooling``). Only ``fixed-full`` runs here, and only as a dry run:
 ``SimulatedReceiver`` stands in for the RX dongle, which nothing can open yet, and a live run is
 refused before it starts (``fan_reference.require_live``). A Refresh re-checks the fan map
-(``refresh_inventory``): once the bindings have moved away from it, no fan is written again.
+(``refresh_inventory``): once the bindings have moved away from it, no fan is written again, and neither is
+a pump whose own binding moved.
 
 The heartbeat file is the safety net's input. It moves only after a step that found every target
 verified and wrote to all that needed it, so silence means "this process no longer proves it is
@@ -14,6 +15,7 @@ cooling", whatever the reason: a hang, a lost dongle, a re-bound fan, a wake fro
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections.abc import Callable
@@ -55,6 +57,12 @@ def _topology(bound: list[inventory.Binding]) -> Topology:
     return Topology(bound[0].master_mac, bound[0].channel, {b.mac: Binding(b.rx_type, b.dev_type) for b in bound})
 
 
+def _binding_of(snap: Snapshot, mac: str) -> tuple | None:
+    return next(
+        ((b.bound, b.master_mac, b.channel, b.rx_type, b.dev_type) for b in snap.bindings if b.mac == mac), None
+    )
+
+
 class CoolingLoop:
     """``fixed-full`` for every bound fan group and the pump. An engine output only for its lifecycle:
     opened after the wireless output and closed before it, never driven by frames."""
@@ -87,6 +95,7 @@ class CoolingLoop:
         self.policy = CoolingPolicy(CoolingConfig("fixed-full", fans, PumpTarget(self._pump)))
         self._monitor = StatusMonitor(_topology(bound))
         self._inventories, self._stale = inventories, None
+        self._pump_binding, self._pump_moved = _binding_of(snap, pumps[0].mac), False
         self._lock = threading.Lock()
         self._pages = 1
         self._read_status, self._write = read_status, write
@@ -137,13 +146,20 @@ class CoolingLoop:
                 found = self._inventories()
             except InventoryError:
                 self._stale = STALE_MAP
+                with contextlib.suppress(FileNotFoundError):
+                    self._check_pump(inventory.build_snapshot(inventory.read_vendor_files(), consistent=False))
                 raise
             if any(topology(snap) != self._ref_map.topology for snap in found):
                 self._stale = STALE_MAP
+            self._check_pump(*found)
             bound = [b for b in found[0].bindings if b.bound]
             if bound:
                 self._monitor.follow(_topology(bound))
                 self._readings = {m: r for m, r in self._readings.items() if m in self._monitor.topo.bindings}
+
+    def _check_pump(self, *found: Snapshot) -> None:
+        if any(_binding_of(snap, self._macs[self._pump]) != self._pump_binding for snap in found):
+            self._pump_moved = True
 
     # -- one step --------------------------------------------------------------------------------
     def step(self) -> None:
@@ -154,7 +170,7 @@ class CoolingLoop:
         self._error = None
         verified, link = self._observe()
         now = self._clock()
-        targets = {self._pump} if self._stale else set(self._macs)
+        targets = set() if self._pump_moved else {self._pump} if self._stale else set(self._macs)
         verified &= targets
         if self._frame is None and verified != targets:
             return  # freshness takes a few reads to prove; until then nothing may be written

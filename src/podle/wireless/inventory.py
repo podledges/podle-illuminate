@@ -254,8 +254,11 @@ def _binding_set(raw: bytes | None) -> list[dict]:
     return rows
 
 
-def build_snapshot(files: VendorFiles, now: datetime | None = None) -> Snapshot:
-    """Check L-Connect's files describe one consistent topology, and turn them into a snapshot."""
+def build_snapshot(files: VendorFiles, now: datetime | None = None, *, consistent: bool = True) -> Snapshot:
+    """Check L-Connect's files describe one consistent topology, and turn them into a snapshot.
+
+    ``consistent=False`` skips the check across devices, to see where one stands while others are moving.
+    """
     rows = registry.parse_rows(files.saved)
     if not rows:
         raise InventoryError("savedDevices.config lists no devices")
@@ -319,7 +322,8 @@ def build_snapshot(files: VendorFiles, now: datetime | None = None) -> Snapshot:
             raise
         except (KeyError, TypeError, ValueError) as e:
             raise InventoryError(f"{where}: malformed ({e})") from e
-    _check_topology(bindings)
+    if consistent:
+        _check_topology(bindings)
     snap = Snapshot(
         schema=SCHEMA,
         imported_at=(now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),

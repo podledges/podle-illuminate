@@ -3,6 +3,7 @@
 The fan map comes from the synthetic captures, which prove nothing about the real fans.
 """
 
+import contextlib
 import gc
 import itertools
 import json
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from conftest import stub_encode
+from podle.outputs.wireless import WirelessUploadError
 from podle.cooling import fan_reference as fr
 from podle.cooling.loop import CoolingLoop, SimulatedReceiver, read_inventories
 from podle.signals import SIGNALS
@@ -456,6 +458,70 @@ def test_refresh_after_the_bindings_moved_stops_every_fan_write_for_good(served,
     (lconnect / "slv3" / "config" / "savedDevices.config").write_bytes(saved)
     s.ctl.refresh_devices()
     assert_only_the_pump_is_cooled(s)
+
+
+def move_pump_rx(rows):
+    row(rows, PUMP).update(rx_type=3, target_rx_type=3)
+
+
+def move_pump_channel(rows):
+    row(rows, PUMP).update(channel=7, target_channel=7)
+
+
+def move_pump_while_a_fan_group_is_mid_rebind(rows):
+    move_pump_rx(rows)
+    row(rows, BOTTOM).update(target_rx_type=2)
+
+
+def unbind_pump(rows):
+    row(rows, PUMP).update(bind_to_master=False)
+
+
+def assert_nothing_is_cooled(s):
+    beats = s.beats
+    assert s.run(5) == []
+    assert s.beats == beats
+    assert s.state["state"] == "unverified" and "stale fan map" in s.state["error"]
+    assert "identity:HS II S1" in s.state["faults"]
+
+
+@pytest.mark.parametrize("source", ["lconnect", "snapshot"])
+@pytest.mark.parametrize("change", [
+    move_pump_rx, move_pump_channel, move_pump_while_a_fan_group_is_mid_rebind, unbind_pump,
+])
+def test_refresh_after_the_pump_moved_stops_the_pump_block_for_good(served, lconnect, source, change):
+    s = served(source)
+    assert pump_codes(s.run(5))
+    saved_path = lconnect / "slv3" / "config" / "savedDevices.config"
+    saved = saved_path.read_bytes()
+    edit_saved(lconnect, change)
+    with contextlib.suppress(inventory.InventoryError):
+        s.ctl.refresh_devices()
+    assert_nothing_is_cooled(s)
+    saved_path.write_bytes(saved)
+    s.ctl.refresh_devices()
+    assert_nothing_is_cooled(s)
+
+
+def test_a_moved_pump_gets_no_block_when_the_refresh_upload_fails(served, lconnect):
+    s = served()
+    s.run(5)
+
+    def fail(*a):
+        raise OSError("unplugged")
+
+    s.out._upload_device = fail
+    edit_saved(lconnect, move_pump_rx)
+    with pytest.raises(WirelessUploadError):
+        s.ctl.refresh_devices()
+    assert_nothing_is_cooled(s)
+
+
+def test_a_pump_moved_before_the_first_verified_step_is_never_written(served, lconnect):
+    s = served()
+    edit_saved(lconnect, move_pump_rx)
+    s.ctl.refresh_devices()
+    assert_nothing_is_cooled(s)
 
 
 def test_refresh_before_the_first_verified_step_still_cools_the_pump(served, lconnect):
