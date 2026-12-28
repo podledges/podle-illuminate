@@ -747,6 +747,10 @@ const mode = process.argv[2];
     console.log(JSON.stringify({ dropped, recovered }));
   } else {
     await wait(() => element("mode").textContent === "not connected");
+    if (mode === "cancel-then-reconnect") {
+      element("file").onclick();
+      element("file").oncancel();
+    }
     const dropped = { mode: element("mode").textContent, picked: picked(), error: element("error").textContent };
     offline = false;
     for (const fn of listeners.visibilitychange || []) fn();
@@ -784,6 +788,10 @@ def test_the_phone_page_recovers_from_network_loss_on_preview_and_visibility(tmp
             ["node", "-e", _PHONE_RECOVERY_RUNNER, srv.url, "initial-offline"],
             capture_output=True, text=True, timeout=60, check=True,
         )
+        cancel_out = subprocess.run(
+            ["node", "-e", _PHONE_RECOVERY_RUNNER, srv.url, "cancel-then-reconnect"],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
     finally:
         srv.close()
         mgr.close()
@@ -804,13 +812,15 @@ def test_the_phone_page_recovers_from_network_loss_on_preview_and_visibility(tmp
         "picked": "",
         "error": "No answer from the PC.",
     }
-    assert initial_res["recovered"] == {
+    recovered = {
         "mode": "square 480x480 - dry run - nothing is sent",
         "picked": cooler.serial,
         "shape": "square",
         "previewHidden": False,
         "error": "",
     }
+    assert initial_res["recovered"] == recovered
+    assert json.loads(cancel_out.stdout)["recovered"] == recovered
 
 
 _PHONE_PICK_RECOVERY_RUNNER = r"""

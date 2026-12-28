@@ -326,6 +326,7 @@ $("reset").onclick = () => {
   redraw();
 };
 $("file").onclick = () => { state.picking = true; };
+$("file").oncancel = () => { state.picking = false; };
 $("file").onchange = async () => {
   const file = $("file").files[0];
   if (!file) { state.picking = false; return; }
