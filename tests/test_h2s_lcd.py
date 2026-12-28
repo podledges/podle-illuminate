@@ -715,7 +715,7 @@ const mode = process.argv[2];
   const wait = async pred => {
     for (let i = 0; i < 200 && !pred(); i++) await new Promise(r => setTimeout(r, 20));
   };
-  let offline = mode === "initial-offline";
+  let offline = mode === "initial-offline" || mode === "cancel-then-reconnect";
   const doc = {
     hidden: false,
     getElementById: element,
@@ -745,6 +745,22 @@ const mode = process.argv[2];
     await wait(() => element("mode").textContent !== "not connected" && element("error").textContent === "");
     const recovered = { mode: element("mode").textContent, states: states(), error: element("error").textContent };
     console.log(JSON.stringify({ dropped, recovered }));
+  } else if (mode === "cancel-keeps-fan") {
+    await wait(() => element("preview").hidden === false);
+    const radios = walk(element("screens"), n => n.tag === "input");
+    const fanRadio = radios.find(r => !r.checked);
+    for (const r of radios) r.checked = r === fanRadio;
+    element("screens").onchange();
+    await wait(() => element("preview").hidden === true);
+    element("file").onclick();
+    element("file").oncancel();
+    for (let i = 0; i < 50; i++) await new Promise(r => setTimeout(r, 20));
+    console.log(JSON.stringify({
+      picked: picked(),
+      fan: fanRadio.value,
+      shape: element("face").dataset.shape,
+      previewHidden: element("preview").hidden,
+    }));
   } else {
     await wait(() => element("mode").textContent === "not connected");
     if (mode === "cancel-then-reconnect") element("file").onclick();
@@ -790,6 +806,10 @@ def test_the_phone_page_recovers_from_network_loss_on_preview_and_visibility(tmp
             ["node", "-e", _PHONE_RECOVERY_RUNNER, srv.url, "cancel-then-reconnect"],
             capture_output=True, text=True, timeout=60, check=True,
         )
+        keep_fan_out = subprocess.run(
+            ["node", "-e", _PHONE_RECOVERY_RUNNER, srv.url, "cancel-keeps-fan"],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
     finally:
         srv.close()
         mgr.close()
@@ -819,6 +839,12 @@ def test_the_phone_page_recovers_from_network_loss_on_preview_and_visibility(tmp
     }
     assert initial_res["recovered"] == recovered
     assert json.loads(cancel_out.stdout)["recovered"] == recovered
+
+    keep_fan = json.loads(keep_fan_out.stdout)
+    assert keep_fan["picked"] == fan.serial
+    assert keep_fan["picked"] == keep_fan["fan"]
+    assert keep_fan["shape"] == "circle"
+    assert keep_fan["previewHidden"] is True
 
 
 _PHONE_PICK_RECOVERY_RUNNER = r"""

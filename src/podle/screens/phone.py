@@ -328,7 +328,7 @@ $("reset").onclick = () => {
 $("file").onclick = () => { state.picking = true; };
 const closedPicker = () => {
   state.picking = false;
-  if (!state.unsaved && !state.image) load().catch(fail("The PC refused."));
+  if (!state.screens.length) load().catch(fail("The PC refused."));
 };
 $("file").oncancel = closedPicker;
 $("file").onchange = async () => {
