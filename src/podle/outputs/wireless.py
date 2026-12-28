@@ -30,6 +30,7 @@ import math
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Callable
@@ -54,6 +55,9 @@ SAME_BPM = 1.5  # tempo estimates this close are the same song
 SOUND_KEYS = ("level", "bass", "mid", "treble")
 MAX_LEAD_S = 3.0  # cap on the measured upload delay a loop is rendered ahead by
 
+ENCODERS = 3  # compressing takes longer than sending; the codec runs outside the GIL
+LCD_CHECK_S = 0.1  # how often a waiting LCD block is looked for meanwhile
+
 LCD_SLOTS = ("cpu_temp", "cpu_load", "gpu_temp", "gpu_load")
 
 
@@ -74,7 +78,8 @@ def _refresh_interval(value: float) -> float:
 class WirelessStats:
     uploads: int = 0
     lcd_updates: int = 0
-    last_upload_ms: float = 0.0
+    last_upload_ms: float = 0.0  # compressing and sending
+    last_send_ms: float = 0.0  # the dongle's part of it
     last_bpm: float = 0.0
     # Colour depth the last loop went out at, per device. Below QUANTIZE_BITS the loop did not fit
     # the device's 12288-byte cap at full depth; see `podle.wireless.effect.fit_loop`.
@@ -524,7 +529,7 @@ class WirelessOutput:
             return True
         if key != self._new_key:
             self._new_key, self._new_key_since = key, now
-        if now - self._last_upload < max(MIN_GAP_S, 2.0 * self.stats.last_upload_ms / 1000.0):
+        if now - self._last_upload < max(MIN_GAP_S, 2.0 * self.stats.last_send_ms / 1000.0):
             return False
         if self._failed or (key == old and key[0] == "bpm" and now >= self._next_upload):
             return True
@@ -789,7 +794,8 @@ class WirelessOutput:
         between: Callable[[], None] | None = None,
     ) -> None:
         start = time.perf_counter()
-        effects, bits = self._encode_loops(devices, interval_s, loops)
+        effects, bits = self._encode_loops(devices, interval_s, loops, between)
+        sending = time.perf_counter()
         completed = []
         touched = []
         for i, d in enumerate(devices):
@@ -825,7 +831,8 @@ class WirelessOutput:
                 raise WirelessUploadError(f"wireless upload failed for devices: {', '.join(missing)}") from e
         self.stats.uploads += 1
         self.stats.colour_bits = bits
-        self.stats.last_upload_ms = (time.perf_counter() - start) * 1000.0
+        now = time.perf_counter()
+        self.stats.last_upload_ms, self.stats.last_send_ms = (now - start) * 1000.0, (now - sending) * 1000.0
 
     def _write_lcd(self, rf: dict, job: tuple[Device, AioSettings | None, dict]) -> None:
         """Compose the pump's block now, from the latest pump request, and write it."""
@@ -838,7 +845,11 @@ class WirelessOutput:
         self.stats.lcd_updates += 1
 
     def _encode_loops(
-        self, devices: list[Device], interval_s: float, loops: dict[str, np.ndarray]
+        self,
+        devices: list[Device],
+        interval_s: float,
+        loops: dict[str, np.ndarray],
+        between: Callable[[], None] | None = None,
     ) -> tuple[dict[str, Effect], dict[str, int]]:
         """Compress every device's loop before the first byte of any of them goes out.
 
@@ -846,14 +857,21 @@ class WirelessOutput:
         multi-device commit. Encoding device by device as we upload would therefore let a loop that
         is too big for the last device land only after the earlier ones already switched, leaving
         half the case on the old profile. Encoding everything first makes that a clean refusal with
-        nothing sent.
+        nothing sent. `between` is called now and then while that takes its time.
         """
         effects, bits = {}, {}
+        with ThreadPoolExecutor(ENCODERS, thread_name_prefix="podle-encode") as pool:
+            fitted = {d.name: pool.submit(fit_loop, loops[d.name]) for d in devices}
+            waiting = set(fitted.values())
+            while waiting:
+                waiting = wait(waiting, timeout=LCD_CHECK_S).not_done
+                if between is not None:
+                    between()
         for d in devices:
             loop = loops[d.name]
             names = ", ".join(item.name for item in devices)
             try:
-                data, used = fit_loop(loop)
+                data, used = fitted[d.name].result()
             except ValueError as e:
                 raise WirelessUploadError(
                     f"wireless loop was not sent to any of {names}: {d.name}'s loop "

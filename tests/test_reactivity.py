@@ -15,6 +15,7 @@ from podle.config import OLD_NAMES, list_profiles, load_profile
 from podle.loop import LoopBuffer, fit_to_loop
 from podle.outputs import wireless
 from podle.outputs.wireless import MIN_GAP_S, WirelessOutput
+from podle.reactions import compose, make_reaction
 from podle.serve import SiteServer
 from podle.themes import build_params, load_theme
 from podle.wireless.transport import DryRunTransport
@@ -45,7 +46,7 @@ def output(slug, devices, mode, signals, **kw):
     out = WirelessOutput(
         devices, theme, react.render(devices, loop=True), build_params(theme, devices, p.palette, p.params),
         rf_devices=fake_registry(devices), transport_factory=DryRunTransport, clock=clock, watch=react.watch,
-        beats=int(p.wireless.get("beats", 8)), frames_per_beat=int(p.wireless.get("frames_per_beat", 6)), **kw,
+        beats=int(react.wireless.get("beats", 8)), frames_per_beat=int(react.wireless.get("frames_per_beat", 6)), **kw,
     )
     stub_encode(out, loops)
     out._upload_device = lambda *a: None
@@ -133,7 +134,30 @@ def test_the_old_sakura_names_are_the_one_sakura(devices):
     assert p.slug == "sakura" and not p.lcd and "targets" not in p.wireless
 
 
-def test_old_names_switch_and_save(devices, tmp_path, monkeypatch):
+def test_the_one_sakura_looks_like_the_old_two(devices):
+    """Off is Sakura Frost. Music is Sakura Music, rebuilt here from the settings that file had."""
+    theme = load_theme("sakura_frost")
+    old = {"fan_speed": 0.05, "pulse_speed": 0.12, "pump_brightness": 0.5}
+
+    def was(params, reactions, signals):
+        out = {d.name: np.zeros((d.led_count, 3), np.uint8) for d in devices}
+        params = build_params(theme, devices, None, {**old, **params})
+        compose(theme.render, [make_reaction(r, devices) for r in reactions])(3.0, signals, params, out)
+        return out
+
+    frost = was({"fan_brightness": 0.6, "strimer_brightness": 0.45}, [], {})
+    assert all((frost[n] == f).all() for n, f in frame("sakura", devices, LOUD, "off").items())
+    music = [
+        {"type": "intensity", "source": "level", "targets": ["fans"], "floor": 0.35, "curve": 1.2, "smooth": 0.08},
+        {"type": "pulse", "source": "beat", "targets": ["strimer"], "color": "#FF9ED8", "amount": 0.6, "sharpness": 2.0},
+    ]
+    for signals in ({}, {"level": 0.5, "beat": 0.5}, LOUD):
+        before = was({"fan_brightness": 0.7, "strimer_brightness": 0.5}, music, signals)
+        for name, f in frame("sakura", devices, signals, "music").items():
+            assert np.abs(f.astype(int) - before[name]).max() <= 3, name
+
+
+def test_old_names_switch_and_recolour(devices):
     ctl, _ = make_controller(devices)
     try:
         for old, (new, mode) in OLD_NAMES.items():
@@ -197,12 +221,12 @@ def test_louder_music_is_a_brighter_loop_with_the_beat_in_it(devices):
     key = ("bpm", 120)
 
     def loop(level):
-        return out._render_loop_for(out.theme, out.params, out.buf, out._looper.render, 40, key,
-                                    {**SONG, "level": level})[1]["bottom fans"].reshape(280, -1).mean(axis=1)
+        return out._render_loop_for(out.theme, out.params, out.buf, out._looper.render, 24, key,
+                                    {**SONG, "level": level})[1]["bottom fans"].reshape(144, -1).mean(axis=1)
 
     quiet, loud = loop(0.2), loop(1.0)
     assert loud.mean() > 1.3 * quiet.mean()
-    beats = loud.reshape(40, 7).mean(axis=0)
+    beats = loud.reshape(24, 6).mean(axis=0)
     assert beats.argmax() == 0 and beats[0] > 1.15 * beats[-1]
 
 
@@ -229,7 +253,7 @@ def test_wild_sound_never_floods_the_dongle(devices):
 
     times = uploads(out, clock, 60, wild)
     assert len(times) > 5 and min(np.diff(times)) >= MIN_GAP_S - 0.05
-    out.stats.last_upload_ms = 3000.0  # a slow dongle gets at least as much rest as work
+    out.stats.last_send_ms = 3000.0  # a slow dongle gets at least as much rest as work
     times = uploads(out, clock, 60, wild)
     assert min(np.diff(times)) >= 6.0 - 0.05
 
@@ -281,6 +305,28 @@ def test_a_waiting_lcd_block_goes_out_between_two_devices(devices):
     assert order[:4] == [devices[0].name, devices[1].name, "lcd", devices[2].name]
 
 
+def test_a_waiting_lcd_block_goes_out_while_a_loop_is_compressed(devices, monkeypatch):
+    import threading
+
+    out, _, _ = output(PUMP_AND_STRIMERS, devices, "music", {}, lcd=load_profile(PUMP_AND_STRIMERS).lcd)
+    del out._encode_loops  # the real one, with a codec that is still busy when the block comes due
+    written = threading.Event()
+    out._write_lcd = lambda *a: written.set()
+    monkeypatch.setattr(wireless, "fit_loop", lambda loop: (b"", 6 if written.wait(5) else 0))
+    out._jobs["lcd"] = ("lcd", None)
+    out._upload(0.1, {d.name: np.zeros((1, d.led_count, 3), np.uint8) for d in out.devices})
+    assert set(out.stats.colour_bits.values()) == {6}
+
+
+def test_reacting_loops_are_short_enough_to_compress_in_time(devices):
+    """Measured on the PC: 280 frames took 6.4 s to compress, 144 under a second. Off can take its time."""
+    for slug in list_profiles():
+        for mode in ("music", "voice"):
+            p = load_profile(slug)
+            w = reactivity.plan(p, load_theme(p.theme), mode).wireless
+            assert int(w.get("beats", 8)) * int(w.get("frames_per_beat", 6)) <= 150, (slug, mode)
+
+
 def test_following_the_sound_does_not_allocate(devices):
     sig = dict(SONG)
     out, clock, _ = output("cyberpunk", devices, "music", sig, refresh_s=1e9)
@@ -306,6 +352,7 @@ def test_following_the_sound_does_not_allocate(devices):
 def test_the_delay_we_promise_covers_the_limits_we_set():
     from podle.signals.voice import HOLD_S
 
-    one_pass = 0.8  # measured
-    assert MIN_GAP_S + one_pass <= 3.0  # voice, starting
-    assert HOLD_S + one_pass <= 4.0 and wireless.SMOOTH_S + MIN_GAP_S + one_pass <= 5.0
+    one_pass = 0.9 + 0.8  # compressing Pink Nebula's loop, then sending it: both measured on the PC
+    assert MIN_GAP_S + one_pass <= 4.0  # she starts
+    assert max(HOLD_S, MIN_GAP_S) + one_pass <= 5.0  # she stops
+    assert wireless.SMOOTH_S + MIN_GAP_S + one_pass <= 5.0  # louder or quieter

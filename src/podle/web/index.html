@@ -109,6 +109,19 @@
         </label>
       </div>
 
+      <!-- What the lights react to: POST /api/react. It works on any profile and stays when another is picked. -->
+      <div class="grid gap-3" id="react" hidden>
+        <span class="text-sm" id="react-label">React to</span>
+        <div class="join w-full" role="group" aria-labelledby="react-label">
+          <button class="join-item btn btn-sm flex-1" data-react="off">Off</button>
+          <button class="join-item btn btn-sm flex-1" data-react="music">Music</button>
+          <button class="join-item btn btn-sm flex-1" data-react="voice">Voice</button>
+        </div>
+        <p class="react-source" id="react-source" role="status" hidden><span class="status" id="react-dot"></span><span id="react-text"></span></p>
+        <p class="text-xs opacity-70 empty:hidden" id="react-note"></p>
+        <p class="text-xs font-mono text-error empty:hidden" id="react-error" role="alert"></p>
+      </div>
+
       <!-- Light switches mirror POST /api/lights, the same ones Home Assistant flips: a group, then each device in it. -->
       <div class="divider my-0 max-[359px]:h-auto max-[359px]:whitespace-normal max-[359px]:text-center text-xs font-mono opacity-60">per group · 100% = as the profile has it</div>
       <div class="grid gap-4">
@@ -197,17 +210,6 @@
       <div class="divider my-0 text-xs font-mono opacity-60" id="palette-divider" hidden>colours · click a swatch</div>
       <div class="flex flex-wrap gap-4" id="palette" aria-label="Profile palette" hidden></div>
       <p class="text-xs font-mono opacity-50 empty:hidden" id="palette-hint" role="status"></p>
-
-      <div class="divider my-0 text-xs font-mono opacity-60">audio · coming in #7</div>
-      <div class="grid gap-4 opacity-50 pointer-events-none" aria-disabled="true">
-        <label class="flex items-center justify-between gap-3">
-          <span>Audio reactive</span><input type="checkbox" class="toggle toggle-secondary" checked disabled>
-        </label>
-        <label class="ctl">
-          <span>Response <output>0.08 s</output></span>
-          <input type="range" class="range range-xs" min="0" max="50" value="8" data-scale="0.01" data-unit=" s" data-fixed="2" disabled>
-        </label>
-      </div>
 
       <div class="flex flex-col gap-1 pt-2">
         <button class="btn btn-primary" id="save" disabled>Save colours</button>
@@ -535,8 +537,43 @@
     changed(delay, delay === 0);
   }
 
+  // What is being listened to, in plain words: [dot colour, text, what to do about it].
+  const orAgents = (name) => name || "Podoodle or Liann";
+  const HEARD = {
+    music: (a) => ({
+      hearing: ["status-success", `Hearing ${a.device}`],
+      silent: ["", `${a.device} is quiet`, "Play something and the lights will follow."],
+      searching: ["status-warning", `No sound from ${a.device} yet`, "It is playing, but its sound can't be heard. Looking for the device that carries it."],
+      starting: ["", "Opening your sound output…"],
+      failed: ["status-error", "Can't listen to your sound output", `Trying again every second. Windows said: ${a.error}`],
+    })[a.state],
+    voice: (v) => ({
+      speaking: ["status-success", `${orAgents(v.persona)} is speaking`],
+      idle: ["status-success", `Waiting for ${orAgents(v.persona)} to speak`],
+      outdated: ["status-error", "Podoodles needs an update", "This version doesn't know about lights yet. They stay calm until it is updated and restarted."],
+      offline: ["status-warning", "Podoodle and Liann aren't running", "The lights stay calm, and follow as soon as they start."],
+    })[v.state],
+  };
+  function showReact(react, wireless) {
+    $("react").hidden = !react;
+    if (!react) return;
+    for (const b of document.querySelectorAll("[data-react]")) {
+      const on = b.dataset.react === (react.mode);
+      b.classList.toggle("btn-primary", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    const source = react.mode === "music" ? react.audio : react.mode === "voice" ? react.voice : null;
+    const [dot, text, hint] = (source && HEARD[react.mode](source)) || ["", "", ""];
+    $("react-source").hidden = !text;
+    $("react-dot").className = "status " + dot;
+    $("react-text").textContent = text;
+    // The preview follows at once; only the real lights are late, and only once there is something to follow.
+    $("react-note").textContent = hint || (wireless ? react.delay : "");
+  }
+
   function show(state) {
     showProfile(state);
+    showReact(state.react, state.wireless);
     showPalette(state.colors);
     showLights(state.lights);
     if (want.power === null) $("power").checked = state.on;
@@ -947,7 +984,7 @@
       tile.className = "profile";
       tile.dataset.slug = p.slug;
       tile.dataset.colors = JSON.stringify(p.palette);
-      const tags = p.error ? ["broken: " + p.error] : [p.theme, ...p.signals.filter((s) => s !== "clock"), ...(p.lcd ? ["pump LCD"] : [])];
+      const tags = p.error ? ["broken: " + p.error] : [p.theme, ...(p.lcd ? ["pump LCD"] : [])];
       tile.innerHTML = '<span class="band"></span><span class="meta"><b></b><small></small><span class="profile-state text-xs font-mono text-primary empty:hidden"></span></span>';
       tile.querySelector("b").textContent = p.name;
       tile.querySelector("small").textContent = tags.join(" · ");
@@ -969,9 +1006,9 @@
   // A screen's picture or placement (pick) goes before a screen mode, so Photo shows the newest pick and Off still has the last word.
   // Profile clicks, the power switch and Save send immediately; sliders and swatches send at most every 80 ms while dragging.
   // Save is queued last, so a colour still waiting here is on the server before the file is written.
-  const want = { profile: null, refresh: null, power: null, masters: null, lights: {}, fans: null, picks: {}, screens: null, palette: null, save: null };
+  const want = { profile: null, react: null, refresh: null, power: null, masters: null, lights: {}, fans: null, picks: {}, screens: null, palette: null, save: null };
   const pending = () =>
-    want.profile || want.refresh || want.power !== null || want.masters || Object.keys(want.lights).length || want.fans || Object.keys(want.picks).length || want.screens || want.palette || want.save;
+    want.profile || want.react || want.refresh || want.power !== null || want.masters || Object.keys(want.lights).length || want.fans || Object.keys(want.picks).length || want.screens || want.palette || want.save;
   let timer = null, inflight = false, version = 0;
   function changed(delay, restart) {
     version++;
@@ -984,6 +1021,7 @@
     if (inflight) return;  // the request in flight calls flush again when it's done
     let path = null, body = null;
     if (want.profile) { [path, body] = ["/api/profile", { slug: want.profile }]; want.profile = null; }
+    else if (want.react) { [path, body] = ["/api/react", { mode: want.react }]; want.react = null; }
     else if (want.refresh) { [path, body] = ["/api/refresh", {}]; want.refresh = null; }
     else if (want.power !== null) { [path, body] = ["/api/power", { on: want.power }]; want.power = null; }
     else if (want.masters) { [path, body] = ["/api/masters", want.masters]; want.masters = null; }
@@ -1004,6 +1042,7 @@
     if (!path) return;
     inflight = true;
     if (path === "/api/profile") $("profile-error").textContent = "";
+    if (path === "/api/react") $("react-error").textContent = "";
     if (path === "/api/fans") $("fan-error").textContent = "";
     if (path === "/api/lights") $("lights-error").textContent = "";
     if (path === "/api/screens") $("screens-error").textContent = "";
@@ -1025,6 +1064,7 @@
         $("profile-error").textContent = `Could not switch to "${body.slug}": ${e.message}`;
       }
       if (path === "/api/refresh") $("refresh-note").textContent = `Could not re-read L-Connect: ${e.message}`;
+      if (path === "/api/react") $("react-error").textContent = `Could not switch to ${body.mode}: ${e.message}`;
       if (path === "/api/fans") $("fan-error").textContent = e.message;
       if (path === "/api/lights") $("lights-error").textContent = e.message;
       if (path === "/api/screens") {
@@ -1094,6 +1134,12 @@
     lightScreenButtons();
     showEditor();
   });
+  for (const b of document.querySelectorAll("[data-react]")) {
+    b.addEventListener("click", () => {
+      want.react = b.dataset.react;
+      changed(0, true);
+    });
+  }
   for (const b of document.querySelectorAll("[data-screens]")) {
     b.addEventListener("click", () => {
       const mode = b.dataset.screens;

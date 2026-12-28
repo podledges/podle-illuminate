@@ -124,7 +124,7 @@ def test_idle_and_speaking_come_from_the_levels_alone():
 
 
 @pytest.mark.parametrize("packet", [
-    {"type": "speaking", "state": "start"}, {"type": "audio_out", "pcm": "AAAA"}, {},
+    {"type": "speaking", "state": "start"}, {},
     {"type": "voice_level"}, {"type": "voice_level", "level": "loud"},
     {"type": "voice_level", "level": True}, {"type": "voice_level", "level": float("nan")},
 ])
@@ -138,3 +138,17 @@ def test_levels_are_clamped():
     sig = VoiceFeed()
     sig.feed({"type": "voice_level", "level": 7})
     assert sig.values["voice"] == 1.0
+
+
+def test_it_leaves_a_daemon_that_takes_it_for_a_robot(daemon):
+    """An older podoodles would route her voice to us instead of the speakers."""
+    sig = VoiceFeed(f"ws://127.0.0.1:{daemon.port}")
+    sig.start()
+    try:
+        until(lambda: sig.connected)
+        daemon.send(type="audio_out", epoch=1, seq=1, pcm="AAAA")
+        until(lambda: sig.status()["state"] == "outdated")
+        time.sleep(0.3)  # several ordinary retries
+        assert len(daemon.hellos) == 1 and "update it" in sig.status()["error"]
+    finally:
+        sig.stop()

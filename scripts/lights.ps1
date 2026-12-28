@@ -1,7 +1,7 @@
 # Take the lights over from L-Connect, run the control site, and hand them back when you stop.
 #
 #   .\scripts\lights.ps1                                             # Cyberpunk on this PC
-#   .\scripts\lights.ps1 sakura-music                                # any profile
+#   .\scripts\lights.ps1 sakura                                      # any profile
 #   .\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # also reachable from the LAN
 #   .\scripts\lights.ps1 -DryRun -NoBrowser                          # dry run, L-Connect left alone
 #   .\scripts\lights.ps1 -Registry snapshot                          # bindings from our own snapshot

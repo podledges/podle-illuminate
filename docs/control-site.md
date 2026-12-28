@@ -55,7 +55,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   is read from the registry, so it moves to the fan that really has the screen.
   Refresh reconciles availability and identity only: it never writes to `devices.toml`, which is
   where the names and positions live.
-- **Behaviour controls**: one switch that turns audio reactivity on and off, plus live sliders for how the lights move.
+- **Behaviour controls**: **React to** (off, music, voice; built, `docs/reactivity.md`), plus live sliders for how the lights move.
   - Master **Brightness** and **Speed** for the whole case, applied by the engine on top of any profile (themes name their own brightness/speed params differently, so the masters must not depend on them).
   - Per-group brightness and an on/off switch: fans, Strimers, pump ring.
   - Each light on its own: one row per device in `devices.toml`, with its own switch and brightness, and the reason when it is not driven.
@@ -65,7 +65,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   - Theme speeds such as `fan_speed` and `pulse_speed`.
   - `fps`.
   To be saved the same way as colours; not built yet, so these stay live-only while Save writes palette colours alone.
-  On real hardware, the wireless output may limit how fast changes show; measure it and show the real limit in the UI.
+  The site states how late the real lights follow, and which sound device or voice agent is being heard.
 - **Output mode**: real wireless hardware by default, with explicit CLI options for preview-only and packet-validating dry-run operation.
   Wireless sending refuses to start while L-Connect is running, naming the processes it found; `scripts/lights.ps1` is what takes it down and puts it back around the server.
   **Output toggle** (planned, not built): an in-UI switch between preview and real hardware.
@@ -96,6 +96,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
 - Small JSON API, roughly:
   - `GET /api/profiles`: the profiles.
   - `POST /api/profile`: switch profile.
+  - `POST /api/react`: what the lights react to: off, music or voice.
   - `POST /api/fans`: hold the named fans at a colour and brightness, or release them.
   - `POST /api/refresh`: re-read the registry source the run started from (`docs/inventory.md`), with a report of what changed.
   - `POST /api/screens`: what the screens show (`off`, `photo`, `identify`, `stats`; the CPU cooler takes `off` and `photo` only), with `illuminate serve --screens` (`docs/screens.md`).

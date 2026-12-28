@@ -20,6 +20,14 @@ beats = 40
 frames_per_beat = 7
 refresh_s = 8.0     # with music: re-align the beat this often
 
+# A loop this long takes seconds to compress, too slow to follow anything, so these two are shorter.
+[wireless.music]
+beats = 24
+frames_per_beat = 6
+
+[wireless.voice]
+beats = 20          # 140 frames, 14 s: still exactly one breath
+
 # With music: the cloud brightens with loudness and swells on each beat, in its own colours.
 [[reaction]]
 type = "intensity"

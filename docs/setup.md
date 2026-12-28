@@ -25,8 +25,8 @@ app making sound, and `focus` shows the focused `.exe`. Copy the names you need 
 ## Try profiles in the browser preview
 ```powershell
 illuminate list                                    # profiles, themes, signals, reactions
-illuminate run sakura-music --open                 # Sakura Frost that dances to the music
-illuminate run voice-calm --open                   # brightness swells only while Discord talks
+illuminate run sakura --react music --open         # Sakura that dances to the music
+illuminate run voice-calm --open                   # calm until Podoodle or Liann speaks
 illuminate run audio-pulse --open                  # full beat-reactive theme
 ```
 Ctrl+C stops.
@@ -39,9 +39,9 @@ Follow `data/hardware-test-2/report.md` the first time.
 A target L-Connect no longer has bound (or whose LED count no longer matches `devices.toml`) is left dark rather than stopping the run: the start prints a `not driven` line naming each one and why.
 
 ```bash
-illuminate run sakura-hydroshift -o wireless                  # dry run: validates packets, sends nothing
-illuminate run sakura-hydroshift -o wireless -o preview --send # real lights + browser preview
-illuminate run sakura-hydroshift -o wireless --send --no-lcd   # leave the pump screen and pump speed alone
+illuminate run sakura -o wireless                   # dry run: validates packets, sends nothing
+illuminate run sakura -o wireless -o preview --send # real lights + browser preview
+illuminate run sakura -o wireless --send --no-lcd   # never touch the pump screen or pump speed
 ```
 
 ## Check the PC and the device inventory
@@ -64,12 +64,14 @@ Commands and flags: `docs/leddmx.md`.
 `illuminate serve` runs one engine and the control site at `http://127.0.0.1:8877/`.
 Click a profile to switch live; the **Active** label follows the confirmed running profile.
 The list refreshes from `profiles/*.toml` every three seconds, including newly added files.
-`illuminate serve` starts `sakura-frost` by default; pass a profile name to start another one.
+`illuminate serve` starts `sakura` by default; pass a profile name to start another one.
 While the site is running, broken profiles remain in the list with an error; a failed selection leaves the running profile unchanged.
 While wireless is active, a profile that would drop currently driven devices is refused so no device remains on the previous loop.
 A wireless switch is shown as active only after every target upload succeeds.
 The protocol cannot switch devices atomically, so a mid-sequence failure is reported loudly with the devices on each side; the previous profile remains reported active but may be wrong for devices already written.
 Automatic wireless updates then stay suspended until an explicitly selected profile is applied successfully.
+**React to** chooses off, music or voice on any profile, and shows what is being heard (`docs/reactivity.md`).
+The names `sakura-frost`, `sakura-music` and `sakura-hydroshift` still work anywhere a profile is named: all three are now `sakura`, the last two with music on.
 Brightness, Speed and the per-group sliders apply on top of any profile.
 Each group, and each light on its own (one row per device in `devices.toml`), has an on/off switch beside its brightness; switching one off and on again brings back the brightness it had.
 The **Power** switch blacks out the LEDs without touching the profile or the sliders; Home Assistant toggles the same state (`docs/home-assistant.md`).
@@ -90,8 +92,8 @@ Run the real-lights lines directly only when L-Connect is already stopped; other
 The `--dry-run` and `--preview-only` lines open no dongle, so they need nothing stopped.
 ```bash
 illuminate serve --open                                  # real lights (default)
-illuminate serve sakura-music --dry-run                  # validates packets, sends nothing
-illuminate serve sakura-music --preview-only             # control site and preview only
+illuminate serve sakura --react music --dry-run          # validates packets, sends nothing
+illuminate serve sakura --preview-only                   # control site and preview only
 illuminate serve pink-nebula --host 0.0.0.0              # real lights, also reachable from the LAN
 ```
 
@@ -107,7 +109,7 @@ Start it from an elevated window and it refuses rather than serving the site as 
 It selects Cyberpunk by default and opens the site; `-NoBrowser` leaves the browser alone, and `-DryRun` skips the handoff entirely.
 ```powershell
 .\scripts\lights.ps1                                             # Cyberpunk
-.\scripts\lights.ps1 sakura-music                                # any profile
+.\scripts\lights.ps1 sakura                                      # any profile
 .\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # real lights, reachable from the LAN
 .\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser -Screens           # and the screens, for the Home Assistant card
 .\scripts\lights.ps1 -DryRun -NoBrowser                          # wireless dry run, L-Connect left alone
@@ -119,11 +121,11 @@ It selects Cyberpunk by default and opens the site; `-NoBrowser` leaves the brow
 Spec and roadmap: `docs/control-site.md`.
 
 ## Make your own
-- **New profile:** copy `profiles/sakura-music.toml` and change the theme, palette, or reactions.
+- **New profile:** copy `profiles/sakura.toml` and change the theme, palette, or reactions.
 - **New reaction:** copy `src/podle/reactions/intensity.py`, rename it, and edit `apply`. Use it with `type = "<file name>"`.
 - **New theme:** see `docs/themes.md`.
 - **Reaction sources** (any signal key): `level bass mid treble beat onset band0..band7` (system audio),
-  `app.<group>` (one app's volume), `focus.<group>` (1 while that app is in front).
+  `voice` and `voice.speaking` (Podoodle and Liann), `app.<group>` (one app's volume), `focus.<group>` (1 while that app is in front).
 
 ## Control site styles
 The site's CSS is built from `web/src/site.css` (Tailwind v4 + DaisyUI, theme `neon`) into `src/podle/web/site.css`, which is committed.

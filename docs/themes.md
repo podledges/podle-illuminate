@@ -12,7 +12,7 @@ def render(t, signals, params, out):
 | Argument | What it is |
 |---|---|
 | `t` | Seconds since the engine started (float). |
-| `signals` | `dict[str, float]`, the merged values of the profile's signals: `t`, `dt` from `clock`; `beat`, `bass`, `mid`, `treble`, `level` (all 0–1) from `fake_audio` (later the real audio signal). Use `signals.get(key, 0.0)` so the theme still runs without that signal. |
+| `signals` | `dict[str, float]`, the merged values of the profile's signals: `t`, `dt` from `clock`; `beat`, `bass`, `mid`, `treble`, `level` (all 0–1) from `audio` or `fake_audio`, in music mode only (`docs/reactivity.md`). Use `signals.get(key, 0.0)` so the theme still runs without that signal. |
 | `params` | Your `DEFAULTS` overridden by the profile's `[params]`, plus `params["palette"]` (`{name: float32 RGB array, 0–255}`) and `params["devices"]` (`{name: Device}`). |
 | `out` | `{device name: uint8 array [led_count, 3]}`. Write RGB into these **in place**. |
 
@@ -35,7 +35,8 @@ Use `pos` and `seg` rather than hard-coded indices, and your theme will keep wor
 2. **Be deterministic.** The same `t` and `signals` must give the same output. No `random` (if you
    want sparkle, derive it from `t`), and no state carried between frames.
 3. **Stay in range.** Finish with `emit()`, `mix()` or `fill()`, which clip to 0–255 and write uint8.
-4. **Declare your speeds.** List every "cycles per second" param in `LOOP_SPEEDS`, for example
+4. **Say if you listen.** A theme that reads sound itself defines `REST`, the signals it is drawn with while music is off (`{}` for none).
+5. **Declare your speeds.** List every "cycles per second" param in `LOOP_SPEEDS`, for example
    `LOOP_SPEEDS = ("fan_speed",)`. See below.
 
 ## Loops (for the wireless devices)

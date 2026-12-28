@@ -67,7 +67,7 @@ def cmd_run(args) -> int:
         outputs.append(preview)
     if "wireless" in wanted:
         loop_render = react.render(devices, loop=True)
-        w = profile.wireless
+        w = react.wireless
         targets = args.targets.split(",") if args.targets else w.get("targets")
         wireless = WirelessOutput(
             devices, theme, loop_render, params, registry_source=registry.select(args.registry),
@@ -420,7 +420,7 @@ def cmd_serve(args) -> int:
         if args.react:
             ctl.set_react(args.react)
         if use_wireless:
-            w = ctl.profile.wireless
+            w = ctl.react.wireless
             targets = target_override if target_override is not None else w.get("targets")
             wireless = WirelessOutput(
                 devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),

@@ -36,7 +36,7 @@ SPIKES = ("beat", "onset")  # over in a moment: a loop plays its own beat instea
 DELAY = {
     "off": "",
     "music": "On the PC, louder or quieter shows after 2 to 5 seconds, and a new song's beat after up to 10.",
-    "voice": "On the PC, the lights brighten 1 to 3 seconds after she starts and calm down 2 to 4 after she stops.",
+    "voice": "On the PC, the lights brighten 2 to 4 seconds after she starts and calm down 3 to 5 after she stops.",
 }
 
 
@@ -50,6 +50,7 @@ class Reactivity:
     still: dict | None  # fed to the theme instead of the live signals, or None in music mode
     reactions: tuple[dict, ...]
     theme: ModuleType
+    wireless: dict  # the profile's [wireless] settings, with [wireless.<mode>] on top
 
     def render(self, devices: list[Device], loop: bool = False) -> Callable:
         """A render function with reaction state of its own: the live view and the loops each need one.
@@ -90,6 +91,7 @@ def plan(profile: Profile, theme: ModuleType, mode: str | None = None) -> Reacti
         still=None if mode == "music" else dict(rest or {}),
         reactions=tuple(reactions),
         theme=theme,
+        wireless={k: v for k, v in {**profile.wireless, **profile.wireless.get(mode, {})}.items() if k not in MODES},
     )
 
 

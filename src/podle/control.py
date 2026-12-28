@@ -782,7 +782,7 @@ class Controller:
         loop_render = react.render(self.devices, loop=True)
         wireless = None
         if self.wireless is not None:
-            cfg = p.wireless
+            cfg = react.wireless
             targets = self._loop_targets(self._base_targets(cfg), self.holds.held)
 
             loop_masters = self.masters.copy()

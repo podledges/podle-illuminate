@@ -57,7 +57,7 @@ Seven fans at three positions. All six rows are bound in L-Connect.
   Each reaction is driven by any signal key and edits the frame in place, using preallocated scratch buffers.
 - `apps.toml`: named app groups. These feed `focus.<group>` and `app.<group>`.
 - Signals: `audio` (WASAPI loopback, with tempo and beats), `app_audio` (per-app volume meters), `focus` (foreground app),
-  `clock`, `fake_audio`.
+  `voice` (Podoodle and Liann speaking), `clock`, `fake_audio`.
 - `src/podle/outputs/`: `open()`, `send(frames)`, `close()`. `illuminate run --output` offers `preview` (browser) and `wireless`; `lconnect` is planned, not built.
   `leddmx` (Bluetooth LE) is not in that registry; it is reachable only through the standalone `illuminate-leddmx` CLI.
 - `src/podle/outputs/tl_lcd.py`: the TL fan screens over USB, one worker per screen, outside the engine loop; framing, cards and readings in `src/podle/screens/` (`docs/screens.md`).

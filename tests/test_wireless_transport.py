@@ -141,7 +141,7 @@ def profile_loop(slug, bpm=None, mode=None):
     theme = load_theme(prof.theme)
     react = reactivity.plan(prof, theme, mode)
     params = build_params(theme, devices, prof.palette, prof.params)
-    beats, per_beat = int(prof.wireless.get("beats", 8)), int(prof.wireless.get("frames_per_beat", 6))
+    beats, per_beat = int(react.wireless.get("beats", 8)), int(react.wireless.get("frames_per_beat", 6))
     out = WirelessOutput(devices, theme, react.render(devices, loop=True), params,
                          rf_devices=fake_registry(devices), beats=beats, frames_per_beat=per_beat)
     sound = {"level": 1.0, "bass": 1.0, "mid": 1.0, "treble": 1.0, "voice.speaking": 1.0}

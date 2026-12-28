@@ -443,7 +443,7 @@ class Profile:
     reactions: list[dict] = field(default_factory=list)  # [[reaction]]: with music
     voice: list[dict] = field(default_factory=list)  # [[voice]]: with a voice agent
     react: str = "off"  # the mode it starts in
-    wireless: dict = field(default_factory=dict)  # [wireless]: targets, refresh_s, beats, frames_per_beat
+    wireless: dict = field(default_factory=dict)  # [wireless]: targets, refresh_s, beats, frames_per_beat; [wireless.<mode>] overrides
     lcd: dict = field(default_factory=dict)  # [lcd]: HydroShift screen settings (opt-in)
 
 

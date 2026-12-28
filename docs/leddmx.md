@@ -29,13 +29,13 @@ Fully close LED LAMP only when you want PodleIlluminate to take control.
 Dry-run validates profile rendering without opening Bluetooth.
 
 ```bash
-illuminate-leddmx run sakura-music --duration 10
+illuminate-leddmx run sakura --duration 10
 ```
 
 Add `--send` to connect and send at up to five colour updates per second.
 
 ```bash
-illuminate-leddmx run sakura-music --send
+illuminate-leddmx run sakura --send
 ```
 
 The default `auto` channel order uses `rbg` for an advertised LEDDMX-03 model and `gbr` otherwise.
@@ -49,7 +49,7 @@ The averaged colour covers every device in `devices.toml` by default.
 Repeat `--exclude` with a device name, role, or kind to drop hardware that is unplugged, so it cannot wash out the average.
 
 ```bash
-illuminate-leddmx run sakura-music --exclude "<fan group>" --send
+illuminate-leddmx run sakura --exclude "<fan group>" --send
 ```
 
 Replace `<fan group>` with the group you actually unplugged.
