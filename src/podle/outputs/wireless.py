@@ -20,6 +20,8 @@ LCD blocks, which carry the pump speed, go out between two devices of a loop and
 With `lcd` settings it also sends the HydroShift LCD block every `lcd_interval` seconds.
 That block also sets the pump speed, so it is only ever built by the pump's `AioComposer`, at the
 moment it is written: see `podle.wireless.aio` for its single-owner and conflict rules.
+While cooling manages the pump, only `write_cooling` sends that block: startup, profile switches, refreshes and the
+periodic update send none, and the screen intent goes out inside cooling's next one.
 The protocol has no readback or atomic multi-device commit, so a transport failure can leave devices mismatched until a profile is re-applied.
 Dry-run unless `send=True`; see `podle.wireless.transport` for the safety guards.
 """
@@ -711,7 +713,7 @@ class WirelessOutput:
         self.aio.manage_pump(owner)
 
     def request_pump(self, code: int, owner: str) -> None:
-        """The managing owner's next pump code; it goes out with the next LCD block."""
+        """The managing owner's next pump code; it goes out in the owner's next block (`write_cooling`)."""
         if self.aio is None:
             raise PumpConflict("no pump is targeted, so there is no pump speed to manage")
         self.aio.request_pump(code, owner)
@@ -728,6 +730,7 @@ class WirelessOutput:
         """Write cooling's fan commands and pump block now, ahead of any lighting (cooling thread).
 
         It doesn't go through the job queue, so a paused, failed or stalled lighting run can't hold it up.
+        This is the only sender of a managed pump's block; with `pump_code` None the pump is not written.
         """
         if pump_code is not None:
             self.request_pump(pump_code, COOLING)
@@ -737,12 +740,9 @@ class WirelessOutput:
             for cmd in fans:
                 self._transport.write_fan(cmd.payload, cmd.channel, cmd.rx_type)
             if pump_code is not None:
-                job = self._lcd_job(self.pump, self.lcd, self.lcd_slots, self.signals)
-                if job is None:
+                if self.pump is None:
                     raise PumpConflict("the pump is not driven by this run")
-                self._write_lcd(self.rf, job)
-                # This was the screen's update too; the engine sends its own only if cooling falls behind.
-                self._next_lcd = self._clock() + 1.5 * self.lcd_interval
+                self._write_lcd(self.rf, (self.pump, self.lcd, self._lcd_readings(self.lcd_slots, self.signals)))
 
     def _pump_targeted(self, targets: list[str] | None) -> bool:
         wanted = set(targets or ())
@@ -757,12 +757,11 @@ class WirelessOutput:
         return display if pump is not None else None
 
     def _lcd_job(self, pump: Device | None, display: AioSettings | None, slots: dict, signals: dict):
-        """What the next LCD block is made of: (pump, display intent, readings), or None for no block.
+        """What lighting's next LCD block is made of: (pump, display intent, readings), or None for no block.
 
-        The block itself is composed only when it is written, so it always carries the latest pump
-        request. A managed pump gets one even without [lcd], on the default display preset.
+        The block itself is composed only when it is written. A managed pump's block is never lighting's to send.
         """
-        if pump is None or self.aio is None or (display is None and self.pump_owner is None):
+        if pump is None or self.aio is None or display is None or self.pump_owner is not None:
             return None
         return pump, display, self._lcd_readings(slots, signals)
 

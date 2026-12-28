@@ -148,7 +148,11 @@ def test_fixed_full_is_255_and_pump_code_0_whatever_the_temperature():
     assert all(v == FULL_DUTY for v in d.fans.values()) and d.pump == PUMP_FULL
 
 
-@pytest.mark.parametrize("over", [{"cpu": None}, {"cpu": Timestamped(math.nan, 0)}])
+@pytest.mark.parametrize("over", [
+    {"cpu": None},
+    {"cpu": Timestamped(math.nan, 0)},
+    {"cpu": None, "sensor_faults": ("missing:cpu",)},
+])
 def test_fixed_full_needs_no_cpu_temperature(over):
     d = Rig(config(mode="fixed-full")).run(5, **over)
     assert d.state == "ok" and d.faults == ()

@@ -48,7 +48,6 @@ class CoolingLoop:
         write: Write,
         *,
         heartbeat: Path | None = None,
-        sole_owner: Callable[[], bool] = lambda: True,
         clock: Callable[[], float] = time.monotonic,
     ):
         ref_map.check_current(snap)
@@ -69,7 +68,7 @@ class CoolingLoop:
         self._pages = 1
         self._read_status, self._write = read_status, write
         self._heartbeat, self._beats = heartbeat, 0
-        self._sole_owner, self._clock = sole_owner, clock
+        self._clock = clock
         self._readings: dict[str, Reading] = {}
         self._write_error: str | None = None
         self._frame: Frame | None = None  # None until every target has been verified once
@@ -162,8 +161,7 @@ class CoolingLoop:
             else:
                 tach[name] = tuple(Timestamped(float(v), at) for v in r.status.tach[: r.status.fans])
         # A sleep needs no flag of its own: on Windows this clock counts it, so it is a missed deadline.
-        return Sample(at=now, water=water, tach=tach, verified=verified, owner=self._sole_owner(),
-                      transport=link, write_error=self._write_error)
+        return Sample(at=now, water=water, tach=tach, verified=verified, transport=link, write_error=self._write_error)
 
     def _due(self, name: str, duty: int) -> bool:
         """L-Connect's rule: the fan command also carries the binding, so don't repeat it for nothing."""

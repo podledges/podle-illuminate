@@ -1,11 +1,10 @@
 """Pure parser for the RF receiver's device status reply (``MasterDevice.RefreshList``). Offline only.
 
-Nothing here opens USB: the input is the bytes an RX dongle answered with, the output is typed records
-plus a verdict on whether they can be trusted. ``status_request`` lays out the request, but no
-transport can send it yet.
+Nothing here opens USB or builds anything a transport could send: the input is the bytes an RX
+dongle answered with, the output is typed records plus a verdict on whether they can be trusted.
 Fakes for tests live in ``podle.wireless.fake_rx``. Layout: ``data/wireless-protocol/report.md``.
 
-Reply to the status request ``[0x10, pages, 0, 0]``:
+Reply to the status request ``[0x10, pages, 0, 0]`` (the request itself is not built here):
 
 * byte 0 ``0x10``; byte 1 the number of devices the receiver knows; bytes 2-3 either the receiver
   firmware version (high bit set) or a motherboard fan-sync ratio;
@@ -59,16 +58,6 @@ class StatusError(ValueError):
 
 def format_mac(b: bytes) -> str:
     return ":".join(f"{x:02x}" for x in b)
-
-
-def status_request(pages: int) -> bytes:
-    """The 64-byte request for the RX dongle (``MasterDevice.GetDev``), never for the sender.
-
-    Bytes 2-3 stay zero: L-Connect puts a fan speed there to sync the motherboard's fan signal.
-    """
-    if not 1 <= pages <= MAX_PAGES:
-        raise ValueError(f"pages must be 1..{MAX_PAGES}")
-    return bytes((CMD_STATUS, pages)) + bytes(62)
 
 
 def read_len(pages: int) -> int:

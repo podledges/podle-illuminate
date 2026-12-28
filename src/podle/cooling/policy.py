@@ -251,7 +251,7 @@ class CoolingPolicy:
             out.append("transport-lost")
         if s.write_error:
             out.append("write-error")
-        out.extend(s.sensor_faults)
+        out.extend(f for f in s.sensor_faults if c.mode == "curve" or not f.endswith(":cpu"))
         for name in c.targets:
             if name not in s.verified:
                 out.append(f"identity:{name}")

@@ -1,6 +1,7 @@
 # Cooling (not live yet)
 
 What PodleIlluminate would do with fan and pump speeds, built and tested without touching them.
+This is preparation for stage 1 of the handover, not live stage 1: a real run's cooling is unchanged.
 L-Connect still owns the real fans and pump: a real cooling run is refused, and only a dry run works.
 Live control waits until it is proven safe on this PC: nothing yet shows what keeps it cool when no program commands the fans and pump.
 Protocol facts and limits: `data/lcd-pictures-cooling/report.md`.
@@ -40,7 +41,7 @@ Every limit is a frozen dataclass field that can only be set more conservatively
 Any of these latches a fault, cancels every queued decrease and asks for full speed:
 a missing, non-finite, out-of-range, future or stale CPU (`curve` only), coolant or tach reading;
 a zero tach; a tach under its calibrated band for 5 s; a missed deadline or time going backwards;
-a resume from sleep; a failed write; a CPU reading the sensor adapter withheld.
+a resume from sleep; a failed write; a CPU reading the sensor adapter withheld (`curve` only).
 
 Full speed is asked only of targets still verified.
 A target whose identity was lost gets no write at all, and a competing RF owner or lost transport inhibits every write.
@@ -58,7 +59,9 @@ The status comes from a simulated receiver, because nothing opens the real one y
 `--cooling` is `disabled` by default, exists only on `serve`, and no request to the site can change it.
 It refuses `--no-lcd`, `--preview-only`, `--cooling-replay`, and a profile whose `[lcd]` sets a `pump_code`.
 
-- A fan command is written only when the group reports a duty more than 5 counts off, as L-Connect does; the pump block goes out every step.
+- A fan command is written only when the group reports a duty more than 5 counts off, as L-Connect does; the pump block goes out on every step where the policy may write to the pump.
+- Cooling is the only sender of the pump block: startup, a profile switch, a refresh and the periodic screen update send none.
+  When the policy writes nothing to the pump, nothing is written, and a new profile reaches the pump screen with cooling's next block.
 - Cooling goes ahead of lighting: an upload steps aside between devices (`src/podle/wireless/dongle_lock.py`), so cooling waits for one device at most.
   Whether that fits the 2 s deadline on the real dongle is still to be measured.
 - A paused or failed lighting run doesn't stop cooling.
@@ -80,6 +83,7 @@ There is no protection while the helper itself is dead; L-Connect's services sta
 
 ### Before it can go live
 A supervised capture from this PC, its digest in `APPROVED_MAPS`, a transport for the RX dongle, a real `write_fan`, and the `lights.ps1` flag.
+Also a real check that this process is the only RF owner: the loop does not check ownership today.
 
 ## CPU temperature
 The policy accepts only `AMD Ryzen 7 9800X3D` / `CPU (Tctl/Tdie)` in C, the reading L-Connect uses on this PC.
@@ -94,13 +98,15 @@ The trace format is in the docstring of `src/podle/cooling/replay.py`.
 
 ## The pump command block
 The HydroShift's LCD block (`0x12 0x21`) also carries the pump speed, so it is a pump command, not just a screen update.
-`AioComposer` in `src/podle/wireless/aio.py` is its single owner: every path that sends it (startup, profile switch, refresh, the periodic update) hands it the display intent, and it composes the block only when it is written, so the latest pump request always wins.
+`AioComposer` in `src/podle/wireless/aio.py` is its single owner: every sender hands it the display intent, and it composes the block only when it is written, so the latest pump request always wins.
+While the profile decides the speed, the senders are the lighting paths (startup, profile switch, refresh, the periodic update).
+While the pump is managed, the only sender is `WirelessOutput.write_cooling`.
 The pump speed comes from exactly one source:
 - `profile` (today's default): the `pump_code` in a profile's `[lcd]` table, or 90 (3000 rpm) when it names none.
 - `managed`: one named owner, which may ask only for codes 0, 45 or 90 (3200, 3100, 3000 rpm) and starts at 0.
-  A managed pump gets its block even without `[lcd]`, on the default display (design 0, white, 100 brightness, 2 s).
+  A managed pump's block goes out even without `[lcd]`, on the default display (design 0, white, 100 brightness, 2 s).
 - `--no-lcd`: no block at all, so the pump speed really is left alone.
-Refused, so nothing can quietly fight over the pump: a second owner, in the same output or another one; an `[lcd]` `pump_code` while the pump is managed, or managing while the profile sets one; `[lcd]` settings or a managed pump under `--no-lcd`; a retarget that stops sending a managed pump's block; and any code above `MAX_SAFE_PUMP_CODE` (330), checked by the settings, the builder and again by the transport.
+Refused, so nothing can quietly fight over the pump: a second owner, in the same output or another one; an `[lcd]` `pump_code` while the pump is managed, or managing while the profile sets one; `[lcd]` settings or a managed pump under `--no-lcd`; a retarget that stops targeting a managed pump; and any code above `MAX_SAFE_PUMP_CODE` (330), checked by the settings, the builder and again by the transport.
 Only a `--cooling` dry run uses the managed path.
 
 ## Fan reference and dry-run encoder

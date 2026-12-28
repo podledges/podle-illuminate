@@ -126,6 +126,15 @@ def test_a_cpu_the_trace_never_supplied_is_missing_not_invented():
     assert frames[2].cpu_fault is None and frames[2].sample.cpu.value == 50.0
 
 
+def test_a_fixed_full_trace_without_a_cpu_does_not_fault():
+    rows = [row(t) for t in range(5)]
+    for r in rows:
+        del r["cpu"]
+    frames = replay(trace(rows, mode="fixed-full"))
+    assert frames[-1].decision.state == "ok" and frames[-1].decision.faults == ()
+    assert frames[-1].cpu_fault == "missing:cpu"  # still shown, just not a fault in this mode
+
+
 def test_the_view_loops_over_the_frames_by_elapsed_time():
     now = [100.0]
     view = ReplayView(trace([row(t) for t in range(10)]), clock=lambda: now[0])

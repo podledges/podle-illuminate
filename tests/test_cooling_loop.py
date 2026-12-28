@@ -21,7 +21,7 @@ from podle.wireless.aio import PumpConflict, pump_code_of
 from podle.wireless.fake_rx import FakeDevice, FakeRx
 from podle.wireless.transport import DryRunTransport, UsbTransport
 from test_serve import StubSignal
-from test_wireless_output import make_output
+from test_wireless_output import make_output, wait_idle
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LCONNECT = FIXTURES / "lconnect-2026-12-15"
@@ -44,10 +44,10 @@ def ref_map(snap):
 class Rig:
     def __init__(self, ref_map, snap, tmp_path):
         self.rx, self.t = FakeRx(), 0.0
-        self.writes, self.owner, self.fail, self.read_error = [], True, None, None
+        self.writes, self.fail, self.read_error = [], None, None
         self.beat = tmp_path / "heartbeat"
         self.loop = CoolingLoop(ref_map, snap, NAMES, self.read, self.write, heartbeat=self.beat,
-                                sole_owner=lambda: self.owner, clock=lambda: self.t)
+                                clock=lambda: self.t)
 
     def read(self, pages):
         if self.read_error:
@@ -130,14 +130,10 @@ def test_a_stale_group_gets_no_write_while_the_rest_stay_at_full(rig):
     assert rig.beats == beats
 
 
-@pytest.mark.parametrize("break_it", [
-    lambda r: setattr(r, "owner", False),
-    lambda r: setattr(r, "read_error", OSError("unplugged")),
-])
-def test_a_competing_owner_or_a_lost_link_stops_every_write_and_the_heartbeat(rig, break_it):
+def test_a_lost_link_stops_every_write_and_the_heartbeat(rig):
     rig.run(5)
     beats = rig.beats
-    break_it(rig)
+    rig.read_error = OSError("unplugged")
     assert rig.run(5) is None and rig.beats == beats
 
 
@@ -250,16 +246,56 @@ def test_cooling_goes_between_the_devices_of_an_upload(managed, ref_map, snap):
 
     out._upload_device = upload
     out._write_lcd = lambda *a: order.append("cooling")
-    lcd, out._lcd_job = out._lcd_job, lambda *a: ("job",)
-    try:
-        th = threading.Thread(target=lambda: (first.wait(5), out.write_cooling([], 0)))
-        th.start()
-        with out._transport_lock:
-            out._upload_devices(out.devices, out.rf, 0.1, {})
-        th.join(5)
-    finally:
-        out._lcd_job = lcd
+    th = threading.Thread(target=lambda: (first.wait(5), out.write_cooling([], 0)))
+    th.start()
+    with out._transport_lock:
+        out._upload_devices(out.devices, out.rf, 0.1, {})
+    th.join(5)
     assert order.index("cooling") == 1 and len(order) == len(out.devices) + 1
+
+
+def pump_blocks(t):
+    return [p for p in payloads(t) if p[1] == 0x21]
+
+
+def test_no_pump_block_goes_out_before_coolings_first_verified_write(managed, rig):
+    out, t = managed
+    rig.loop._write = out.write_cooling
+    out.upload_current()
+    out.send({})
+    rig.run(2)
+    wait_idle(out, t)
+    assert not pump_blocks(t)
+    rig.run()
+    assert [pump_code_of(p) for p in pump_blocks(t)] == [0]
+
+
+def test_after_a_sleep_no_path_writes_the_pump_block(managed, rig):
+    out, t = managed
+    rig.loop._write = out.write_cooling
+    rig.run(5)
+    before = len(pump_blocks(t))
+    assert before
+    for dt in (3600.0, 1.0, 1.0, 1.0, 1.0):
+        rig.run(dt=dt)
+        out._clock.t += dt
+        out.send({})
+        wait_idle(out, t)
+    assert rig.loop.as_dict()["state"] == "unverified"
+    assert len(pump_blocks(t)) == before
+
+
+def test_a_profile_switch_reaches_the_pump_screen_in_coolings_next_block(managed):
+    out, t = managed
+    out.write_cooling([], 0)
+    plan = out.prepare_retarget(out.theme, out._looper.render, out.params, lcd={"design": 2})
+    out.upload_retarget(plan, out.render_retarget(plan, {}))
+    out.apply_retarget(plan)
+    out.send({})
+    wait_idle(out, t)
+    assert len(pump_blocks(t)) == 1
+    out.write_cooling([], 0)
+    assert pump_blocks(t)[-1][45] == 2  # the design byte, data/hydroshift-lcd/report.md
 
 
 @pytest.mark.parametrize("rf_byte, value", [(2, 0), (14, 9), (16, 0), (16, 9), (17, 0), (17, 254), (30, 1)])
