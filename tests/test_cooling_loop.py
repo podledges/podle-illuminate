@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import stub_encode
+from conftest import PUMP_AND_STRIMERS, stub_encode
 from podle.outputs.wireless import WirelessUploadError
 from podle.cooling import fan_reference as fr
 from podle.cooling.loop import CoolingLoop, SimulatedReceiver, read_inventories
@@ -254,7 +254,7 @@ def test_cooling_goes_between_the_devices_of_an_upload(managed, ref_map, snap):
     th = threading.Thread(target=lambda: (first.wait(5), out.write_cooling([], 0)))
     th.start()
     with out._transport_lock:
-        out._upload_devices(out.devices, out.rf, 0.1, {})
+        out._upload_devices(out.devices, out.rf, *out._render_loop(("free",)))
     th.join(5)
     assert order.index("cooling") == 1 and len(order) == len(out.devices) + 1
 
@@ -807,7 +807,7 @@ def test_flags_that_contradict_cooling_are_refused(serve, capsys, extra, why):
 
 
 def test_a_profile_that_sets_the_pump_speed_is_refused(serve, capsys):
-    code, _ = serve("--dry-run", *COOL, profile="sakura-hydroshift")
+    code, _ = serve("--dry-run", *COOL, profile=PUMP_AND_STRIMERS)
     assert code == 1 and "pump_code 90" in capsys.readouterr().err
 
 
