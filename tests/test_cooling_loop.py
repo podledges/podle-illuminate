@@ -32,6 +32,8 @@ CAPTURES = FIXTURES / "fan-reference" / "synthetic.json"
 REAR, SIDE, BOTTOM = "c5:94:53:62:32:e1", "32:d6:ee:72:ab:3c", "78:f3:ae:72:ab:3c"
 PUMP = "12:0e:e4:e5:66:e1"
 NAMES = {REAR: "rear fans", SIDE: "side fans", BOTTOM: "bottom fans", PUMP: "HS II S1"}
+CHANGED = "stale fan map: the bindings changed since the reference captures; restart with a new capture"
+UNREAD = "stale fan map: the inventory could not be read as one consistent list; restart once L-Connect's list is intact"
 
 
 @pytest.fixture(scope="module")
@@ -445,19 +447,21 @@ def assert_only_the_pump_is_cooled(s):
     assert "identity:HS II S1" not in s.state["faults"]
 
 
-@pytest.mark.parametrize("source, change", [
-    ("lconnect", reorder), ("lconnect", rebind), ("lconnect", unbind), ("snapshot", reorder),
-])
+@pytest.mark.parametrize("source", ["lconnect", "snapshot"])
+@pytest.mark.parametrize("change", [reorder, rebind, unbind])
 def test_refresh_after_the_bindings_moved_stops_every_fan_write_for_good(served, lconnect, source, change):
     s = served(source)
     assert fan_commands(s.run(5)) and s.state["state"] == "ok"
     saved = (lconnect / "slv3" / "config" / "savedDevices.config").read_bytes()
     edit_saved(lconnect, change)
-    s.ctl.refresh_devices()
+    with contextlib.suppress(inventory.InventoryError):
+        s.ctl.refresh_devices()
     assert_only_the_pump_is_cooled(s)
+    assert s.state["error"] == CHANGED
     (lconnect / "slv3" / "config" / "savedDevices.config").write_bytes(saved)
     s.ctl.refresh_devices()
     assert_only_the_pump_is_cooled(s)
+    assert s.state["error"] == CHANGED
 
 
 def move_pump_rx(rows):
@@ -524,12 +528,39 @@ def test_refresh_of_an_unparseable_saved_list_stops_all_cooling_for_good(served,
     saved_path = lconnect / "slv3" / "config" / "savedDevices.config"
     saved = saved_path.read_bytes()
     saved_path.write_bytes(damage(saved))
-    with pytest.raises(error):
+    with pytest.raises(error) as raised:
         s.ctl.refresh_devices()
     assert_nothing_is_cooled(s)
+    message = f"{UNREAD}: {type(raised.value).__name__}: {raised.value}"
+    assert s.state["error"] == message
     saved_path.write_bytes(saved)
     s.ctl.refresh_devices()
     assert_nothing_is_cooled(s)
+    assert s.state["error"] == message
+
+
+@pytest.mark.parametrize("source", ["lconnect", "snapshot"])
+@pytest.mark.parametrize("change", [reorder, rebind])
+def test_a_proven_change_replaces_an_unreadable_list_and_is_kept(served, lconnect, source, change):
+    s = served(source)
+    s.run(5)
+    saved_path = lconnect / "slv3" / "config" / "savedDevices.config"
+    saved = saved_path.read_bytes()
+    saved_path.write_bytes(saved[: len(saved) // 2])
+    with pytest.raises(ValueError):
+        s.ctl.refresh_devices()
+    assert s.state["error"].startswith(f"{UNREAD}: ValueError: ")
+    saved_path.write_bytes(saved)
+    edit_saved(lconnect, change)
+    with contextlib.suppress(inventory.InventoryError):
+        s.ctl.refresh_devices()
+    s.run()
+    assert s.state["error"] == CHANGED
+    saved_path.write_bytes(saved[: len(saved) // 2])
+    with pytest.raises(ValueError):
+        s.ctl.refresh_devices()
+    s.run()
+    assert s.state["error"] == CHANGED
 
 
 def test_a_moved_pump_gets_no_block_when_the_refresh_upload_fails(served, lconnect):
@@ -575,9 +606,10 @@ def test_refresh_during_a_rebind_is_reported_and_stops_the_fan_writes(served, lc
     s = served(source)
     s.run(5)
     edit_saved(lconnect, lambda rows: row(rows, BOTTOM).update(target_rx_type=3))
-    with pytest.raises(inventory.InventoryError, match="mid-rebind"):
+    with pytest.raises(inventory.InventoryError, match="mid-rebind") as raised:
         s.ctl.refresh_devices()
     assert_only_the_pump_is_cooled(s)
+    assert s.state["error"] == f"{UNREAD}: InventoryError: {raised.value}"
 
 
 def test_refresh_with_no_registry_to_read_changes_nothing(served, lconnect):

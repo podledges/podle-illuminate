@@ -70,11 +70,13 @@ It refuses `--no-lcd`, `--preview-only`, `--cooling-replay`, and a profile whose
 The site's Refresh re-reads the whole inventory from the run's registry source and re-checks the fan map against it, before any new route is used.
 With `--registry snapshot`, L-Connect's saved list is checked too when it is there, at startup and on Refresh, so a pure reorder counts.
 - Nothing moved: cooling carries on, with no lost beat and no new warm-up.
-- A re-bind or reorder: the map is stale until a restart with a new capture.
+- A re-bind or reorder, including one that moves L-Connect away from the snapshot: the map is stale until a restart with a new capture.
   No fan is written, the state is `unverified` with the reason on the site, the heartbeat stops, and the pump stays at full speed while its own binding holds.
 - The pump's own binding (bound, master, channel, rx, device type) differs, or the pump is gone, in any inventory read: the pump is not written either, until a restart, even if the old binding comes back.
   When the inventory can't be parsed or isn't consistent, L-Connect's saved list is still read for this, and if that list is there but can't be read or parsed, the pump counts as moved.
-- An inventory that is there but can't be parsed, or isn't consistent (mid-rebind, or a snapshot L-Connect has moved away from), also makes the map stale, and Refresh reports the error.
+- An inventory that is there but can't be parsed, or isn't consistent (mid-rebind, for one), also makes the map stale, and Refresh reports the error.
+  The site then says that the inventory could not be read as one consistent list, gives the error, and asks for a restart once L-Connect's list is intact.
+  Once a read inventory shows that the bindings changed, the site says that instead, and a later unreadable list doesn't replace it.
   So a saved list that can't be parsed, a half-written one included, stops the fans and the pump until a restart.
 - An inventory read that fails on a missing or inaccessible file changes nothing, and Refresh reports it.
 

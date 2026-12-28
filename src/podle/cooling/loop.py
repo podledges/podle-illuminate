@@ -22,7 +22,7 @@ from pathlib import Path
 
 from podle.wireless import inventory
 from podle.wireless.fake_rx import FakeDevice, FakeRx
-from podle.wireless.inventory import Snapshot
+from podle.wireless.inventory import RegistryMovedError, Snapshot
 from podle.wireless.status import MAX_PAGES, Binding, Reading, StatusError, StatusMonitor, Topology, parse_reply
 
 from .fan_reference import DryRunFanCommand, FanDuty, ReferenceMap, encode_dry_run, fan_groups, topology
@@ -33,6 +33,9 @@ PWM_TOLERANCE = 5  # L-Connect rewrites a duty only when the device reports one 
 # Errors that say the devices are not bound as expected, rather than that one reply was damaged.
 BINDING_ERRORS = ("missing", "wrong-master", "identity", "membership")
 STALE_MAP = "stale fan map: the bindings changed since the reference captures; restart with a new capture"
+UNREAD_MAP = (
+    "stale fan map: the inventory could not be read as one consistent list; restart once L-Connect's list is intact"
+)
 
 Write = Callable[[list[DryRunFanCommand], int | None], None]
 
@@ -138,17 +141,21 @@ class CoolingLoop:
         """Re-check the fan map against the bindings as they are now (control thread, on Refresh).
 
         A map that no longer matches stays stale for the rest of the run. An inventory that is there but
-        can't be parsed or isn't consistent makes it stale too, and stops the pump unless L-Connect's
-        saved list still shows its binding unchanged. A missing or inaccessible file (``OSError``) changes
-        nothing. Every error is passed on.
+        can't be parsed or isn't consistent makes it stale too, and stops the pump if L-Connect's saved
+        list shows a changed binding or is there but can't be read or parsed; an absent list leaves the
+        pump as it was. A missing or inaccessible inventory file (``OSError``) changes nothing. Every
+        error is passed on.
         """
         with self._lock:
             try:
                 found = self._inventories()
             except OSError:
                 raise
-            except Exception:
-                self._stale = STALE_MAP
+            except Exception as e:
+                if isinstance(e, RegistryMovedError):
+                    self._stale = STALE_MAP
+                elif self._stale != STALE_MAP:
+                    self._stale = f"{UNREAD_MAP}: {type(e).__name__}: {e}"
                 try:
                     self._check_pump(inventory.build_snapshot(inventory.read_vendor_files(), consistent=False))
                 except FileNotFoundError:
