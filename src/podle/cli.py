@@ -706,7 +706,8 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--fan-reference", type=Path, metavar="CAPTURES",
                    help="with --cooling: the file of L-Connect's captured fan commands")
     v.add_argument("--cooling-heartbeat", type=Path, metavar="FILE",
-                   help="with --cooling: the file that moves once a second while cooling is proven to work")
+                   help="with --cooling: the file that moves once a second while cooling commands are being sent "
+                        "successfully; it does not prove the fans obeyed")
     v.set_defaults(fn=cmd_serve)
     sub.add_parser(
         "doctor",

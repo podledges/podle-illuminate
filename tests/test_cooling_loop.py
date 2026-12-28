@@ -832,5 +832,7 @@ def test_the_loop_does_not_grow(rig):
         after = tracemalloc.take_snapshot()
     finally:
         tracemalloc.stop()
-    grown = sum(s.size_diff for s in after.compare_to(before, "filename") if "podle" in s.traceback[0].filename)
+    # Our package only: a home folder or checkout named podle* would otherwise count the standard library too.
+    ours = str(Path(fr.__file__).parents[1])
+    grown = sum(s.size_diff for s in after.compare_to(before, "filename") if s.traceback[0].filename.startswith(ours))
     assert grown < 20_000
