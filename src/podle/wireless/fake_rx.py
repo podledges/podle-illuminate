@@ -1,7 +1,7 @@
-"""A fake RF receiver for exercising ``podle.wireless.status`` offline. Never touches USB.
+"""A fake RF receiver, for tests of ``podle.wireless.status`` and the cooling dry run. Never touches USB.
 
-``encode_record``/``encode_reply`` lay out status bytes the way the receiver answers, so tests and
-replays can build replies from readable values. ``FakeRx`` answers status reads with them: it
+``encode_record``/``encode_reply`` lay out status bytes the way the receiver answers, so replies
+can be built from readable values. ``FakeRx`` answers status reads with them: it
 advances each device's clock as fake time moves, and can be told to freeze, reset or corrupt what
 it answers. It models the receiver only; no request packet is built anywhere.
 """

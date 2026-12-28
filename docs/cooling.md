@@ -111,7 +111,7 @@ The adapter withholds a reading for another chip, sensor or unit, an invalid or 
 ## Replay in the control site
 `illuminate serve --cooling-replay demo` (or a path to a trace file) shows the policy replaying a trace in the site's Cooling panel and in the `cooling` block of `GET /api/state`, looping one row a second.
 It is display only: the replay is never attached to the engine or an output, and there is no cooling endpoint that accepts a change.
-Without the flag (or a dry run of `--cooling`) the block reads `{"source": "none", "state": "disabled"}`.
+With neither this flag nor `--cooling fixed-full`, the block reads `{"source": "none", "state": "disabled"}`.
 The trace format is in the docstring of `src/podle/cooling/replay.py`.
 
 ## The pump command block
