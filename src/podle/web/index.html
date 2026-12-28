@@ -69,8 +69,8 @@
     </div>
     <p class="text-xs font-mono text-warning mt-2 empty:hidden" id="unavailable" role="status"></p>
 
-    <!-- Cooling, read-only, from GET /api/state's "cooling". Only a replayed trace is ever shown
-         (`illuminate serve --cooling-replay`); L-Connect still drives the real fans and pump. -->
+    <!-- Cooling, read-only, from GET /api/state's "cooling": a replayed trace (`--cooling-replay`) or a
+         dry run (`--dry-run --cooling fixed-full`). L-Connect still drives the real fans and pump. -->
     <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 mt-10 mb-5">
       <h2 class="font-display tracking-[0.25em] uppercase text-secondary">Cooling</h2>
       <span class="text-xs font-mono opacity-50" id="cooling-source">L-Connect drives fans and pump</span>
@@ -927,9 +927,9 @@
     if (files.length) upload(files);
   });
 
-  // Cooling is shown, never controlled from here: the policy only replays a trace.
+  // Cooling is shown, never controlled from here.
   const COOLING_BADGE = {
-    ok: "badge-success", warming: "badge-info", fault: "badge-error", unverified: "badge-warning", disabled: "badge-ghost",
+    starting: "badge-info", ok: "badge-success", warming: "badge-info", fault: "badge-error", unverified: "badge-warning", disabled: "badge-ghost",
   };
   const PUMP_RPM = { 0: 3200, 45: 3100, 90: 3000 };  // H2S pump codes the policy may ask for
   const ageText = (s) => (s === null || s === undefined ? "" : ` · ${s.toFixed(1)} s old`);
@@ -941,24 +941,26 @@
   }
   function showCooling(c) {
     c = c || { source: "none", state: "disabled" };
-    const replay = c.source === "replay";
-    $("cooling-source").textContent = replay
+    const shown = c.source === "replay" || c.source === "dry-run";
+    $("cooling-source").textContent = c.source === "replay"
       ? `replay of "${c.trace}" · second ${c.index + 1} of ${c.length} · shown only, nothing is sent`
+      : c.source === "dry-run" ? `${c.mode} dry run · simulated readings, nothing is sent`
       : "L-Connect drives fans and pump";
     $("cooling-state").textContent = c.state;
     $("cooling-state").className = "badge badge-sm font-mono " + (COOLING_BADGE[c.state] || "badge-ghost");
-    $("cooling-cpu").hidden = $("cooling-water").hidden = !replay;
+    $("cooling-cpu").hidden = !shown || !c.cpu;  // full speed uses no CPU temperature
+    $("cooling-water").hidden = !shown || !c.water;
     $("cooling-targets").replaceChildren();
     $("cooling-faults").textContent = "";
-    if (!replay) return;
-    $("cooling-cpu").textContent = c.cpu.value === null
+    if (!shown) return;
+    if (c.cpu) $("cooling-cpu").textContent = c.cpu.value === null
       ? `CPU unavailable${c.cpu.fault ? ` (${c.cpu.fault})` : ""}`
       : `CPU ${c.cpu.value.toFixed(1)} °C${ageText(c.cpu.age_s)}`;
-    $("cooling-water").textContent = c.water.value === null
+    if (c.water) $("cooling-water").textContent = c.water.value === null
       ? "water unavailable" : `water ${c.water.value.toFixed(1)} °C${ageText(c.water.age_s)}`;
     for (const t of c.targets) {
       const card = document.createElement("div");
-      card.className = "rounded-box bg-base-300/50 px-3 py-2 font-mono text-xs grid gap-1";
+      card.className = "rounded-box bg-base-300/50 px-3 py-2 font-mono text-xs grid content-start gap-1";
       line(card, t.name, "text-secondary");
       const value = t.kind === "pump" ? t.code : t.duty;
       line(card, value === null ? `not written: ${c.state === "disabled" ? "disabled" : "unverified"}`
@@ -968,7 +970,7 @@
       $("cooling-targets").append(card);
     }
     $("cooling-faults").textContent = c.faults.length
-      ? `Latched: ${c.faults.join(" · ")}. Full speed on verified targets until an explicit reset.` : "";
+      ? `Latched: ${c.faults.join(" · ")}. Full speed on verified targets until an explicit reset.` : c.error || "";
   }
 
   async function loadProfiles() {

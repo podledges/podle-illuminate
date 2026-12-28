@@ -12,13 +12,20 @@
 # The wait ends when the server process dies. Until the server's id is published, `done` stands
 # in for it, and the parent's death is the last resort - and even then only once no server of
 # ours is running, because an orphaned server still owns the dongle.
+#
+# With -HeartbeatPath, a server that is alive but no longer proves it is cooling is ended too. Its
+# cooling loop moves that file once a second; when the file stops moving, the server is killed and
+# L-Connect takes the fans and pump back. This helper never writes to the dongle itself: WinUSB
+# gives it to one process at a time, so while a hung server holds it nobody else can, and once the
+# server is gone L-Connect is the better owner.
 param(
     [Parameter(Mandatory = $true)][string]$ReadyPath,
     [Parameter(Mandatory = $true)][string]$FailurePath,
     [Parameter(Mandatory = $true)][string]$ServePidPath,
     [Parameter(Mandatory = $true)][string]$DonePath,
     [Parameter(Mandatory = $true)][string]$RestoredPath,
-    [Parameter(Mandatory = $true)][int]$ParentPid
+    [Parameter(Mandatory = $true)][int]$ParentPid,
+    [string]$HeartbeatPath = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -34,6 +41,19 @@ function Test-OurServeRunning {
         } catch { }
     }
     return $false
+}
+
+# Counted in polls (200 ms each) rather than by the clock, so time asleep is not silence.
+$HeartbeatQuietPolls = 50
+
+# The server and every Python under it: `illuminate.exe` starts the venv's python.exe, which starts the
+# real one. That last one holds the dongle, and could outlive the others if it is stuck in a USB call.
+function Get-ServeFamily([int]$Id) {
+    $Id
+    foreach ($child in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue `
+                         -Filter "ParentProcessId = $Id AND Name LIKE 'python%'")) {
+        Get-ServeFamily ([int]$child.ProcessId)
+    }
 }
 
 $podleWatcher = $false
@@ -83,7 +103,25 @@ try {
     }
     New-Item -ItemType File -Path $ReadyPath -ErrorAction SilentlyContinue | Out-Null
     $servePid = 0
+    $beat = $null
+    $quiet = 0
     while ($true) {
+        if ($HeartbeatPath -and $servePid -ne 0) {  # no file yet is silence too: it hung on the way up
+            $latest = Get-Content -LiteralPath $HeartbeatPath -Raw -ErrorAction SilentlyContinue
+            if ($latest -ne $beat) { $beat = $latest; $quiet = 0 } else { $quiet++ }
+            if ($quiet -ge $HeartbeatQuietPolls) {
+                # No time limit: L-Connect must not start while any of them may hold the dongle.
+                $family = @(Get-ServeFamily $servePid)
+                while ($family = @($family | Where-Object {
+                            Get-Process -Id $_ -ErrorAction SilentlyContinue })) {
+                    foreach ($member in $family) {
+                        Stop-Process -Id $member -Force -ErrorAction SilentlyContinue
+                    }
+                    Start-Sleep -Milliseconds 200
+                }
+                break
+            }
+        }
         if ($servePid -eq 0 -and (Test-Path -LiteralPath $ServePidPath)) {
             $raw = Get-Content -LiteralPath $ServePidPath -Raw -ErrorAction SilentlyContinue
             if ($raw) { [void][int]::TryParse($raw.Trim(), [ref]$servePid) }

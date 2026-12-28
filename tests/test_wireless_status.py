@@ -22,11 +22,20 @@ from podle.wireless.status import (
     check_bindings,
     parse_record,
     parse_reply,
+    status_request,
 )
 
 PUMP = "12:0e:e4:e5:66:e1"
 BOTTOM = "78:f3:ae:72:ab:3c"
 REAR = "c5:94:53:62:32:e1"
+
+
+def test_the_status_request_is_what_l_connect_sends_without_fan_sync():
+    assert status_request(1) == bytes([0x10, 1]) + bytes(62)
+    assert status_request(3)[:4] == bytes([0x10, 3, 0, 0])
+    for pages in (0, 4):
+        with pytest.raises(ValueError):
+            status_request(pages)
 
 
 def topology(devices=None) -> Topology:

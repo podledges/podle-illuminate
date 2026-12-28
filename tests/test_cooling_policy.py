@@ -148,6 +148,23 @@ def test_fixed_full_is_255_and_pump_code_0_whatever_the_temperature():
     assert all(v == FULL_DUTY for v in d.fans.values()) and d.pump == PUMP_FULL
 
 
+@pytest.mark.parametrize("over", [{"cpu": None}, {"cpu": Timestamped(math.nan, 0)}])
+def test_fixed_full_needs_no_cpu_temperature(over):
+    d = Rig(config(mode="fixed-full")).run(5, **over)
+    assert d.state == "ok" and d.faults == ()
+    assert_full(d)
+
+
+def test_fixed_full_still_faults_on_what_it_does_depend_on():
+    r = Rig(config(mode="fixed-full"))
+    r.run(5)
+    d = r.tick(water=None)
+    assert d.state == "fault" and "missing:water" in d.faults
+    assert_full(d)
+    assert r.tick(verified=ALL - {BOTTOM}).fans[BOTTOM] is None
+    assert not r.tick(owner=False).writes
+
+
 def test_nothing_drops_before_three_valid_samples():
     r = Rig()
     r.cpu, r.water = 30, 25

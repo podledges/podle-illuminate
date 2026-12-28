@@ -51,6 +51,56 @@ def test_guard_rejects_non_effect_packets(pkt, err):
         check_effect_packet(pkt)
 
 
+def test_a_payloads_later_packets_need_its_accepted_first_one():
+    """Only packet 0 names its command, so packets 1..3 alone could carry the tail of a refused one."""
+    first, *rest = plan().steps[0].usb_packets
+    t = DryRunTransport()
+    t.open()
+    for orphan in rest:
+        with pytest.raises(PermissionError, match="does not continue"):
+            t.write(orphan)
+    fan = bytes([0x10, 0, 8, 1, 0x12, 0x10]) + bytes(58)
+    t.write(first)
+    with pytest.raises(PermissionError, match="0x12 0x10"):
+        t.write(fan)
+    with pytest.raises(PermissionError, match="does not continue"):
+        t.write(rest[0])
+    t.write(first)
+    with pytest.raises(PermissionError, match="does not continue"):
+        t.write(rest[1])  # skips one
+    t.write(first)
+    with pytest.raises(PermissionError, match="does not continue"):
+        t.write(rest[0][:3] + b"\x07" + rest[0][4:])  # another device's rx
+    for p in (first, first, *rest):  # an abandoned payload may be started again
+        t.write(p)
+
+
+class FakeUsbDevice:
+    def __init__(self, fail_at=None):
+        self.sent, self.fail_at = [], fail_at
+
+    def write(self, endpoint, packet, timeout):
+        if len(self.sent) == self.fail_at:
+            self.fail_at = None
+            raise OSError("timeout")
+        self.sent.append(bytes(packet))
+        return len(packet)
+
+
+def test_a_usb_payload_with_a_failed_packet_is_not_continued():
+    packets_ = plan().steps[0].usb_packets
+    t = UsbTransport()
+    t._dev = FakeUsbDevice(fail_at=1)
+    t.write(packets_[0])
+    with pytest.raises(OSError):
+        t.write(packets_[1])
+    with pytest.raises(PermissionError, match="does not continue"):
+        t.write(packets_[2])
+    for p in packets_:
+        t.write(p)
+    assert t._dev.sent == [packets_[0], *packets_]
+
+
 def test_usb_transport_refuses_while_lconnect_runs(monkeypatch):
     import podle.wireless.transport as tr
 

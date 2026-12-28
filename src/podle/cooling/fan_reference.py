@@ -16,9 +16,9 @@ inventory, and at least two different duties, so the duty bytes are shown to be 
 move. The map is bound to the inventory's topology fingerprint; any re-binding makes it stale.
 
 ``encode_dry_run`` puts a typed ``FanDuty`` into a proven envelope and validates the result byte by
-byte against it. Its result has no route to a transport: this module imports none, the transport
-guard refuses ``0x12 0x10`` outright, and no CLI command reaches it. A live sender is a separate,
-later change. See ``docs/cooling.md``.
+byte against it. This module imports no transport; only the dry-run one records its commands, and the
+USB one refuses them all. ``require_live`` is the other lock: it passes only maps in
+``APPROVED_MAPS``, which is empty until a real capture is approved. See ``docs/cooling.md``.
 """
 
 from __future__ import annotations
@@ -46,6 +46,10 @@ MIN_CAPTURES = 2
 MIN_DUTIES = 2  # distinct duties a group must be seen at
 MAX_CAPTURE_PACKETS = 65536
 SCHEMA = 1
+
+# Digests of the maps that may drive real fans. Empty: no supervised capture of this PC exists yet.
+# The synthetic test fixture's digest must never be added.
+APPROVED_MAPS: frozenset[str] = frozenset()
 
 
 class ReferenceError(ValueError):
@@ -237,6 +241,7 @@ class GroupReference:
 @dataclass(frozen=True)
 class ReferenceMap:
     topology: str
+    evidence: str  # hash of every captured packet, so two maps from different captures never match
     captures: tuple[str, ...]
     groups: tuple[GroupReference, ...]
 
@@ -246,10 +251,29 @@ class ReferenceMap:
                 return g
         raise ReferenceError(f"{mac} has no proven reference")
 
+    @property
+    def digest(self) -> str:
+        """What a live approval names: the captures, the topology and every group's exact envelope."""
+        body = [self.evidence, self.topology, *(f"{g.mac} {g.envelope.key().hex()}" for g in self.groups)]
+        return hashlib.sha256("\n".join(body).encode()).hexdigest()
+
+    def check_payload(self, payload: bytes, channel: int, rx_type: int) -> None:
+        """``ReferenceError`` unless this is one of our proven envelopes, with an allowed duty."""
+        validate(payload, channel, rx_type, self.group(_mac(payload[2:8])))
+
     def check_current(self, snap: Snapshot) -> None:
         """``StaleMapError`` unless ``snap`` is the topology this map was proven against."""
         if topology(snap) != self.topology:
             raise StaleMapError("the bindings changed since the reference captures; capture again before trusting any slot")
+
+
+def require_live(ref_map: ReferenceMap) -> None:
+    """``ReferenceError`` unless this exact map was approved for real fans. None is yet."""
+    if ref_map.digest not in APPROVED_MAPS:
+        raise ReferenceError(
+            f"fan reference map {ref_map.digest[:12]} is not approved for real fans: live cooling stays "
+            "locked until a supervised capture of this PC is reviewed (docs/cooling.md)"
+        )
 
 
 def compare(captures: tuple[Capture, ...], snap: Snapshot) -> ReferenceMap:
@@ -297,7 +321,8 @@ def compare(captures: tuple[Capture, ...], snap: Snapshot) -> ReferenceMap:
             raise ReferenceError(f"{mac} and {slots[slot]} share slot {slot}")
         slots[slot] = mac
         out.append(GroupReference(mac, s["env"], tuple(sorted(s["duties"])), s["writes"]))
-    return ReferenceMap(topology(snap), tuple(c.name for c in captures), tuple(out))
+    evidence = hashlib.sha256(b"".join(p for c in captures for p in c.packets)).hexdigest()
+    return ReferenceMap(topology(snap), evidence, tuple(c.name for c in captures), tuple(out))
 
 
 def _diff(a: Envelope, b: Envelope) -> str:

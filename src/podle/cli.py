@@ -6,6 +6,7 @@ import argparse
 import sys
 import time
 import webbrowser
+from pathlib import Path
 
 from podle.config import list_profiles, load_devices, load_profile
 from podle.engine import Engine
@@ -366,6 +367,39 @@ def cmd_screens_show(args) -> int:
     return 1 if failed else 0
 
 
+def _cooling_refusal(args) -> str | None:
+    """Why these cooling flags can't be used together, or None."""
+    if args.cooling == "disabled":
+        if args.fan_reference is not None or args.cooling_heartbeat is not None:
+            return "--fan-reference and --cooling-heartbeat only apply with --cooling fixed-full"
+        return None
+    if args.preview_only:
+        return "--cooling needs the wireless output, which --preview-only leaves out"
+    if args.no_lcd:
+        return "--cooling manages the pump speed, which --no-lcd promises to leave alone"
+    if args.cooling_replay is not None:
+        return "--cooling and --cooling-replay both fill the Cooling panel; pick one"
+    if args.fan_reference is None:
+        return "--cooling needs --fan-reference, L-Connect's captured fan commands (docs/cooling.md)"
+    return None
+
+
+def _cooling_reference(args, send: bool):
+    """The proven fan map and the inventory it belongs to. Raises before anything is opened."""
+    from podle.cooling.fan_reference import compare, load_captures, require_live
+    from podle.wireless import inventory
+
+    if args.registry == "snapshot":
+        snap = inventory.load_snapshot()
+        inventory.check_current(snap)
+    else:
+        snap = inventory.build_snapshot(inventory.read_vendor_files())
+    ref_map = compare(load_captures(args.fan_reference), snap)
+    if send:
+        require_live(ref_map)
+    return ref_map, snap
+
+
 def cmd_serve(args) -> int:
     """The control site: one engine, switch profiles and set brightness/speed live from the browser.
 
@@ -378,6 +412,17 @@ def cmd_serve(args) -> int:
 
     use_wireless = not args.preview_only
     send = use_wireless and not args.dry_run
+    refusal = _cooling_refusal(args)
+    if refusal is not None:
+        print(f"error: {refusal}", file=sys.stderr)
+        return 2
+    cooling = None
+    if args.cooling != "disabled":
+        try:
+            cooling = _cooling_reference(args, send)
+        except (OSError, ValueError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     if args.image is not None and not args.screens:
@@ -431,6 +476,16 @@ def cmd_serve(args) -> int:
                 frames_per_beat=int(w.get("frames_per_beat", 6)), watch=ctl.react.watch,
             )
             ctl.attach_wireless(wireless, targets=target_override)
+            if cooling is not None:
+                from podle.cooling.loop import CoolingLoop, simulated_receiver
+
+                ref_map, snap = cooling
+                wireless.manage_cooling(ref_map.check_payload)
+                ctl.cooling = CoolingLoop(
+                    ref_map, snap, {d.mac.lower(): d.name for d in devices}, simulated_receiver(snap),
+                    wireless.write_cooling, heartbeat=args.cooling_heartbeat,
+                )
+                ctl.engine.outputs.append(ctl.cooling)  # after the wireless output: opened last, closed first
 
         def ready():
             nonlocal phone
@@ -454,7 +509,9 @@ def cmd_serve(args) -> int:
                     print("  home assistant -> can list, play, stop and add screen media with its key")
                 if args.phone:
                     phone = _start_phone(ctl.screens)
-            if ctl.cooling is not None:
+            if cooling is not None:
+                print("  cooling  -> fixed-full, dry run against a simulated receiver; nothing reaches the fans or pump")
+            elif ctl.cooling is not None:
                 print(f"  cooling  -> replay of {ctl.cooling.name!r}, shown only; L-Connect still drives fans and pump")
             if args.open:
                 webbrowser.open(site.url)
@@ -638,6 +695,13 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--cooling-replay", metavar="TRACE",
                    help="show the cooling policy replaying a JSON trace file, or 'demo' for a built-in"
                         " one; display only - it never sends anything to fans or pump")
+    v.add_argument("--cooling", choices=("disabled", "fixed-full"), default="disabled",
+                   help="hold every fan and the pump at full speed. Only with --dry-run for now: a real run is "
+                        "refused until a supervised capture is approved (docs/cooling.md)")
+    v.add_argument("--fan-reference", type=Path, metavar="CAPTURES",
+                   help="with --cooling: the file of L-Connect's captured fan commands")
+    v.add_argument("--cooling-heartbeat", type=Path, metavar="FILE",
+                   help="with --cooling: the file that moves once a second while cooling is proven to work")
     v.set_defaults(fn=cmd_serve)
     sub.add_parser(
         "doctor",

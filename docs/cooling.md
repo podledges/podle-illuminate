@@ -1,7 +1,7 @@
-# Cooling policy (offline)
+# Cooling (not live yet)
 
 What PodleIlluminate would do with fan and pump speeds, built and tested without touching them.
-L-Connect still owns the real fans and pump: nothing here sends a packet, opens a device, or installs anything.
+L-Connect still owns the real fans and pump: a real cooling run is refused, and only a dry run works.
 Live control waits until it is proven safe on this PC: nothing yet shows what keeps it cool when no program commands the fans and pump.
 Protocol facts and limits: `data/lcd-pictures-cooling/report.md`.
 
@@ -10,11 +10,13 @@ Protocol facts and limits: `data/lcd-pictures-cooling/report.md`.
 - `src/podle/cooling/policy.py`: the pure decision. One `Sample` a second in, one `Decision` out.
 - `src/podle/cooling/sensors.py`: the CPU Tctl/Tdie adapter, and `FakeCpuFeed` to drive it.
 - `src/podle/cooling/replay.py`: runs a JSON trace through both and serves the result to the control site.
+- `src/podle/cooling/loop.py`: runs the policy once a second in a dry run of `fixed-full` (below).
 
 ## Modes
 - `disabled` (the default): decides nothing and writes nothing.
 - `fixed-full`: every fan group at duty 255 and the pump at code 0 (3200 rpm), whatever the temperatures.
   This is the first mode a supervised live trial would use.
+  It needs no CPU temperature, so a missing one is not a fault in this mode.
 - `curve`: the candidate CPU curve, never below each group's floor.
   Floors start at 255, so until a floor is qualified under load the curve changes nothing.
 
@@ -36,7 +38,7 @@ Every limit is a frozen dataclass field that can only be set more conservatively
 
 ## Faults
 Any of these latches a fault, cancels every queued decrease and asks for full speed:
-a missing, non-finite, out-of-range, future or stale CPU, coolant or tach reading;
+a missing, non-finite, out-of-range, future or stale CPU (`curve` only), coolant or tach reading;
 a zero tach; a tach under its calibrated band for 5 s; a missed deadline or time going backwards;
 a resume from sleep; a failed write; a CPU reading the sensor adapter withheld.
 
@@ -47,6 +49,38 @@ The state is then `unverified`, since guessing a slot over an uncertain link cou
 A latch holds until `reset` with a clean sample (every target verified, sole owner, link up, all inputs fresh).
 A reset lowers nothing by itself: warm-up and the 15 s hold start again.
 
+## Dry run of `fixed-full`
+```bash
+illuminate serve --dry-run --cooling fixed-full --fan-reference captures.json
+```
+`CoolingLoop` steps on its own thread: it reads the receiver's status, asks the policy, then writes the fan commands and the pump block into the dry-run transport.
+The status comes from a simulated receiver, because nothing opens the real one yet, so the readings on the site are made up.
+`--cooling` is `disabled` by default, exists only on `serve`, and no request to the site can change it.
+It refuses `--no-lcd`, `--preview-only`, `--cooling-replay`, and a profile whose `[lcd]` sets a `pump_code`.
+
+- A fan command is written only when the group reports a duty more than 5 counts off, as L-Connect does; the pump block goes out every step.
+- Cooling goes ahead of lighting: an upload steps aside between devices (`src/podle/wireless/dongle_lock.py`), so cooling waits for one device at most.
+  Whether that fits the 2 s deadline on the real dongle is still to be measured.
+- A paused or failed lighting run doesn't stop cooling.
+
+### What keeps a real run locked
+Each of these refuses on its own:
+- `fan_reference.require_live` passes only a map whose digest is in `APPROVED_MAPS`, which is empty. The digest covers the captured packets, so the synthetic fixture can't pass for a real capture.
+- `UsbTransport.write_fan` always refuses, and its `write` still refuses `0x12 0x10`, including a payload's later packets sent without an accepted first one.
+
+### The safety net
+The run's owner must be able to die, hang or lose the link without leaving the PC on an old fan speed.
+The loop moves a heartbeat file (`--cooling-heartbeat`) once a second, but only after a step that verified every target and wrote what was due.
+`scripts/lconnect-handoff.ps1 -HeartbeatPath` watches it: after about 10 s without a beat, or without the file ever appearing, it ends the server, waits until every process of it is gone, and starts L-Connect again.
+It starts L-Connect rather than writing full speed itself, because it can't: WinUSB gives the dongle to [one application at a time](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-considerations), so a hung server keeps everyone else out, and once it is gone L-Connect can take over directly.
+Until L-Connect is back, the devices are expected to hold the last speed written, which in this mode is full; that hold has not been measured.
+After a sleep the targets are no longer verified, so the beats stop and L-Connect takes over.
+There is no protection while the helper itself is dead; L-Connect's services start again at the next boot.
+`scripts/lights.ps1` doesn't pass a heartbeat yet: that belongs to the change that unlocks real runs.
+
+### Before it can go live
+A supervised capture from this PC, its digest in `APPROVED_MAPS`, a transport for the RX dongle, a real `write_fan`, and the `lights.ps1` flag.
+
 ## CPU temperature
 The policy accepts only `AMD Ryzen 7 9800X3D` / `CPU (Tctl/Tdie)` in C, the reading L-Connect uses on this PC.
 Windows gives a standard user no such value, so a real feed needs a separately approved, read-only collector; none is installed or provisioned here.
@@ -55,7 +89,7 @@ The adapter withholds a reading for another chip, sensor or unit, an invalid or 
 ## Replay in the control site
 `illuminate serve --cooling-replay demo` (or a path to a trace file) shows the policy replaying a trace in the site's Cooling panel and in the `cooling` block of `GET /api/state`, looping one row a second.
 It is display only: the replay is never attached to the engine or an output, and there is no cooling endpoint that accepts a change.
-Without the flag the block reads `{"source": "none", "state": "disabled"}`.
+Without the flag (or a dry run of `--cooling`) the block reads `{"source": "none", "state": "disabled"}`.
 The trace format is in the docstring of `src/podle/cooling/replay.py`.
 
 ## The pump command block
@@ -67,7 +101,7 @@ The pump speed comes from exactly one source:
   A managed pump gets its block even without `[lcd]`, on the default display (design 0, white, 100 brightness, 2 s).
 - `--no-lcd`: no block at all, so the pump speed really is left alone.
 Refused, so nothing can quietly fight over the pump: a second owner, in the same output or another one; an `[lcd]` `pump_code` while the pump is managed, or managing while the profile sets one; `[lcd]` settings or a managed pump under `--no-lcd`; a retarget that stops sending a managed pump's block; and any code above `MAX_SAFE_PUMP_CODE` (330), checked by the settings, the builder and again by the transport.
-Nothing calls the managed path yet: it is built and tested offline only.
+Only a `--cooling` dry run uses the managed path.
 
 ## Fan reference and dry-run encoder
 L-Connect sets fan speed with `0x12 0x10`, which is also its binding command: target MAC, master, rx, channel, a one-based slot (0 unbinds) and four duties.
@@ -77,7 +111,8 @@ The slot is a counter over L-Connect's whole device list, non-fans included, so 
   Per bound fan group it requires every byte but the four duties, plus the USB route, to be identical in every write; four equal duties that are neither 0 nor 6; a nonzero slot no other group uses; the inventory's route; and at least two captures with two different duties.
   The resulting map is tied to a fingerprint of every binding in saved order, so any re-binding or reorder makes it stale.
 - `encode_dry_run(map, snapshot, group, FanDuty(counts))` fills a proven envelope's duties and validates the result byte for byte against it.
-  It is dry run only: the module imports no transport, nothing in the product imports it, there is no CLI flag for it, and the transport guard still refuses every `0x12 0x10`.
+  The module imports no transport; only the dry-run transport records its commands, after checking them against the proven envelopes again.
 Capture file format: the docstring of `load_captures`.
 `tests/fixtures/fan-reference/synthetic.json` is synthetic, built from the inventory fixture with the plan's candidate slots 2/3/5; it tests the comparator and proves nothing about the real fans.
+Those slots are already out of date: by 2026-12-28 L-Connect had saved the pump first, which would make its counter 3/4/6.
 No real capture exists yet; taking one is a separate, supervised step with L-Connect alone on the sender.

@@ -327,8 +327,8 @@ class Controller:
         self.wireless = None
         self.screens = None  # podle.outputs.tl_lcd.ScreenManager: the screens, apart from the engine
         self._wireless_targets: list[str] | None = None
-        # A read-only cooling view for the site (``podle.cooling.replay.ReplayView``). It is never
-        # given to the engine or an output, so nothing it decides can reach a fan or the pump.
+        # What the site's Cooling panel shows: a ``podle.cooling.replay.ReplayView`` or, on a dry run,
+        # the ``podle.cooling.loop.CoolingLoop``. Read-only from here: no request can change cooling.
         self.cooling = None
         self.lcd = lcd
         self.profile: Profile | None = None
