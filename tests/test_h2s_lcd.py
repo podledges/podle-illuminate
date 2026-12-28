@@ -874,6 +874,7 @@ const bytes = fs.readFileSync(pickedPath);
     for (const c of root.children || []) { if (pred(c)) out.push(c); walk(c, pred, out); }
     return out;
   };
+  const picked = () => walk(element("screens"), n => n.tag === "input" && n.checked)[0]?.value || "";
   const wait = async pred => {
     for (let i = 0; i < 200 && !pred(); i++) await new Promise(r => setTimeout(r, 20));
   };
@@ -923,10 +924,13 @@ const bytes = fs.readFileSync(pickedPath);
   await wait(() => element("note").textContent.startsWith("Added"));
   releaseState();
   await wait(() => loadDone);
+  for (const fn of listeners.visibilitychange || []) fn();
   await wait(() => element("preview").hidden === false && element("mode").textContent !== "not connected");
   await element("show").onclick();
   console.log(JSON.stringify({
     shown,
+    picked: picked(),
+    shape: element("face").dataset.shape,
     note: element("note").textContent,
     error: element("error").textContent,
   }));
@@ -964,6 +968,8 @@ def test_the_phone_page_keeps_a_file_pick_across_visibility_reconnect(tmp_path):
     assert shown["note"] == "Dry run: would show on CPU cooler."
     assert shown["shown"] == picked_id
     assert shown["shown"] != saved["id"]
+    assert shown["picked"] == cooler.serial
+    assert shown["shape"] == "square"
     assert cooler_image == picked_id
 
 
