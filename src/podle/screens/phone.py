@@ -157,7 +157,7 @@ const api = (path, opt) => reach(path, opt).then(async r => {
   return t;
 });
 const fit = () => ({x:0,y:0,zoom:1,rotate:0});
-const state = { screens: [], sending: false, lost: false, unsaved: false, showingHint: false, image: null, placement: fit(), dragging: null };
+const state = { screens: [], lost: false, unsaved: false, showingHint: false, image: null, placement: fit(), dragging: null };
 const $ = id => document.getElementById(id);
 const serial = () => document.querySelector("#screens input:checked")?.value || "";
 const currentScreen = () => state.screens.find(s => s.serial === serial()) || null;
@@ -211,9 +211,14 @@ function applyScreenMeta(screen) {
     $("mode").textContent = prefix + "live";
   }
 }
+function targetScreen(screens) {
+  const target = new URLSearchParams(location.search).get("target");
+  const matched = target && screens.find(s => s.kind === target);
+  return { screen: matched || screens[0] || null, missing: Boolean(target && !matched) };
+}
 // The screens as rows: the pale one is picked, and each says what it is doing.
 function listScreens(wanted) {
-  const picked = wanted || serial() || state.screens[0]?.serial;
+  const picked = wanted || serial() || targetScreen(state.screens).screen?.serial;
   $("screens").replaceChildren($("screens").firstElementChild, ...state.screens.map(s => {
     const row = document.createElement("label");
     const pick = Object.assign(document.createElement("input"), { type: "radio", name: "serial", value: s.serial, className: "sr" });
@@ -245,6 +250,7 @@ function percent() {
   $("zoom").setAttribute("aria-valuetext", $("zoom-out").textContent);
 }
 let previewUrl = null, previewBusy = false, previewDirty = false, previewSeq = 0;
+const recover = () => state.lost ? ask().then(ready).catch(() => {}) : Promise.resolve();
 async function fetchPreview() {
   ready();
   const seq = ++previewSeq;
@@ -252,12 +258,15 @@ async function fetchPreview() {
     if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
     $("preview").hidden = true;
     $("empty").hidden = false;
+    await recover();
     return;
   }
   const r = await reach("preview?" + qs());
   if (!r.ok) {
     if (seq !== previewSeq) return;
-    throw new Error((await r.json()).error || "preview failed");
+    const err = (await r.json()).error || "preview failed";
+    await recover();
+    throw new Error(err);
   }
   const blob = await r.blob();
   if (seq !== previewSeq) return;
@@ -267,6 +276,7 @@ async function fetchPreview() {
   $("preview").src = url;
   $("preview").hidden = false;
   $("empty").hidden = true;
+  await recover();
 }
 async function refreshPreview() {
   if (previewBusy) { previewDirty = true; return; }
@@ -289,23 +299,15 @@ async function ask(wanted) {
 function adoptState(data, wanted) {
   if (state.lost) { state.lost = false; say(""); }  // the PC is back
   state.screens = data.screens;
-  state.sending = data.sending;
   listScreens(wanted);
   applyScreenMeta(currentScreen());
 }
 async function load() {
   const data = await api("state");
-  const target = new URLSearchParams(location.search).get("target");
-  let initial = data.screens[0] || null;
-  let missingTarget = false;
-  if (target) {
-    const matched = data.screens.find(s => s.kind === target);
-    if (matched) initial = matched;
-    else missingTarget = true;
-  }
+  const { screen: initial, missing } = targetScreen(data.screens);
   adoptState(data, initial && initial.serial);
   adopt(initial);
-  if (missingTarget) say("Requested screen target is not configured on this PC.");
+  if (missing) say("Requested screen target is not configured on this PC.");
   await refreshPreview();
 }
 $("zoom").addEventListener("input", () => {
@@ -332,7 +334,7 @@ $("file").onchange = async () => {
       method: "POST", body: file, headers: {"Content-Type": file.type || "application/octet-stream"},
     });
     const body = await r.json();
-    if (!r.ok) throw new Error(body.error || "upload failed");
+    if (!r.ok) { await recover(); throw new Error(body.error || "upload failed"); }
     if (state.lost) await ask();
     state.image = body.picture.id;
     state.unsaved = true;
@@ -353,9 +355,12 @@ $("show").onclick = async () => {
   const body = JSON.stringify({ serial: targetSerial, image: state.image, placement: state.placement });
   const target = data => data.screens.find(x => x.serial === targetSerial);
   try {
-    const before = target(await api("state")).frames;
+    const current = await api("state");
+    if (state.lost) { adoptState(current); ready(); }
+    const before = target(current).frames;
     const next = await api("show", { method: "POST", headers: {"Content-Type": "application/json"}, body });
     adoptState(next);
+    ready();
     state.unsaved = false;
     if (!target(next).sending) {
       say("Dry run: would show on " + targetLabel + ".");
@@ -369,11 +374,13 @@ $("show").onclick = async () => {
       const screen = target(polled);
       if (screen.error) {
         adoptState(polled);
+        ready();
         say("", screen.error);
         return;
       }
       if (screen.frames > before) {
         adoptState(polled);
+        ready();
         say("Showing on " + targetLabel + ".");
         return;
       }
@@ -383,7 +390,7 @@ $("show").onclick = async () => {
 };
 $("screens").onchange = () => {
   previewSeq++;
-  $("error").textContent = "";
+  if (!state.lost) $("error").textContent = "";
   const s = currentScreen();
   applyScreenMeta(s);
   if (!state.unsaved) adopt(s);
@@ -416,7 +423,9 @@ face.addEventListener("keydown", ev => {
   const step = ev.shiftKey ? 0.1 : 0.02;
   move(state.placement.x + KEYS[ev.key][0] * step, state.placement.y + KEYS[ev.key][1] * step);
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) ask().then(ready).catch(fail("The PC refused.")); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) (state.screens.length ? ask().then(ready) : load()).catch(fail("The PC refused."));
+});
 load().catch(fail("The PC refused."));
 </script>
 </body>

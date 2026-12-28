@@ -688,6 +688,131 @@ def test_the_phone_page_reports_what_the_cooler_did_with_each_show(tmp_path):
     assert sent == {"note": "Showing on CPU cooler.", "error": ""}
 
 
+_PHONE_RECOVERY_RUNNER = r"""
+const vm = require("node:vm");
+const base = process.argv[1];
+const mode = process.argv[2];
+(async () => {
+  const html = await (await fetch(base)).text();
+  const elements = {};
+  const listeners = {};
+  const makeNode = tag => ({
+    tag, value: "", textContent: "", className: "", checked: false, hidden: true, dataset: {}, children: [],
+    classList: { toggle() {} },
+    append(...kids) { this.children.push(...kids); },
+    replaceChildren(...kids) { this.children = kids.filter(Boolean); },
+    addEventListener() {}, setAttribute() {},
+  });
+  const element = id => elements[id] ||= Object.assign(makeNode("div"), {
+    firstElementChild: makeNode("legend"),
+  });
+  const walk = (root, pred, out = []) => {
+    for (const c of root.children || []) { if (pred(c)) out.push(c); walk(c, pred, out); }
+    return out;
+  };
+  const states = () => walk(element("screens"), n => n.className === "state").map(n => n.textContent);
+  const picked = () => walk(element("screens"), n => n.tag === "input" && n.checked)[0]?.value || "";
+  const wait = async pred => {
+    for (let i = 0; i < 200 && !pred(); i++) await new Promise(r => setTimeout(r, 20));
+  };
+  let offline = mode === "initial-offline";
+  const doc = {
+    hidden: false,
+    getElementById: element,
+    createElement: makeNode,
+    addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+    querySelector: sel => sel === "#screens input:checked"
+      ? walk(element("screens"), n => n.tag === "input" && n.checked)[0] || null : null,
+    querySelectorAll: sel => sel === "#screens .state"
+      ? walk(element("screens"), n => n.className === "state") : [],
+  };
+  const context = {
+    document: doc,
+    location: { search: "?target=h2s" },
+    fetch: (path, options) => offline ? Promise.reject(new TypeError("offline")) : fetch(new URL(path, base), options),
+    URL: { createObjectURL: () => "blob:preview", revokeObjectURL() {} },
+    URLSearchParams, setTimeout,
+  };
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+  if (mode === "preview-recovery") {
+    await wait(() => element("preview").hidden === false);
+    offline = true;
+    element("rotate").onclick();
+    await wait(() => element("mode").textContent === "not connected");
+    const dropped = { mode: element("mode").textContent, states: states(), error: element("error").textContent };
+    offline = false;
+    element("rotate").onclick();
+    await wait(() => element("mode").textContent !== "not connected" && element("error").textContent === "");
+    const recovered = { mode: element("mode").textContent, states: states(), error: element("error").textContent };
+    console.log(JSON.stringify({ dropped, recovered }));
+  } else {
+    await wait(() => element("mode").textContent === "not connected");
+    const dropped = { mode: element("mode").textContent, picked: picked(), error: element("error").textContent };
+    offline = false;
+    for (const fn of listeners.visibilitychange || []) fn();
+    await wait(() => element("preview").hidden === false && element("mode").textContent !== "not connected");
+    const recovered = {
+      mode: element("mode").textContent,
+      picked: picked(),
+      shape: element("face").dataset.shape,
+      previewHidden: element("preview").hidden,
+      error: element("error").textContent,
+    };
+    console.log(JSON.stringify({ dropped, recovered }));
+  }
+})();
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the phone page's script")
+def test_the_phone_page_recovers_from_network_loss_on_preview_and_visibility(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    pic = lib.add(_quadrant_png(), "still.png")
+    fan = Screen("E6920940141F0866", "rear LCD", index=1)
+    cooler = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=2, kind="h2s", usb_serial="PIN1")
+    mgr = ScreenManager([fan, cooler], send=False, h2s_transport_factory=DryRunH2STransport, library=lib)
+    mgr.set_pick(cooler.serial, pic["id"])
+    mgr.start()
+    srv = PhoneServer(mgr, "secret", "127.0.0.1", port=0)
+    srv.open()
+    try:
+        preview_out = subprocess.run(
+            ["node", "-e", _PHONE_RECOVERY_RUNNER, srv.url, "preview-recovery"],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        initial_out = subprocess.run(
+            ["node", "-e", _PHONE_RECOVERY_RUNNER, srv.url, "initial-offline"],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+    finally:
+        srv.close()
+        mgr.close()
+
+    preview_res = json.loads(preview_out.stdout)
+    assert preview_res["dropped"] == {
+        "mode": "not connected",
+        "states": ["unknown", "unknown"],
+        "error": "No answer from the PC.",
+    }
+    assert preview_res["recovered"]["mode"] == "square 480x480 - dry run - nothing is sent"
+    assert preview_res["recovered"]["states"] == ["no picture", "stopped"]
+    assert preview_res["recovered"]["error"] == ""
+
+    initial_res = json.loads(initial_out.stdout)
+    assert initial_res["dropped"] == {
+        "mode": "not connected",
+        "picked": "",
+        "error": "No answer from the PC.",
+    }
+    assert initial_res["recovered"] == {
+        "mode": "square 480x480 - dry run - nothing is sent",
+        "picked": cooler.serial,
+        "shape": "square",
+        "previewHidden": False,
+        "error": "",
+    }
+
+
 def test_h2s_frame_builder_has_no_memory_growth_across_repeated_frames():
     builder = H2SFrameBuilder()
     jpg_a = _make_jpeg(color=(255, 158, 216))
