@@ -82,7 +82,8 @@ With `--registry snapshot`, L-Connect's saved list is checked too when it is the
 
 ### What keeps a real run locked
 Each of these refuses on its own:
-- `fan_reference.require_live` passes only a map whose digest is in `APPROVED_MAPS`, which is empty. The digest covers the captured packets, so the synthetic fixture can't pass for a real capture.
+- `fan_reference.require_live` passes only a map whose digest is in `APPROVED_MAPS`, which is empty.
+  The digest covers the captured packets, so the synthetic fixture can't pass for a real capture.
 - `UsbTransport.write_fan` always refuses, and its `write` still refuses `0x12 0x10`, including a payload's later packets sent without an accepted first one.
 
 ### The safety net

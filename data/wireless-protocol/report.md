@@ -2,6 +2,17 @@
 
 Findings about how L-Connect 3 (v2.1.29) drives the wireless devices. Newest first.
 
+## 2026-12-28: checks before building the cooling dry run (nothing was sent)
+Read from the decompiled `slv3.dll` 1.5.0.146 and L-Connect's saved files.
+- Pump code 0 is full speed: `RFController.SetH2SAioPumpSpeed` maps 3200 rpm to `90 - 200 * 0.45 = 0` and 1600 rpm to 1590.
+- The status request is `[0x10, pages, 0, 0]` padded to 64 bytes, sent to the RX dongle; bytes 2-3 carry a fan speed only with motherboard sync on (`MasterDevice.GetDev`).
+  The reply is read in pieces of up to 64 bytes, 434 bytes per page.
+- **The fan slot moves with L-Connect's saved order.**
+  `MasterDevice.SyncPwm` counts every bound device in list order.
+  `savedDevices.config` now lists the pump first (pump, GPU Strimer, rear, side, 24-pin, bottom), which gives rear/side/bottom 3/4/6, not the 2/3/5 of the 2026-12-15 order.
+  Neither is proven; only a capture of L-Connect's own packets is.
+- WinUSB is for a device used by a single application ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-considerations)), so no watchdog can write to the dongle while a hung process holds it.
+
 ## 2026-12-25: the registry file exists only while L-Connect's device lock is on
 - `slv3\config\savedDevices.config` is written only by `RFController.LockDevice(true)` ("Lock bound devices" in L-Connect) and deleted by `LockDevice(false)`.
 - `MasterDevice` calls `LockDevice(false)` itself when its locked list holds no device on the current master.
@@ -9,16 +20,6 @@ Findings about how L-Connect 3 (v2.1.29) drives the wireless devices. Newest fir
 - The bindings survive it: L-Connect keeps driving all six devices, and only the file is gone.
 - L-Connect re-applies its whole lighting state every few seconds (`reapplyCurrentLighting`, median 5 s apart), uploading the profile's effect and then a static colour to the fan groups and pump; that alternation is what looks like two programs fighting.
 - Detail and evidence: `data/ha-control-cyberpunk-2026-12-25/report.md`.
-
-## 2026-12-28: checks before building the cooling dry run (nothing was sent)
-Read from the decompiled `slv3.dll` 1.5.0.146 and L-Connect's saved files.
-- Pump code 0 is full speed: `RFController.SetH2SAioPumpSpeed` maps 3200 rpm to `90 - 200 * 0.45 = 0` and 1600 rpm to 1590.
-- The status request is `[0x10, pages, 0, 0]` padded to 64 bytes, sent to the RX dongle; bytes 2-3 carry a fan speed only with motherboard sync on (`MasterDevice.GetDev`).
-  The reply is read in pieces of up to 64 bytes, 434 bytes per page.
-- **The fan slot moves with L-Connect's saved order.** `MasterDevice.SyncPwm` counts every bound device in list order.
-  `savedDevices.config` now lists the pump first (pump, GPU Strimer, rear, side, 24-pin, bottom), which gives rear/side/bottom 3/4/6, not the 2/3/5 of the 2026-12-15 order.
-  Neither is proven; only a capture of L-Connect's own packets is.
-- WinUSB is for a device used by a single application ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-considerations)), so no watchdog can write to the dongle while a hung process holds it.
 
 ## 2026-12-16: RX status reply parser, offline only (`src/podle/wireless/status.py`)
 - Built from `MasterDevice.RefreshList` and `GetDev`; no device was opened and no request was sent.

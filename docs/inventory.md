@@ -58,7 +58,8 @@ Per binding: MAC, master, channel, rx, their target values, `dev_type` and the `
 Strimers and the pump have no fans, even though L-Connect pads every row's per-fan arrays to four entries.
 
 `slot` keeps every index L-Connect has for the binding, side by side: its saved position, `salveIndex`, `SortIndex`, and its position and `iSort` in `BindingSet.Config`.
-They disagree on this PC (fan groups: saved order 2/3/5, `salveIndex` 0/0/5, `SortIndex` and `BindingSet` order 2/3/6), and L-Connect's fan-speed command treats slot 0 as unbind.
+In the 2026-12-15 list they disagreed (fan groups: saved order 2/3/5, `salveIndex` 0/0/5, `SortIndex` and `BindingSet` order 2/3/6), and L-Connect's fan-speed command treats slot 0 as unbind.
+The saved order has moved since (`data/wireless-protocol/report.md`, 2026-12-28).
 So the snapshot records the evidence and picks none of it; no fan slot is usable until one is proven on the hardware.
 
 `max_rpm` is the limit in L-Connect's settings for that device (rear and side 1900, bottom 2300, pump 3200 on this PC).
