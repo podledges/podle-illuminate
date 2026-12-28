@@ -33,7 +33,7 @@ In the site, under **screens**, the preview is the screen picked in the list (ro
   An upload is streamed to a temporary file, not held whole in memory.
   Each still is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
   A GIF, MP4 or MOV is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps; whatever is longer than 10 s, past the first 600 source frames, or past 32 MB of sampled JPEGs is dropped; Photo then streams those frames as ordinary `PushJpg` transfers.
-  The live CPU cooler takes stills only for now; clips on it come after the first supervised still test.
+  The CPU cooler has its own limit on clips (below).
   The upload's file name is kept only as a label in `index.json`, never as a path, and the site serves library pictures by id alone, never a filesystem path.
 - A thumbnail picks that picture for the screen, at the default fit; **×** on a thumbnail removes it, unless a screen shows it.
 - Drag the preview to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.
@@ -119,14 +119,12 @@ The preview on the phone is `GET …/preview`, drawn by the same `Card.photo` as
 **Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
 The page then waits a few seconds and says the screen is showing it, shows the screen's error, or says there is no confirmation yet.
 A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
-The live CPU cooler takes stills only for now; clips on it come after the first supervised still test.
 `--send` is still required for a live write.
 
 ## What they show
 
 - **Photo**: the chosen picture placed as picked (by default centre-cropped to a square and scaled to 400x400, or 480x480 on the CPU cooler, never stretched), with its EXIF rotation applied.
   A still is decoded once and shared by every screen showing it (the last few pictures stay decoded); a GIF, MP4 or MOV is the sampled JPEG loop, held to 8 fps so a slow write never bursts catch-up frames.
-  The live CPU cooler takes stills only for now.
   A missing or unreadable file changes no screen and says why.
 - **Identify**: a big number (its place in `devices.toml`), its label, and the last eight characters of its serial.
 - **Stats**: CPU and GPU temperature and load, refreshed at most once a second.
@@ -134,7 +132,7 @@ The live CPU cooler takes stills only for now; clips on it come after the first 
   GPU readings come from NVIDIA's `nvml.dll` and CPU load from psutil.
   CPU temperature stays `n/a`: there is no standard-user source for the real Tctl/Tdie on this PC yet, and thermal-zone or ACPI values are not substituted for it.
 
-## The protocol
+## The fan screen protocol
 
 Each frame is one `PushJpg` (command 101) bulk transfer on endpoint `0x01`, as L-Connect's `slv3.WinUsb.Send` builds it:
 
@@ -152,8 +150,10 @@ The transport decrypts the header and refuses anything that is not a whole 10240
 ## Failure isolation
 
 Each screen has its own worker thread and a latest-only slot: a newer card replaces one not yet sent, so a slow or unplugged screen holds at most one waiting frame.
-A failed open or write is shown on that screen's line in the site, closes its USB handle, and is retried after 5 s (a photo or identify frame is held for that retry, unless a newer card replaces it or Off drops it); the other screens, the lights and the engine are not involved.
-Rendering and framing reuse one canvas, one JPEG buffer and one 100 KB transfer buffer per screen.
+A failed open or write is shown on that screen's line in the site and closes its USB handle.
+On a fan screen it is retried after 5 s (a photo or identify frame is held for that retry, unless a newer card replaces it or Off drops it); the cooler is never retried (below).
+The other screens, the lights and the engine are not involved.
+Rendering and framing reuse one canvas, one JPEG buffer and one transfer buffer per screen (about 100 KB for a fan screen, 500 KB for the cooler).
 
 ## HydroShift II LCD-S cooler screen (USB 1cbe:a034)
 

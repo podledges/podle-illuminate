@@ -9,6 +9,8 @@ They run apart from the lighting engine. Each `ScreenWorker` holds a latest-only
 card replaces one not yet sent, so a slow or missing screen holds at most one frame, never queues
 work, and never touches the engine or the other screens. A failed write closes that screen's
 transport and is retried after a back-off.
+The paragraphs above describe the fan screens; `ScreenManager` also drives the cooler screen through
+`podle.outputs.h2s_lcd`, with its own live gate and no retry.
 
 `ScreenManager` owns the workers, renders the identify and stats cards (`podle.screens.render`),
 and refreshes stats at most once a second. Nothing sends unless it was built with `send=True`;

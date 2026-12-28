@@ -111,6 +111,7 @@ class H2SFrameBuilder:
         self.buffer[HEADER_BLOCK_LEN:end] = jpeg
         return view[:end]
 
+
 def check_h2s_frame(frame: bytes | bytearray | memoryview) -> None:
     """Raise unless `frame` is an exact, valid H2S media frame: the transport's last gate before USB.
 

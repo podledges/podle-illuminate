@@ -68,6 +68,8 @@ def spool(rfile, n: int):
         out.close()
         raise
     return out
+
+
 _ID = re.compile(r"^[0-9a-f]{16}\Z")
 _UNSAFE = re.compile(r"[^\w .()\-]+")
 
