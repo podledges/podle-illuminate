@@ -157,7 +157,7 @@ const api = (path, opt) => reach(path, opt).then(async r => {
   return t;
 });
 const fit = () => ({x:0,y:0,zoom:1,rotate:0});
-const state = { screens: [], lost: false, unsaved: false, showingHint: false, image: null, placement: fit(), dragging: null };
+const state = { screens: [], lost: false, unsaved: false, picking: false, showingHint: false, image: null, placement: fit(), dragging: null };
 const $ = id => document.getElementById(id);
 const serial = () => document.querySelector("#screens input:checked")?.value || "";
 const currentScreen = () => state.screens.find(s => s.serial === serial()) || null;
@@ -288,6 +288,7 @@ async function refreshPreview() {
 // A move, zoom or turn makes the last message stale, so the line goes back to the hint (an error stays until answered).
 const redraw = () => { if (!$("error").textContent) say(""); return refreshPreview().catch(fail("No preview.")); };
 function adopt(screen) {
+  if (state.unsaved) return;
   state.image = screen && screen.image || null;
   state.placement = screen && screen.image ? {...screen.placement} : fit();
   zoomed();
@@ -324,10 +325,10 @@ $("reset").onclick = () => {
   zoomed();
   redraw();
 };
+$("file").onclick = () => { state.picking = true; };
 $("file").onchange = async () => {
   const file = $("file").files[0];
-  $("file").value = "";
-  if (!file) return;
+  if (!file) { state.picking = false; return; }
   say("Adding " + file.name + " ...");
   try {
     const r = await reach("upload?name=" + encodeURIComponent(file.name), {
@@ -336,14 +337,15 @@ $("file").onchange = async () => {
     const body = await r.json();
     if (!r.ok) { await recover(); throw new Error(body.error || "upload failed"); }
     if (state.lost) await ask();
-    state.image = body.picture.id;
     state.unsaved = true;
+    state.image = body.picture.id;
     state.placement = fit();
     zoomed();
     const extra = body.picture.frames > 1 ? (" (" + body.picture.frames + " frames)") : "";
     say("Added " + body.picture.name + extra + ".");
     await refreshPreview();
   } catch (e) { fail("File not added.")(e); }
+  finally { $("file").value = ""; state.picking = false; }
 };
 let showSeq = 0;
 $("show").onclick = async () => {
@@ -393,7 +395,7 @@ $("screens").onchange = () => {
   if (!state.lost) $("error").textContent = "";
   const s = currentScreen();
   applyScreenMeta(s);
-  if (!state.unsaved) adopt(s);
+  adopt(s);
   redraw();
 };
 const face = $("face");
@@ -424,7 +426,7 @@ face.addEventListener("keydown", ev => {
   move(state.placement.x + KEYS[ev.key][0] * step, state.placement.y + KEYS[ev.key][1] * step);
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) (state.screens.length ? ask().then(ready) : load()).catch(fail("The PC refused."));
+  if (!document.hidden) (state.screens.length || state.picking || state.unsaved ? ask().then(ready) : load()).catch(fail("The PC refused."));
 });
 load().catch(fail("The PC refused."));
 </script>

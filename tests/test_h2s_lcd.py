@@ -813,6 +813,123 @@ def test_the_phone_page_recovers_from_network_loss_on_preview_and_visibility(tmp
     }
 
 
+_PHONE_PICK_RECOVERY_RUNNER = r"""
+const fs = require("node:fs");
+const vm = require("node:vm");
+const base = process.argv[1];
+const pickedPath = process.argv[2];
+const bytes = fs.readFileSync(pickedPath);
+(async () => {
+  const html = await (await fetch(base)).text();
+  const elements = {};
+  const listeners = {};
+  const makeNode = tag => ({
+    tag, value: "", textContent: "", className: "", checked: false, hidden: true, dataset: {}, children: [], files: [],
+    classList: { toggle() {} },
+    append(...kids) { this.children.push(...kids); },
+    replaceChildren(...kids) { this.children = kids.filter(Boolean); },
+    addEventListener() {}, setAttribute() {},
+  });
+  const element = id => elements[id] ||= Object.assign(makeNode("div"), {
+    firstElementChild: makeNode("legend"),
+  });
+  const walk = (root, pred, out = []) => {
+    for (const c of root.children || []) { if (pred(c)) out.push(c); walk(c, pred, out); }
+    return out;
+  };
+  const wait = async pred => {
+    for (let i = 0; i < 200 && !pred(); i++) await new Promise(r => setTimeout(r, 20));
+  };
+  let offline = true;
+  let releaseState = null;
+  const heldState = new Promise(r => { releaseState = r; });
+  let holdNextState = false;
+  let loadDone = false;
+  const doc = {
+    hidden: false,
+    getElementById: element,
+    createElement: makeNode,
+    addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+    querySelector: sel => sel === "#screens input:checked"
+      ? walk(element("screens"), n => n.tag === "input" && n.checked)[0] || null : null,
+    querySelectorAll: sel => sel === "#screens .state"
+      ? walk(element("screens"), n => n.className === "state") : [],
+  };
+  let shown = null;
+  const context = {
+    document: doc,
+    location: { search: "?target=h2s" },
+    fetch: (path, options = {}) => {
+      if (offline) return Promise.reject(new TypeError("offline"));
+      const url = new URL(path, base);
+      const leaf = url.pathname.split("/").pop();
+      if (leaf === "state" && holdNextState) {
+        holdNextState = false;
+        return heldState.then(() => fetch(url, options).then(r => { loadDone = true; return r; }));
+      }
+      if (leaf === "upload") {
+        return fetch(url, { method: "POST", body: bytes, headers: { "Content-Type": "image/png" } });
+      }
+      if (leaf === "show" && options.body) shown = JSON.parse(options.body).image;
+      return fetch(url, options);
+    },
+    URL: { createObjectURL: () => "blob:preview", revokeObjectURL() {} },
+    URLSearchParams, setTimeout,
+  };
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+  await wait(() => element("mode").textContent === "not connected");
+  element("file").files = [{ name: "picked.png", type: "image/png" }];
+  offline = false;
+  holdNextState = true;
+  for (const fn of listeners.visibilitychange || []) fn();
+  await element("file").onchange();
+  await wait(() => element("note").textContent.startsWith("Added"));
+  releaseState();
+  await wait(() => loadDone);
+  await wait(() => element("preview").hidden === false && element("mode").textContent !== "not connected");
+  await element("show").onclick();
+  console.log(JSON.stringify({
+    shown,
+    note: element("note").textContent,
+    error: element("error").textContent,
+  }));
+})();
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the phone page's script")
+def test_the_phone_page_keeps_a_file_pick_across_visibility_reconnect(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    saved = lib.add(_quadrant_png(), "still.png")
+    picked_bytes = _quadrant_png((800, 800))
+    picked_path = tmp_path / "picked.png"
+    picked_path.write_bytes(picked_bytes)
+    picked_id = hashlib.sha256(picked_bytes).hexdigest()[:16]
+    fan = Screen("E6920940141F0866", "rear LCD", index=1)
+    cooler = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=2, kind="h2s", usb_serial="PIN1")
+    mgr = ScreenManager([fan, cooler], send=False, h2s_transport_factory=DryRunH2STransport, library=lib)
+    mgr.set_pick(cooler.serial, saved["id"])
+    mgr.start()
+    srv = PhoneServer(mgr, "secret", "127.0.0.1", port=0)
+    srv.open()
+    try:
+        done = subprocess.run(
+            ["node", "-e", _PHONE_PICK_RECOVERY_RUNNER, srv.url, str(picked_path)],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+    finally:
+        cooler_image = next(s["image"] for s in mgr.state()["screens"] if s["serial"] == cooler.serial)
+        srv.close()
+        mgr.close()
+
+    shown = json.loads(done.stdout)
+    assert shown["error"] == ""
+    assert shown["note"] == "Dry run: would show on CPU cooler."
+    assert shown["shown"] == picked_id
+    assert shown["shown"] != saved["id"]
+    assert cooler_image == picked_id
+
+
 def test_h2s_frame_builder_has_no_memory_growth_across_repeated_frames():
     builder = H2SFrameBuilder()
     jpg_a = _make_jpeg(color=(255, 158, 216))
