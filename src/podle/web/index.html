@@ -970,7 +970,7 @@
       $("cooling-targets").append(card);
     }
     const latched = c.faults.length
-      ? `Latched: ${c.faults.join(" · ")}. Full speed on verified targets until an explicit reset.` : "";
+      ? `Latched: ${c.faults.join(" · ")}. Full speed on verified targets until ${c.source === "dry-run" ? "a restart" : "an explicit reset"}.` : "";
     $("cooling-faults").textContent = [latched, c.error].filter(Boolean).join(" ");
   }
 

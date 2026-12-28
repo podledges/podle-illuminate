@@ -1018,6 +1018,17 @@ test("latched cooling faults don't hide why, such as a stale fan map", async () 
   assert.match(p.elements["cooling-faults"].textContent, /identity:rear fans\..*stale fan map/);
 });
 
+test("a latched fault in a cooling dry run lasts until a restart", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: {
+    source: "dry-run", mode: "fixed-full", state: "unverified", faults: ["missed-deadline", "identity:rear fans"],
+    error: null, cpu: null, water: null, targets: [],
+  } };
+  await p.poll();
+  assert.equal(p.elements["cooling-faults"].textContent,
+    "Latched: missed-deadline · identity:rear fans. Full speed on verified targets until a restart.");
+});
+
 test("a cooling dry run says its readings are simulated, and hides the CPU it doesn't use", async () => {
   const p = await page();
   const dry = { source: "dry-run", mode: "fixed-full", state: "starting", faults: [], error: null, cpu: null, water: null, targets: [] };

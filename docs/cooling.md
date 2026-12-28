@@ -65,6 +65,7 @@ It refuses `--no-lcd`, `--preview-only`, `--cooling-replay`, and a profile whose
 - Cooling goes ahead of lighting: an upload steps aside between devices (`src/podle/wireless/dongle_lock.py`), so cooling waits for one device at most.
   Whether that fits the 2 s deadline on the real dongle is still to be measured.
 - A paused or failed lighting run doesn't stop cooling.
+- Nothing in a dry run resets the policy, so a latched fault clears only with a restart.
 
 ### When the bindings change
 The site's Refresh re-reads the whole inventory from the run's registry source and re-checks the fan map against it, before any new route is used.
