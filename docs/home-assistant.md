@@ -153,6 +153,8 @@ Every picture is listed with the first eight characters of its id after its name
 Use that full name in scenes and scripts: it never changes, whatever else is added or removed.
 
 One or two missed polls change nothing on the card; after about half a minute without an answer it says the screens are not running, and the picks start afresh.
+Until the PC lists its screens again the card shows that reason and **Edit / crop**, which needs neither the key nor `illuminate serve`; the pickers and the other buttons come back with the screens.
+In a dry run the list is headed **Would show**, not **Showing now**, under a notice that nothing is sent.
 A refused key is shown on the card in the PC's own words.
 
 ### What Home Assistant holds

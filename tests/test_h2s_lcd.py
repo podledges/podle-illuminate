@@ -615,12 +615,30 @@ const base = process.argv[1];
 (async () => {
   const html = await (await fetch(base)).text();
   const elements = {};
-  const element = id => elements[id] ||= {
-    value: "", textContent: "", dataset: {}, selectedOptions: [{ textContent: "CPU cooler" }],
+  const makeNode = tag => ({
+    tag, value: "", textContent: "", className: "", checked: false, dataset: {}, children: [],
+    classList: { toggle() {} },
+    append(...kids) { this.children.push(...kids); },
+    replaceChildren(...kids) { this.children = kids.filter(Boolean); },
     addEventListener() {}, setAttribute() {},
+  });
+  const element = id => elements[id] ||= Object.assign(makeNode("div"), {
+    firstElementChild: makeNode("legend"),
+  });
+  const walk = (root, pred, out = []) => {
+    for (const c of root.children || []) { if (pred(c)) out.push(c); walk(c, pred, out); }
+    return out;
   };
   const context = {
-    document: { getElementById: element },
+    document: {
+      getElementById: element,
+      createElement: makeNode,
+      addEventListener() {},
+      querySelector: sel => sel === "#screens input:checked"
+        ? walk(element("screens"), n => n.tag === "input" && n.checked)[0] || null : null,
+      querySelectorAll: sel => sel === "#screens .state"
+        ? walk(element("screens"), n => n.className === "state") : [],
+    },
     location: { search: "?target=h2s" },
     fetch: (path, options) => fetch(new URL(path, base), options),
     URL: { createObjectURL: () => "blob:preview", revokeObjectURL() {} },
