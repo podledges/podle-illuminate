@@ -12,7 +12,7 @@ def render(t, signals, params, out):
 | Argument | What it is |
 |---|---|
 | `t` | Seconds since the engine started (float). |
-| `signals` | `dict[str, float]`, the merged values of the profile's signals: `t`, `dt` from `clock`; `beat`, `bass`, `mid`, `treble`, `level` (all 0–1) from `audio` or `fake_audio`, in music mode only (`docs/reactivity.md`). Use `signals.get(key, 0.0)` so the theme still runs without that signal. |
+| `signals` | `dict[str, float]`, the merged values of the profile's signals: `t`, `dt` from `clock`; `beat`, `bass`, `mid`, `treble`, `level` (all 0–1) from `audio` or `fake_audio`. That is music mode; in off and voice mode you get only your `REST` (see Rules, and `docs/reactivity.md`). Use `signals.get(key, 0.0)` so the theme still runs without that signal. |
 | `params` | Your `DEFAULTS` overridden by the profile's `[params]`, plus `params["palette"]` (`{name: float32 RGB array, 0–255}`) and `params["devices"]` (`{name: Device}`). |
 | `out` | `{device name: uint8 array [led_count, 3]}`. Write RGB into these **in place**. |
 
@@ -98,6 +98,7 @@ from podle.themes._lib import mix, scratch, wave
 
 PALETTE = {"low": "#401000", "high": "#FF7A1A"}
 DEFAULTS = {"brightness": 0.6, "speed": 0.1}
+REST = {}  # reads the beat itself, and looks right without it
 
 def render(t, signals, params, out):
     pal, devices = params["palette"], params["devices"]

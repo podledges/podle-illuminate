@@ -93,9 +93,7 @@ A profile is one action, so any script or scene can carry one:
 ```
 
 The select takes only the names it lists.
-`sakura-frost`, `sakura-music` and `sakura-hydroshift` are now the one `sakura`, and the old names no longer work.
-A saved scene, script or shortcut naming one must be changed to `sakura` and set the mode with `POST /api/react`: `off` for Frost, `music` for Music and HydroShift.
-The old HydroShift profile's sound levels on the pump screen and its pump speed setting were not carried over; Sakura covers every light.
+A saved scene or script naming one of the old Sakura profiles has to change: `docs/setup.md`, "Control site".
 
 While the PC is off or not serving, the select is unavailable and Home Assistant skips the action without an error, so the rest of the script still runs.
 `continue_on_error` covers the moment between the PC going away and the next poll noticing, when the call itself fails.

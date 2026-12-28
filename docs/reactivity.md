@@ -13,8 +13,9 @@ A mode you pick stays when you change profile; until you pick one, each profile 
 ## How fast it reacts
 
 The browser preview reacts at once.
-The real lights cannot: they play a loop we upload, and compressing one takes up to a second before sending it to all six devices, measured at 796 ms.
-So the beat and the swell of a voice are drawn into the loop, and a new loop goes out only when something meaningful changed.
+The real lights cannot: they play a loop we upload.
+Compressing one takes up to about a second, and sending it to all six devices was measured at 796 ms.
+So the beat and the swell of a voice are drawn into the loop, and a new loop goes out only when something meaningful changed, or to keep the beat aligned.
 They do not follow single words, and the beat is the song's tempo rather than each drum hit.
 
 | Change | Shows on the PC after about |
@@ -53,7 +54,7 @@ A podoodles from before observers would take the lights for a robot, so they dis
 ```toml
 react = "off"          # the mode it starts in; without it: music if the profile listens to sound, else off
 
-[[reaction]]           # used with music; without any, a gentle default follows loudness and beat
+[[reaction]]           # used with music; without any, a gentle default follows loudness and beat (unless the theme listens itself)
 type = "intensity"
 source = "level"
 

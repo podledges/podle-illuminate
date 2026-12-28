@@ -1,5 +1,5 @@
 """Audio Pulse: brightness follows `beat`, colour slides cool → hot with `bass`, strong beats flash
-toward white. Works with `fake_audio` now and the real audio signal later (same keys)."""
+toward white. Works with `audio` or `fake_audio` (same keys)."""
 
 from __future__ import annotations
 
