@@ -39,6 +39,7 @@ from podle.cooling.replay import disabled_state
 from podle.engine import Engine
 from podle.outputs.wireless import WirelessPartialUploadError
 from podle.reactions import compose, make_reaction
+from podle.screens import Refused
 from podle.signals import make_signal as _make_signal
 from podle.signals.base import Signal
 from podle.themes import build_params, load_theme
@@ -592,15 +593,15 @@ class Controller:
 
     def set_screens(self, mode: str, serials: list[str] | None = None) -> None:
         if self.screens is None:
-            raise ValueError("the fan screens are off; start `illuminate serve` with --screens")
+            raise Refused("the fan screens are off; start `illuminate serve` with --screens")
         self.screens.set_mode(mode, serials)
 
     def screens_with_library(self):
         """The screen manager, when it keeps a picture library (`illuminate serve --screens`)."""
         if self.screens is None:
-            raise ValueError("the fan screens are off; start `illuminate serve` with --screens")
+            raise Refused("the fan screens are off; start `illuminate serve` with --screens")
         if getattr(self.screens, "library", None) is None:
-            raise ValueError("this run keeps no picture library")
+            raise Refused("this run keeps no picture library")
         return self.screens
 
     def pick_screen(self, serials: list[str] | None, image: str | None, placement) -> None:

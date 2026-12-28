@@ -255,6 +255,39 @@ def cmd_screens_phone(args) -> int:
         mgr.close()
 
 
+def cmd_screens_home_assistant(args) -> int:
+    """Make the key that lets Home Assistant list, play, stop and add fan screen media. Never prints it."""
+    from podle.screens import home_assistant
+
+    path = home_assistant.key_path()
+    if args.new or home_assistant.load_key(path) is None:
+        home_assistant.create_key(path)
+        print(f"wrote a new key: {path}")
+    else:
+        print(f"the key is already there: {path}   (--new replaces it)")
+    print(f"  copy that file into Home Assistant's packages folder as {path.name}, beside the package")
+    print("  then restart `illuminate serve --screens` and Home Assistant (docs/home-assistant.md)")
+    return 0
+
+
+def _start_phone(screens):
+    """The phone page over `serve`'s own screens, or None with the reason printed: the lights never wait for it."""
+    from podle.screens.phone import PhoneServer, new_secret, tailscale_ipv4
+
+    host = tailscale_ipv4()
+    if host is None:
+        print("  edit page -> off: `tailscale ip -4` reports no address; turn Tailscale on and restart", file=sys.stderr)
+        return None
+    page = PhoneServer(screens, new_secret(), host=host)
+    try:
+        page.open()
+    except OSError as e:
+        print(f"  edit page -> off: {e}", file=sys.stderr)
+        return None
+    print(f"  edit page -> {page.edit_url}   (your own Tailscale devices only)")
+    return page
+
+
 def cmd_screens_show(args) -> int:
     """Show the photo, identify card or stats on the screens. Dry run unless --send (then one --serial only)."""
     screens = _pick_screens(args)
@@ -304,6 +337,7 @@ def cmd_serve(args) -> int:
     L-Connect to have been handed over already - `scripts/lights.ps1` is what does that.
     """
     from podle.control import Controller
+    from podle.screens import home_assistant
     from podle.serve import SiteServer
 
     use_wireless = not args.preview_only
@@ -313,6 +347,15 @@ def cmd_serve(args) -> int:
     if args.image is not None and not args.screens:
         print("error: --image only applies with --screens", file=sys.stderr)
         return 2
+    if args.phone and not args.screens:
+        print("error: --phone only applies with --screens", file=sys.stderr)
+        return 2
+    phone = None
+    try:
+        ha_key = home_assistant.load_key(home_assistant.key_path())
+    except ValueError as e:  # no access for Home Assistant, but the lights still run
+        print(f"home assistant screens -> off: {e}", file=sys.stderr)
+        ha_key = None
     if args.screens:
         from podle.screens.library import ScreenLibrary
 
@@ -328,7 +371,7 @@ def cmd_serve(args) -> int:
         ctl.cooling = ReplayView(demo_trace() if args.cooling_replay == "demo" else load_trace(args.cooling_replay))
     preview = PreviewOutput(devices, serve=False)
     ctl.engine.outputs.append(preview)
-    site = SiteServer(ctl, preview, host=args.host, port=args.port)
+    site = SiteServer(ctl, preview, host=args.host, port=args.port, ha_key=ha_key)
     target_override = args.targets.split(",") if args.targets else None
 
     try:
@@ -347,6 +390,7 @@ def cmd_serve(args) -> int:
             ctl.attach_wireless(wireless, targets=target_override)
 
         def ready():
+            nonlocal phone
             if ctl.wireless is not None:
                 ctl.wireless.upload_current()
             if ctl.screens is not None:
@@ -362,6 +406,10 @@ def cmd_serve(args) -> int:
                 n = len(ctl.screens.workers)
                 print(f"  screens -> {n} fan screen(s), off until picked in the site   "
                       f"{'SENDING' if send else 'dry run'}")
+                if ha_key is not None:
+                    print("  home assistant -> can list, play, stop and add screen media with its key")
+                if args.phone:
+                    phone = _start_phone(ctl.screens)
             if ctl.cooling is not None:
                 print(f"  cooling  -> replay of {ctl.cooling.name!r}, shown only; L-Connect still drives fans and pump")
             if args.open:
@@ -376,6 +424,8 @@ def cmd_serve(args) -> int:
         return 1
     finally:
         site.close()
+        if phone is not None:
+            phone.close()
         ctl.close()
     print(f"stopped after {ctl.engine.ticks} frames")
     if ctl.wireless is not None:
@@ -519,6 +569,9 @@ def main(argv: list[str] | None = None) -> int:
                         "only when the lights do")
     v.add_argument("--image", help="with --screens: the picture Photo shows on every screen (default: each screen's pick in the "
                         "site, else image in state/screens.toml)")
+    v.add_argument("--phone", action="store_true",
+                   help="with --screens: also run the phone page on this PC's Tailscale address, for the Home "
+                        "Assistant card's Edit / crop button")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "
@@ -552,6 +605,9 @@ def main(argv: list[str] | None = None) -> int:
     phone.add_argument("--port", type=int, default=8878, help="phone page port (default 8878)")
     phone.add_argument("--send", action="store_true", help="really write to the named screen")
     phone.set_defaults(fn=cmd_screens_phone)
+    ha = scr_sub.add_parser("home-assistant", help="make the key that lets Home Assistant use the screens (docs/home-assistant.md)")
+    ha.add_argument("--new", action="store_true", help="replace the key; the old one stops working at the next start")
+    ha.set_defaults(fn=cmd_screens_home_assistant)
     for mode, helptext in (("photo", "show a picture, cropped square and never stretched"),
                            ("identify", "show each screen's number, label and serial"),
                            ("stats", "show live CPU/GPU temperature and load, once a second")):

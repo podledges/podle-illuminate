@@ -21,12 +21,13 @@ import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 from dataclasses import replace
 from pathlib import Path
 
-from podle.screens import clips
+from podle.screens import Refused, clips
 from podle.screens.placement import DEFAULT, Placement
 
 FOLDER = "screen-images"  # in state/
@@ -46,7 +47,7 @@ ACCEPT = ",".join(sorted(UPLOAD_TYPES - {"application/octet-stream"}))
 def check_upload_type(header: str | None) -> None:
     """Refuse an upload whose Content-Type is not one of `UPLOAD_TYPES` (parameters ignored)."""
     if (header or "").split(";", 1)[0].strip().lower() not in UPLOAD_TYPES:
-        raise ValueError("send a JPEG, PNG, WebP, GIF, MP4 or MOV file")
+        raise Refused("send a JPEG, PNG, WebP, GIF, MP4 or MOV file")
 
 
 def spool(rfile, n: int):
@@ -59,7 +60,7 @@ def spool(rfile, n: int):
         while left:
             chunk = rfile.read(min(65536, left))
             if not chunk:
-                raise ValueError("the upload was cut short")
+                raise Refused("the upload was cut short")
             out.write(chunk)
             left -= len(chunk)
         out.seek(0)
@@ -102,26 +103,21 @@ def check_upload(fp):
     try:
         im = Image.open(fp, formats=[*FORMATS, "GIF"])
     except UnidentifiedImageError:
-        raise ValueError("not a picture: send a JPEG, PNG, WebP, GIF, MP4 or MOV file") from None
+        raise Refused("not a picture: send a JPEG, PNG, WebP, GIF, MP4 or MOV file") from None
     except Image.DecompressionBombError:
-        raise ValueError(f"the picture has more than {MAX_PIXELS} pixels") from None
-    except (OSError, SyntaxError) as e:
-        raise ValueError(f"the picture could not be read: {e}") from None
+        raise Refused(f"the picture has more than {MAX_PIXELS} pixels") from None
     if im.format != "GIF" and getattr(im, "n_frames", 1) > 1:
-        raise ValueError("animated pictures are not supported: send a still JPEG, PNG or WebP, a GIF, an MP4 or a MOV")
+        raise Refused("animated pictures are not supported: send a still JPEG, PNG or WebP, a GIF, an MP4 or a MOV")
     w, h = im.size
     still = im.format != "GIF" or getattr(im, "n_frames", 1) == 1
     if still:
         if w < MIN_SIDE or h < MIN_SIDE:
-            raise ValueError(f"the picture is {w}x{h}; at least {MIN_SIDE}x{MIN_SIDE} pixels")
+            raise Refused(f"the picture is {w}x{h}; at least {MIN_SIDE}x{MIN_SIDE} pixels")
         if w * h > MAX_PIXELS:
-            raise ValueError(f"the picture is {w}x{h}; at most {MAX_PIXELS} pixels")
+            raise Refused(f"the picture is {w}x{h}; at most {MAX_PIXELS} pixels")
         if max(w, h) > MAX_SIDE:
-            raise ValueError(f"the picture is {w}x{h}; its longer side is at most {MAX_SIDE} pixels")
-        try:
-            im.load()
-        except (OSError, SyntaxError) as e:  # truncated or corrupt data behind a valid header
-            raise ValueError(f"the picture could not be read: {e}") from None
+            raise Refused(f"the picture is {w}x{h}; its longer side is at most {MAX_SIDE} pixels")
+        im.load()
     return im
 
 
@@ -203,14 +199,14 @@ class ScreenLibrary:
         from PIL import Image
 
         if not size:
-            raise ValueError("the upload is empty")
+            raise Refused("the upload is empty")
         head = fp.read(12)
         fp.seek(0)
         is_clip = head[4:8] == b"ftyp" or head[:4] == b"GIF8"
         if is_clip and size > MAX_CLIP_UPLOAD:
-            raise ValueError(f"the clip is larger than {MAX_CLIP_UPLOAD >> 20} MB")
+            raise Refused(f"the clip is larger than {MAX_CLIP_UPLOAD >> 20} MB")
         if not is_clip and size > MAX_UPLOAD:
-            raise ValueError(f"the picture is larger than {MAX_UPLOAD >> 20} MB")
+            raise Refused(f"the picture is larger than {MAX_UPLOAD >> 20} MB")
         digest = hashlib.sha256()
         while chunk := fp.read(1 << 20):
             digest.update(chunk)
@@ -232,14 +228,15 @@ class ScreenLibrary:
                     stored = _shrunk(_flatten(im), STORE_SIDE)
                     full = _jpeg(stored, 92)
             thumb = _jpeg(_shrunk(stored, THUMB_SIDE), 85)
-        except ValueError:
+        except Refused:
             raise
-        except (OSError, EOFError, SyntaxError, OverflowError, Image.DecompressionBombError) as e:
-            raise ValueError(f"the picture or clip could not be read: {e}") from None
+        except Exception as e:  # a decoder's own text can name this PC's temporary file
+            print(f"screen library: {type(e).__name__}: {e}", file=sys.stderr)
+            raise Refused("the picture or clip could not be read") from None
         with self._lock:
             index = self._index()
             if pid not in index and len(index) >= MAX_PICTURES:
-                raise ValueError(f"the library holds at most {MAX_PICTURES} pictures; remove one first")
+                raise Refused(f"the library holds at most {MAX_PICTURES} pictures; remove one first")
             self.root.mkdir(parents=True, exist_ok=True)
             if len(frames) > 1:
                 _write_atomic(self.root / f"{pid}.zip", clips.pack(frames))

@@ -29,12 +29,20 @@ the static site from `podle.web` and a small API.
     GET  /api/screens/picture/<id>       a library picture (?thumb=1 for its small copy); ids only, never a path (loopback only)
     GET  /api/screens/preview?serial=..  the JPEG that screen would get in Photo (&image=<id>&x=&y=&zoom=&rotate=
                                          to try another picture or placement); drawn as the sent frame is, sends nothing (loopback only)
+    GET  /api/ha/screens                 the fan screens and library by name, for Home Assistant: {"sending", "screens", "pictures"}
+    POST /api/ha/screens/play            {"screen": "<name>", "picture": "<name>"}  show that library item on that screen
+    POST /api/ha/screens/stop            {"screen": "<name>"}
+    POST /api/ha/screens/upload?name=<file> raw bytes, as /api/screens/upload; answers {"added": "<name>"}.
+                                         These four answer any client that sends the key from `illuminate screens
+                                         home-assistant`, and nobody while there is no key; no picture bytes leave
+                                         this PC through them (podle.screens.home_assistant, docs/screens.md)
     POST /api/palette      {"slug": "sakura-frost", "colors": {"cyan": "#FF0000"}}  (preview; writes nothing)
     POST /api/save         {"slug": "sakura-frost"}  (writes only that profile's [palette] colours)
     GET  /layout, /stream  device layout and live frames (as in the preview)
 
 Local-only by default. `illuminate serve --host 0.0.0.0` exposes the site and API to the LAN
-(for Home Assistant, see docs/home-assistant.md) with no authentication; the PIN is still #10.
+(for Home Assistant, see docs/home-assistant.md) with no authentication except the key on `/api/ha/screens`;
+the PIN is still #10.
 Requests are trusted only when their Host is a loopback name or - on a LAN bind - an IP literal,
 which cannot be DNS-rebound, and any Origin they carry names that same host, so no other page on
 the LAN can post here.
@@ -42,6 +50,7 @@ the LAN can post here.
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
 import socket
@@ -53,6 +62,7 @@ from urllib.parse import parse_qs
 from podle.config import list_profiles, load_profile, rgb_to_hex
 from podle.control import Controller
 from podle.outputs.preview import PreviewOutput, _Handler, _Server
+from podle.screens import home_assistant
 from podle.screens.library import MAX_CLIP_UPLOAD, check_upload_type, spool
 from podle.screens.placement import Placement
 from podle.themes import load_theme
@@ -131,9 +141,11 @@ class SiteServer:
         preview: PreviewOutput,
         host: str = "127.0.0.1",
         port: int = 8877,
+        ha_key: str | None = None,
     ):
         self.controller, self.preview = controller, preview
         self.host, self.port = host, port
+        self.ha_key = ha_key  # the Authorization value Home Assistant sends; None: no access for it
         self._server: _SiteHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -149,6 +161,7 @@ class SiteServer:
         self._server.preview = self.preview
         self._server.controller = self.controller
         self._server.lan = _lan_bind(self.host)
+        self._server.ha_key = self.ha_key
         self._thread = threading.Thread(target=self._server.serve_forever, name="podle-site", daemon=True)
         self._thread.start()
 
@@ -165,6 +178,7 @@ class SiteServer:
 class _SiteHTTPServer(_Server):
     controller: Controller
     lan: bool
+    ha_key: str | None
 
     def allows(self, hostport: str) -> bool:
         """A Host/Origin value we serve: our port, and a name that can't be DNS-rebound."""
@@ -234,6 +248,9 @@ class _SiteHandler(RefusingHandler, _Handler):
         elif path.startswith("/api/screens/"):
             if self._local_only():
                 self._screens_get(path, query)
+        elif path == "/api/ha/screens":
+            if self._ha_allowed():
+                self._ha_get()
         elif path == "/layout":
             self._reply(200, "application/json", self.server.preview._layout)
         elif path == "/stream":
@@ -269,8 +286,36 @@ class _SiteHandler(RefusingHandler, _Handler):
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
         self._reply(404, "text/plain", b"not found")
 
-    def _upload(self, query: dict) -> None:
-        """POST /api/screens/upload: one picture's raw bytes, checked and stored under a content id.
+    def _ha_allowed(self) -> bool:
+        """Home Assistant's own endpoints: only with its key, wherever the request comes from."""
+        key = self.server.ha_key
+        if key is not None and hmac.compare_digest(self.headers.get("Authorization", "").encode(), key.encode()):
+            return True
+        if key is None:
+            code, message = 403, "Home Assistant has no access to the fan screens: run `illuminate screens home-assistant`"
+        else:
+            code, message = 401, "wrong or missing key: copy the one from `illuminate screens home-assistant` again"
+        self._refuse_unread(code, message)
+        return False
+
+    def _ha_get(self) -> None:
+        """An empty list, not an error, while the screens are off: Home Assistant polls this."""
+        ctl = self.server.controller
+        try:
+            screens = None if ctl.screens is None else ctl.screens_with_library()
+            self._json(200, home_assistant.view(screens))
+        except Exception as e:
+            self._fail(500, e)
+
+    def _fail(self, code: int, e: Exception) -> None:
+        if self.path.startswith("/api/ha/"):
+            message = home_assistant.public_error(e)
+        else:
+            message = f"{type(e).__name__}: {e}" if code == 500 else str(e)
+        self._json(code, {"error": message})
+
+    def _upload(self, query: dict, ha: bool = False) -> None:
+        """POST /api/screens/upload (and Home Assistant's): one picture's raw bytes, checked and stored under a content id.
 
         A body of an acceptable length is always read in full before any other refusal, so the
         error reply is not lost to a connection reset (Windows resets a socket closed with unread data).
@@ -291,9 +336,11 @@ class _SiteHandler(RefusingHandler, _Handler):
             finally:
                 body.close()
         except (KeyError, ValueError, TypeError) as e:
-            return self._json(400, {"error": str(e)})
+            return self._fail(400, e)
         except Exception as e:
-            return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+            return self._fail(500, e)
+        if ha:
+            return self._json(200, {"added": home_assistant.name_of(picture)})
         self._json(200, {"picture": picture, "pictures": screens.library.pictures()})
 
     def _is_local(self) -> bool:
@@ -333,6 +380,11 @@ class _SiteHandler(RefusingHandler, _Handler):
             if not self._local_only(unread=True):
                 return
             return self._upload(query)
+        if path.startswith("/api/ha/"):
+            if not self._ha_allowed():
+                return
+            if path == "/api/ha/screens/upload":
+                return self._upload(query, ha=True)
         ctl = self.server.controller
         refresh = None
         try:
@@ -383,6 +435,12 @@ class _SiteHandler(RefusingHandler, _Handler):
                     raise ValueError("name the picture to remove: {\"remove\": \"<id>\"}")
                 ctl.screens_with_library().library.remove(body["remove"])
                 return self._json(200, ctl.screens.library.pictures())
+            elif path == "/api/ha/screens/play":
+                home_assistant.play(ctl.screens_with_library(), body.get("screen"), body.get("picture"))
+                return self._ha_get()
+            elif path == "/api/ha/screens/stop":
+                home_assistant.stop(ctl.screens_with_library(), body.get("screen"))
+                return self._ha_get()
             elif path == "/api/palette":
                 slug = body.get("slug")
                 colors = body.get("colors")
@@ -401,9 +459,9 @@ class _SiteHandler(RefusingHandler, _Handler):
         except Unread as e:
             return self._refuse(400, "application/json", json.dumps({"error": str(e)}).encode())
         except (KeyError, ValueError, TypeError, FileNotFoundError) as e:
-            return self._json(400, {"error": str(e)})
+            return self._fail(400, e)
         except Exception as e:  # e.g. a signal failed to start
-            return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+            return self._fail(500, e)
         state = self._state()
         self._json(200, state if refresh is None else {**state, "refresh": refresh})
 

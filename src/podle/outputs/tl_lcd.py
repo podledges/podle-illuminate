@@ -508,6 +508,12 @@ class ScreenManager:
                 if clip:
                     self._play(w, gen, clip, placement)
 
+    def play(self, serial: str, image_id: str) -> None:
+        """Show a library picture on one screen. The one it already has keeps its crop; another starts at the default fit."""
+        self._pick([serial])
+        kept = self._placements[serial] if self._image_ids[serial] == image_id else None
+        self.set_pick(serial, image_id, kept, show=True)
+
     def _placed(self, worker, picture, path, image_id, placement):
         """The frame to show now, and the clip file to loop behind it (None for a still)."""
         clip = path.with_suffix(".zip")

@@ -12,6 +12,8 @@ import math
 import re
 from zipfile import ZIP_STORED, ZipFile
 
+from podle.screens import Refused
+
 FPS = 8
 MAX_SECONDS = 10
 MAX_PIXELS = 4096 * 2160
@@ -26,7 +28,7 @@ Loop = tuple[tuple[bytes, int], ...]
 
 def _size(width, height):
     if min(width, height) < 64 or max(width, height) > 4096 or width * height > MAX_PIXELS:
-        raise ValueError("clips need at least 64x64 pixels and at most 4096 per side")
+        raise Refused("clips need at least 64x64 pixels and at most 4096 per side")
 
 
 def _gif_timeline(image):
@@ -44,7 +46,7 @@ def _mp4_timeline(fp):
     try:
         import av
     except ImportError:
-        raise ValueError('MP4 needs PyAV: pip install -e ".[screens]"') from None
+        raise Refused('MP4 needs PyAV: pip install -e ".[screens]"') from None
 
     # Bytes in, no probing, no playlists, no data references, no URL inputs.
     with av.open(
@@ -53,7 +55,7 @@ def _mp4_timeline(fp):
         options={"enable_drefs": "0", "max_pixels": str(MAX_PIXELS)},
     ) as video:
         if not video.streams.video:
-            raise ValueError("the MP4 has no video track")
+            raise Refused("the MP4 has no video track")
         stream = video.streams.video[0]
         codec = getattr(stream, "codec_context", None) or stream
         _size(codec.width, codec.height)
@@ -63,7 +65,7 @@ def _mp4_timeline(fp):
         for frame in video.decode(stream):
             _size(frame.width, frame.height)
             if frame.pts is None:
-                raise ValueError("the MP4 is missing timestamps")
+                raise Refused("the MP4 is missing timestamps")
             if first is None:
                 first = frame.pts
             duration = float(frame.duration * frame.time_base) if frame.duration else fallback
@@ -92,7 +94,7 @@ def normalise(fp, gif, flatten, jpeg) -> Loop:
     is_gif = gif is not None
     for count, (end, frame) in enumerate(_gif_timeline(gif) if is_gif else _mp4_timeline(fp), 1):
         if not math.isfinite(end) or end < 0:
-            raise ValueError("the clip has unusable timestamps")
+            raise Refused("the clip has unusable timestamps")
         if count > MAX_INPUT_FRAMES:
             break
         until = min(MAX_SECONDS * FPS, math.ceil(end * FPS - 1e-6))
@@ -101,7 +103,7 @@ def normalise(fp, gif, flatten, jpeg) -> Loop:
         encoded = jpeg(_as_image(frame, flatten, is_gif), 90)
         if total + len(encoded) > MAX_BYTES:
             if not frames:
-                raise ValueError("the first frame is too large after decoding")
+                raise Refused("the first frame is too large after decoding")
             break
         total += len(encoded)
         frames.append((encoded, until - ticks))
@@ -109,7 +111,7 @@ def normalise(fp, gif, flatten, jpeg) -> Loop:
         if ticks >= MAX_SECONDS * FPS:
             break
     if not frames:
-        raise ValueError("no readable frames in this clip")
+        raise Refused("no readable frames in this clip")
     return tuple(frames)
 
 

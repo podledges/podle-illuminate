@@ -5,6 +5,7 @@
 #   .\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # also reachable from the LAN
 #   .\scripts\lights.ps1 -DryRun -NoBrowser                          # dry run, L-Connect left alone
 #   .\scripts\lights.ps1 -Registry snapshot                          # bindings from our own snapshot
+#   .\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser -Screens           # the fan screens too (Home Assistant)
 #
 # Admin is asked for once, and only a small helper gets it. That helper stops L-Connect, waits for
 # the server to finish, and starts back exactly what it stopped - it never runs the server itself.
@@ -19,6 +20,8 @@ param(
     [string]$BindAddress = "127.0.0.1",
     [switch]$DryRun,
     [switch]$NoBrowser,
+    # Also drive the fan screens, with the phone page the Home Assistant card's Edit / crop opens.
+    [switch]$Screens,
     # Where the bindings come from: L-Connect's live file, or our snapshot (`illuminate inventory
     # import`), which keeps working when L-Connect deletes its file (docs/inventory.md).
     [ValidateSet("lconnect", "snapshot")]
@@ -73,6 +76,7 @@ function Start-Serve {
     $serveArgs = @("serve", "`"$Name`"", "--host", "`"$BindAddress`"", "--registry", $Registry)
     if ($DryRun) { $serveArgs += "--dry-run" }
     if (-not $NoBrowser) { $serveArgs += "--open" }
+    if ($Screens) { $serveArgs += @("--screens", "--phone") }
     return Start-Process -FilePath $illuminate -ArgumentList $serveArgs -NoNewWindow -PassThru
 }
 

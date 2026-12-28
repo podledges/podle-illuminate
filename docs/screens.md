@@ -40,7 +40,28 @@ In the site, under **fan screens**, the round view is the screen picked in the l
 
 Personal pictures stay on this PC: every picture endpoint on `illuminate serve` (library list, a picture by id, the preview, upload, removing a picture, and saving a pick or placement) answers only requests from a loopback client address, whatever `--host` the site is bound to.
 A client on the LAN gets `403` saying pictures stay on this PC, and state responses report `screens.library` as `false` so the page hides the editor instead of polling it; the lighting endpoints and the Off / Photo / Identify / Stats buttons keep working on a LAN bind.
-A phone on Tailscale uses a separate command, `illuminate screens phone`, which never shares that socket.
+Nothing below changes that rule: Home Assistant and a phone each have a path of their own.
+
+### Who can do what
+
+| Who | How they prove it | What they can do |
+|---|---|---|
+| This PC | a loopback client address | everything: pictures, previews, placement, upload, removal |
+| Home Assistant | the key from `illuminate screens home-assistant`, on every request | list screens and pictures by name, play one picture on one screen, stop, add a file |
+| A phone on Tailscale | the secret in the phone page's URL | the phone page: upload, preview, place, show (below) |
+| Anyone else on the LAN | nothing | Off / Photo / Identify / Stats, as before; no picture names, pictures or uploads |
+
+Home Assistant's four endpoints are under `/api/ha/screens` (`src/podle/screens/home_assistant.py`), on the control site's own port.
+- Without a key file they refuse everyone, so nothing opens until you make one.
+- With one they check only the key, not the address: a VM behind NAT can look like this PC, so an address proves nothing here.
+- The key opens nothing else: `/api/screens/*` still refuses it from the LAN.
+- They answer with names only, never a picture, a USB serial, a whole library id or a path, and they cannot remove or place a picture.
+  The names are the uploads' file names, so Home Assistant does learn those, each followed by the first eight characters of its library id.
+  An error that could hold private detail is replaced by a general one, and the detail stays on the PC.
+- The key is `state/podle_illuminate_screens.header` (git-ignored), 256 random bits; `illuminate screens home-assistant --new` replaces it, and the old one stops working when `illuminate serve` restarts.
+- It travels as plain HTTP, like the rest of the API, so someone able to read the traffic between Home Assistant and the PC could copy it and do what that row says.
+
+Playing the picture a screen already has keeps its placement; another one starts at the default fit.
 
 A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the round screen with the picture's centre square, never stretched:
 `x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
@@ -62,6 +83,8 @@ illuminate screens stats --send --serial E6920940141F0866 --duration 30
 illuminate screens phone                                     # phone page: print a secret URL, dry run unless --send
 illuminate screens phone --send                              # the same, writing to the one screen the phone picks
 illuminate serve --screens                                   # control site: Off / Photo / Identify / Stats, and each screen's picture
+illuminate serve --screens --phone                           # the same, plus the phone page for Home Assistant's Edit / crop
+illuminate screens home-assistant                            # make the key Home Assistant needs (docs/home-assistant.md)
 illuminate serve --screens --image <file>                    # the same, with this picture on every screen for this run
 ```
 
@@ -78,6 +101,16 @@ It binds only this PC's Tailscale IPv4 address (only what `tailscale ip -4` repo
 With no Tailscale CLI, or Tailscale stopped or logged out, it refuses to start and says to turn Tailscale on.
 Without that secret the page 404s; restarting prints a new URL.
 The control site's picture library stays loopback-only, so a phone on the LAN still gets `403` there.
+
+`illuminate serve --screens --phone` runs the same page inside the control site's process, on the same address and port, over the same screens.
+Use that one while the site runs: two processes cannot both hold a screen's USB handle.
+There it sends whenever the site does, and with no Tailscale address the page stays off, with a message, while everything else runs.
+
+`http://<Tailscale address>:8878/edit` is a fixed address for a button, and it holds no secret.
+It asks Tailscale who is calling (`tailscale whois`) and redirects only the other devices of this PC's own Tailscale user to the secret page.
+Another user's device, a tagged device, an unknown one, or no answer from Tailscale gets `403`.
+So does this PC itself, because Home Assistant's server on this PC would look the same; use the control site here.
+After the redirect the secret is in that browser's address bar and history, as when the printed URL is opened by hand.
 
 The round view on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement.
 **Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
