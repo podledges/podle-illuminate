@@ -767,7 +767,10 @@ const mode = process.argv[2];
     const dropped = { mode: element("mode").textContent, picked: picked(), error: element("error").textContent };
     offline = false;
     for (const fn of listeners.visibilitychange || []) fn();
-    if (mode === "cancel-then-reconnect") element("file").oncancel();
+    if (mode === "cancel-then-reconnect") {
+      for (let i = 0; i < 25; i++) await new Promise(r => setTimeout(r, 20));
+      element("file").oncancel();
+    }
     await wait(() => element("preview").hidden === false && element("mode").textContent !== "not connected");
     const recovered = {
       mode: element("mode").textContent,

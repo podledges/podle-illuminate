@@ -431,7 +431,8 @@ face.addEventListener("keydown", ev => {
   move(state.placement.x + KEYS[ev.key][0] * step, state.placement.y + KEYS[ev.key][1] * step);
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) (state.screens.length || state.picking || state.unsaved ? ask().then(ready) : load()).catch(fail("The PC refused."));
+  if (document.hidden || state.picking) return;
+  (state.screens.length || state.unsaved ? ask().then(ready) : load()).catch(fail("The PC refused."));
 });
 load().catch(fail("The PC refused."));
 </script>
