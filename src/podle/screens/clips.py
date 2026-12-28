@@ -19,6 +19,7 @@ MAX_SECONDS = 10
 MAX_PIXELS = 4096 * 2160
 MAX_INPUT_FRAMES = 600
 MAX_BYTES = 32 << 20
+MAX_RENDERED_BYTES = 32 << 20  # total bytes across all placed frames of one rendered loop
 MAX_EDGE = 1280
 _NAME = re.compile(r"^[0-9]+-[1-9][0-9]*\.jpg\Z")
 
@@ -123,7 +124,7 @@ def pack(frames: Loop) -> bytes:
     return out.getvalue()
 
 
-def render(path, card, placement, alive=None) -> Loop:
+def render(path, card, placement, alive=None, *, max_bytes: int = MAX_RENDERED_BYTES) -> Loop:
     """Place the entire loop, never extracting files to disk.
 
     `alive` is polled between frames: once it is false the render stops and returns an empty loop.
@@ -131,6 +132,7 @@ def render(path, card, placement, alive=None) -> Loop:
     from PIL import Image
 
     frames = []
+    rendered_bytes = 0
     with ZipFile(path) as archive:
         files = archive.infolist()
         if any(not _NAME.match(f.filename) or f.file_size > MAX_BYTES for f in files):
@@ -146,7 +148,11 @@ def render(path, card, placement, alive=None) -> Loop:
             ticks = int(entry.filename.split("-")[1].removesuffix(".jpg"))
             with Image.open(io.BytesIO(archive.read(entry)), formats=["JPEG"]) as image:
                 _size(*image.size)
-                frames.append((card.photo(image, placement), max(1, ticks)))
+                frame = card.photo(image, placement)
+                rendered_bytes += len(frame)
+                if rendered_bytes > max_bytes:
+                    raise ValueError("oversized rendered clip")
+                frames.append((frame, max(1, ticks)))
     if not frames:
         raise ValueError("the stored clip is empty")
     return tuple(frames)

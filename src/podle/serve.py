@@ -427,7 +427,17 @@ class _SiteHandler(RefusingHandler, _Handler):
                     placement = Placement.parse(body.get("placement")) if "placement" in body else None
                     ctl.pick_screen(serials, image, placement)
                 else:
-                    ctl.set_screens(str(body.get("mode", "")), serials)
+                    mode = str(body.get("mode", ""))
+                    if mode != "off" and not self._is_local() and ctl.screens is not None and serials:
+                        if any(
+                            (w := ctl.screens.workers.get(s)) is not None and w.status.kind == "h2s"
+                            for s in serials
+                        ):
+                            return self._json(
+                                403,
+                                {"error": "forbidden: CPU cooler media requires this PC, Home Assistant with its key, or the phone page"},
+                            )
+                    ctl.set_screens(mode, serials)
             elif path == "/api/screens/library":
                 if not self._local_only():
                     return

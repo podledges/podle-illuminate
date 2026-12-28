@@ -213,7 +213,7 @@
   .place.off { cursor: default; fill-opacity: .3; }
   .place.off:hover { fill: currentColor; fill-opacity: .3; }
 
-  /* A fan screen, drawn round as the panel is. The picture inside is the server's own frame. */
+  /* A screen preview, round for fan screens and square (1:1) for the cooler screen. */
   .screen-face {
     position: relative;
     justify-self: center;
@@ -227,6 +227,9 @@
     touch-action: none;
     user-select: none;
     outline: none;
+  }
+  .screen-face[data-shape="square"] {
+    border-radius: 0;
   }
   .screen-face.ready { cursor: grab; }
   .screen-face.ready:active { cursor: grabbing; }

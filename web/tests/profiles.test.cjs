@@ -1247,3 +1247,49 @@ test("a refused light change is reported and the server's state stands", async (
   await p.poll();
   assert.equal(toggle.checked, true);
 });
+
+test("switching to the square CPU cooler sets square preview shape and disables fan-only controls", async () => {
+  const p = await page();
+  p.server.library = [{ id: "aaaaaaaaaaaaaaaa", name: "sky", width: 1600, height: 900 }];
+  const sc = screensState({ library: true, sending: true });
+  for (const s of sc.screens) {
+    Object.assign(s, {
+      kind: "tl", shape: "circle", size: 400, modes: ["off", "photo", "identify", "stats"],
+      available: true, unavailable_reason: null, image: "aaaaaaaaaaaaaaaa", picture: "library", placement: { ...FIT },
+    });
+  }
+  sc.screens.push({
+    serial: "H2S-120EE4E566E1", label: "CPU cooler", index: 3, kind: "h2s", shape: "square", size: 480,
+    modes: ["off", "photo"], available: false,
+    unavailable_reason: "Connect the cooler USB 2.0 cable and enable --pump-media after supervised testing",
+    availability: "usb_setup_needed", sending: false, mode: "off", frames: 0, last_ms: 0, age_s: null, error: null,
+    image: "aaaaaaaaaaaaaaaa", picture: "library", placement: { ...FIT },
+  });
+  p.server.state = { ...p.server.state, screens: sc };
+  await p.poll();
+
+  // Fan selected initially: round preview, all mode buttons enabled
+  assert.equal(p.elements["screens-face"].dataset.shape, "circle");
+  assert.equal(p.screen("identify").disabled, false);
+  assert.equal(p.screen("stats").disabled, false);
+  assert.equal(p.screen("photo").disabled, false);
+
+  // Switch to CPU cooler: square preview, identify/stats/photo disabled (unavailable), off still enabled
+  p.elements["screens-pick"].value = "H2S-120EE4E566E1";
+  p.elements["screens-pick"].listeners.change();
+  await settle();
+  assert.equal(p.elements["screens-face"].dataset.shape, "square");
+  assert.equal(p.screen("identify").disabled, true);
+  assert.equal(p.screen("stats").disabled, true);
+  assert.equal(p.screen("photo").disabled, true);
+  assert.equal(p.screen("off").disabled, false);
+  assert.match(p.elements["screens-list"].children[2].textContent, /CPU cooler · unavailable · Connect the cooler USB 2\.0/);
+
+  // Switch back to fan: round preview restored and buttons re-enabled
+  p.elements["screens-pick"].value = "69F1BC42741E1666";
+  p.elements["screens-pick"].listeners.change();
+  await settle();
+  assert.equal(p.elements["screens-face"].dataset.shape, "circle");
+  assert.equal(p.screen("identify").disabled, false);
+  assert.equal(p.screen("photo").disabled, false);
+});

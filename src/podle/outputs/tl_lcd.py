@@ -24,8 +24,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
 
-from podle.screens import clips
+from podle.config import SCREEN_SPECS, ScreenSpec
+from podle.screens import Refused, clips
 from podle.screens.frame import FrameBuilder, check_frame
+from podle.screens.h2s_frame import H2SFrameBuilder
 from podle.screens.placement import DEFAULT, Placement
 
 VID, PID = 0x1CBE, 0x0006
@@ -181,12 +183,40 @@ class ScreenStatus:
     last_ms: float = 0.0
     last_sent_at: float | None = None
     error: str | None = None
+    kind: str = "tl"
+    shape: str = "circle"
+    size: int = 400
+    modes: tuple[str, ...] = MODES
+    available: bool = True
+    unavailable_reason: str | None = None
+    sending: bool = False
+    queued: bool = False
+
+    @property
+    def availability(self) -> str:
+        if not self.available:
+            return "usb_setup_needed"
+        if not self.sending:
+            return "dry_run"
+        if self.error:
+            return "error"
+        if self.queued:
+            return "queued"
+        return "ready"
 
     def as_dict(self, now: float) -> dict:
         return {
             "serial": self.serial,
             "label": self.label,
             "index": self.index,
+            "kind": self.kind,
+            "shape": self.shape,
+            "size": self.size,
+            "modes": list(self.modes),
+            "available": self.available,
+            "unavailable_reason": self.unavailable_reason,
+            "availability": self.availability,
+            "sending": self.sending,
             "mode": self.mode,
             "frames": self.frames,
             "last_ms": round(self.last_ms),
@@ -195,20 +225,51 @@ class ScreenStatus:
         }
 
 
+class _RefusingTransport:
+    """Guard transport for an unavailable target: never opens USB."""
+
+    def __init__(self, serial: str, reason: str = "screen is not available for live writes"):
+        self.serial = serial
+        self._reason = reason
+
+    def open(self) -> None:
+        raise Refused(self._reason)
+
+    def write(self, frame) -> None:
+        raise Refused(self._reason)
+
+    def close(self) -> None:
+        pass
+
+
 class ScreenWorker:
     """Sends one screen's frames from its own thread. `submit` never blocks."""
 
-    def __init__(self, status: ScreenStatus, transport_factory: Callable, clock: Callable[[], float] = time.monotonic):
+    def __init__(
+        self,
+        status: ScreenStatus,
+        transport_factory: Callable,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        builder_factory: Callable | None = None,
+        transport_serial: str | None = None,
+        retry_on_error: bool = True,
+        close_on_cancel: bool = False,
+    ):
         self.status = status
         self._factory = transport_factory
+        self._transport_serial = transport_serial or status.serial
         self._clock = clock
-        self._builder = FrameBuilder()
+        self._builder = (builder_factory or FrameBuilder)()
+        self._retry_on_error = retry_on_error
+        self._close_on_cancel = close_on_cancel
         self._lock = threading.Lock()
         self._job: bytes | None = None
         self._loop: clips.Loop = ()
         self._next = 0
         self._due = 0.0
         self._gen = 0  # bumped by every submit and cancel: a frame held across one of them is stale
+        self._close_requested = False
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._idle = threading.Event()
@@ -229,8 +290,10 @@ class ScreenWorker:
             self._loop = ()
             self._next = 0
             self._job = jpeg
+            self._close_requested = False
             self._gen += 1
             gen = self._gen
+            self.status.queued = True
             self._idle.clear()
         self._wake.set()
         return gen
@@ -259,7 +322,12 @@ class ScreenWorker:
             self._loop = ()
             self._gen += 1
             self.status.error = None
+            self.status.queued = False
+            if self._close_on_cancel:
+                self._close_requested = True
             self._idle.set()
+        if self._close_on_cancel:
+            self._wake.set()
 
     def wait_idle(self, timeout: float) -> bool:
         return self._idle.wait(timeout)
@@ -285,27 +353,48 @@ class ScreenWorker:
         with self._lock:
             if self._gen == gen:  # a failure after an Off or a newer frame is not this screen's to show
                 self.status.error = message
+                if not self._retry_on_error:
+                    self._job = None
+                    self._loop = ()
+                    self._gen += 1
+                    self.status.queued = False
         self._close()
-        self._retry_at = self._clock() + RETRY_S
+        if self._retry_on_error:
+            self._retry_at = self._clock() + RETRY_S
 
     def _run(self) -> None:
         while not self._stop.is_set():
             with self._lock:
+                close_now = self._close_requested and self._job is None
+                if close_now:
+                    self._close_requested = False
                 wait = None
-                if self._loop and self._job is None:
+                if not close_now and self._loop and self._job is None:
                     wait = max(0.0, self._due - self._clock())
+            if close_now:
+                self._close()
+                continue
             self._wake.wait(wait if wait is not None else 0.5)
             self._wake.clear()
             if self._stop.is_set():
                 break
             with self._lock:
+                if self._close_requested and self._job is None:
+                    self._close_requested = False
+                    should_close = True
+                else:
+                    should_close = False
                 jpeg, self._job = self._job, None
-                if jpeg is None and self._loop and self._clock() >= self._due:
+                if jpeg is None and not should_close and self._loop and self._clock() >= self._due:
                     jpeg = self._loop[self._next][0]
                     self._idle.clear()
                 gen = self._gen
                 if jpeg is None:
+                    self.status.queued = False
                     self._idle.set()
+            if should_close:
+                self._close()
+                continue
             if jpeg is None:
                 continue
             wait = self._retry_at - self._clock()
@@ -318,23 +407,31 @@ class ScreenWorker:
                 continue
             started = self._clock()
             ok = self._send(jpeg, gen)
+            close_after = False
             with self._lock:
-                if not ok and self._gen == gen:  # retried after the back-off, unless replaced or cancelled
+                if self._close_requested and self._job is None:
+                    self._close_requested = False
+                    close_after = True
+                if not ok and self._retry_on_error and self._gen == gen:
+                    # Retried after the back-off, unless replaced or cancelled.
                     self._job = jpeg
                     self._wake.set()
-                elif self._loop and self._gen == gen:
+                elif ok and self._loop and self._gen == gen:
                     # Never catch up in bursts after slow USB or a retry.
                     self._due = started + self._loop[self._next][1] / clips.FPS
                     self._next = (self._next + 1) % len(self._loop)
                     self._wake.set()
                 if self._job is None or (not ok and self._gen == gen):  # a held retry is not work in flight
+                    self.status.queued = False
                     self._idle.set()
+            if close_after:
+                self._close()
 
     def _send(self, jpeg: bytes, gen: int) -> bool:
         start = time.perf_counter()
         try:
             if self._transport is None:
-                t = self._factory(self.status.serial)
+                t = self._factory(self._transport_serial)
                 try:
                     t.open()
                 except BaseException:
@@ -346,24 +443,30 @@ class ScreenWorker:
         except Exception as e:
             self._fail(f"{type(e).__name__}: {e}", gen)
             return False
-        self.status.frames += 1
-        self.status.last_ms = (time.perf_counter() - start) * 1000
-        self.status.last_sent_at = self._clock()
-        self.status.error = None
+        with self._lock:
+            if self._gen != gen:  # Stop or a newer play arrived during the USB transfer
+                return False
+            self.status.frames += 1
+            self.status.last_ms = (time.perf_counter() - start) * 1000
+            self.status.last_sent_at = self._clock()
+            self.status.error = None
         return True
 
 
 class ScreenManager:
-    """The fan screens named in `devices.toml`'s [[screen]] table, driven independently of the lights."""
+    """The configured screens (TL fans + optional H2S cooler), driven independently of the lights."""
 
     def __init__(
         self,
         screens: list,  # podle.config.Screen
         *,
         send: bool = False,
+        pump_media: bool = False,
+        h2s_clips: bool = False,
         sensors=None,
         stats_interval: float = MIN_STATS_INTERVAL,
         transport_factory: Callable | None = None,
+        h2s_transport_factory: Callable | None = None,
         card_factory: Callable | None = None,
         photo_loader: Callable | None = None,
         library=None,  # podle.screens.library.ScreenLibrary: the site's pictures and each screen's pick
@@ -372,6 +475,8 @@ class ScreenManager:
         if stats_interval < MIN_STATS_INTERVAL:
             raise ValueError(f"stats refresh is at most once every {MIN_STATS_INTERVAL:g} s")
         self.send_for_real = send
+        self.pump_media = bool(pump_media)
+        self.h2s_clips = bool(h2s_clips)
         self.sensors = sensors
         self.stats_interval = stats_interval
         self._clock = clock
@@ -380,6 +485,7 @@ class ScreenManager:
                 transport_factory = UsbScreenTransport
             else:
                 transport_factory = DryRunScreenTransport
+        self._custom_card_factory = card_factory is not None
         if card_factory is None:
             from podle.screens.render import Card
 
@@ -395,15 +501,99 @@ class ScreenManager:
         self._images = {s.serial: s.image for s in screens}
         self._image_ids = {s.serial: s.image_id for s in screens}  # library picture, or None for a file
         self._placements = {s.serial: s.placement for s in screens}
+        self._specs: dict[str, ScreenSpec] = {
+            s.serial: getattr(s, "spec", SCREEN_SPECS["tl"]) for s in screens
+        }
         self._cards: dict[str, object] = {}
-        self._preview_card = None
+        self._preview_cards: dict[str, object] = {}
         self.workers: dict[str, ScreenWorker] = {}
         for i, s in enumerate(screens):
-            status = ScreenStatus(serial=s.serial, label=s.label, index=s.index or i + 1)
-            self.workers[s.serial] = ScreenWorker(status, transport_factory, clock)
+            spec = self._specs[s.serial]
+            if spec.kind == "h2s":
+                from podle.outputs.h2s_lcd import DryRunH2STransport, H2SUsbTransport
+
+                usb_pin = getattr(s, "usb_serial", None)
+                if not send:
+                    available, reason, target_sending = True, None, False
+                    w_factory = h2s_transport_factory or DryRunH2STransport
+                    w_serial = usb_pin or s.serial
+                elif not self.pump_media:
+                    available = False
+                    reason = "Connect the cooler USB 2.0 cable and enable --pump-media after supervised testing"
+                    target_sending = False
+                    w_factory = lambda ser, r=reason: _RefusingTransport(ser, r)
+                    w_serial = s.serial
+                elif h2s_transport_factory is not None:
+                    available, reason, target_sending = True, None, True
+                    w_factory = h2s_transport_factory
+                    w_serial = usb_pin or s.serial
+                elif not usb_pin:
+                    available = False
+                    reason = "Connect the cooler USB 2.0 cable and pin [h2s] serial in state/screens.toml"
+                    target_sending = False
+                    w_factory = lambda ser, r=reason: _RefusingTransport(ser, r)
+                    w_serial = s.serial
+                else:
+                    available, reason, target_sending = True, None, True
+                    w_factory = H2SUsbTransport
+                    w_serial = usb_pin
+                status = ScreenStatus(
+                    serial=s.serial,
+                    label=s.label,
+                    index=s.index or i + 1,
+                    kind=spec.kind,
+                    shape=spec.shape,
+                    size=spec.size,
+                    modes=spec.modes,
+                    available=available,
+                    unavailable_reason=reason,
+                    sending=target_sending,
+                )
+                self.workers[s.serial] = ScreenWorker(
+                    status,
+                    w_factory,
+                    clock,
+                    builder_factory=H2SFrameBuilder,
+                    transport_serial=w_serial,
+                    retry_on_error=False,
+                    close_on_cancel=True,
+                )
+            else:
+                status = ScreenStatus(
+                    serial=s.serial,
+                    label=s.label,
+                    index=s.index or i + 1,
+                    kind=spec.kind,
+                    shape=spec.shape,
+                    size=spec.size,
+                    modes=spec.modes,
+                    available=True,
+                    unavailable_reason=None,
+                    sending=bool(send),
+                )
+                self.workers[s.serial] = ScreenWorker(status, transport_factory, clock)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def _new_card(self, spec: ScreenSpec):
+        if self._custom_card_factory:
+            try:
+                return self._card_factory(size=spec.size, max_jpeg=spec.max_jpeg)
+            except TypeError:
+                return self._card_factory()
+        return self._card_factory(size=spec.size, max_jpeg=spec.max_jpeg)
+
+    def _validate_target(self, w: ScreenWorker, mode: str, *, has_clip: bool = False) -> None:
+        """Check per-target mode support, availability, and live clip qualification before mutating state."""
+        if mode == "off":
+            return
+        if mode not in w.status.modes:
+            raise Refused(f"{w.status.label} does not support {mode} mode")
+        if not w.status.available:
+            raise Refused(w.status.unavailable_reason or f"{w.status.label} is not available")
+        if has_clip and w.status.kind == "h2s" and self.send_for_real and not self.h2s_clips:
+            raise Refused("animated clips on the CPU cooler are not qualified yet; choose a still picture")
 
     # -- lifecycle -------------------------------------------------------------------
     def start(self) -> None:
@@ -440,7 +630,15 @@ class ScreenManager:
             raise ValueError("a live screen write names exactly one screen (serials: [one serial])")
         elif serials is not None and not serials:
             raise ValueError("name at least one screen, or none for all")
-        targets = self._pick(serials)
+        if serials is None and mode != "off":
+            # Never implicitly write to the H2S cooler via an all-screen mode call.
+            targets = [w for w in self.workers.values() if w.status.kind != "h2s"]
+            if not targets:
+                raise ValueError("name the screen to write to")
+        else:
+            targets = self._pick(serials)
+        for w in targets:
+            self._validate_target(w, mode)
         with self._lock:  # one renderer at a time: the stats thread draws on the same canvases
             readings = self._readings() if mode == "stats" else None
             if mode == "photo":
@@ -450,6 +648,11 @@ class ScreenManager:
                         f"no image set for {', '.join(missing)}: pick one in the control site, pass --image, "
                         "or set image in state/screens.toml"
                     )
+                for w in targets:
+                    serial = w.status.serial
+                    path = self._images[serial]
+                    has_clip = bool(self._image_ids[serial] and path is not None and path.with_suffix(".zip").is_file())
+                    self._validate_target(w, mode, has_clip=has_clip)
                 # Decode every picture before changing anything, so a bad file changes no screen.
                 pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
             frames = {}
@@ -496,8 +699,11 @@ class ScreenManager:
                 if image_id is None:
                     raise ValueError("name a library picture (image), or keep the screen's own")
                 path = self.library.path(image_id)
-            picture = self._photo(path)
             playing = show or w.status.mode == "photo"
+            if playing:
+                has_clip = bool(image_id and path.with_suffix(".zip").is_file())
+                self._validate_target(w, "photo", has_clip=has_clip)
+            picture = self._photo(path)
             if playing:
                 frame, clip = self._placed(w, picture, path, image_id, placement)
             self.library.save_pick(serial, image_id, placement)
@@ -528,8 +734,9 @@ class ScreenManager:
 
     def _render_loop(self, worker, gen: int, clip, placement) -> None:
         try:
+            spec = self._specs[worker.status.serial]
             loop = clips.render(
-                clip, self._card_factory(), placement,
+                clip, self._new_card(spec), placement,
                 alive=lambda: not self._stop.is_set() and worker.current(gen),
             )
         except Exception as e:
@@ -555,10 +762,12 @@ class ScreenManager:
                 if path is None:
                     raise ValueError(f"no picture chosen for {w.status.label} yet")
             picture = self._photo(path)
-            if self._preview_card is None:
-                self._preview_card = self._card_factory()
+            spec = self._specs[serial]
+            card = self._preview_cards.get(spec.kind)
+            if card is None:
+                card = self._preview_cards[spec.kind] = self._new_card(spec)
             placement = placement or self._placements[serial]
-            return self._preview_card.photo(picture, placement)
+            return card.photo(picture, placement)
 
     def _photo(self, path):
         image = self._photos.get(path)
@@ -583,7 +792,7 @@ class ScreenManager:
         # Rendering happens under self._lock on the caller or the stats thread, never on a worker.
         c = self._cards.get(w.status.serial)
         if c is None:
-            c = self._cards[w.status.serial] = self._card_factory()
+            c = self._cards[w.status.serial] = self._new_card(self._specs[w.status.serial])
         return c
 
     def _readings(self) -> dict:

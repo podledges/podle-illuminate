@@ -112,7 +112,8 @@ Another user's device, a tagged device, an unknown one, or no answer from Tailsc
 So does this PC itself, because Home Assistant's server on this PC would look the same; use the control site here.
 After the redirect the secret is in that browser's address bar and history, as when the printed URL is opened by hand.
 
-The round view on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement.
+The preview on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement: round (400x400) for fan screens and square 1:1 (480x480) for the CPU cooler.
+`/edit?target=h2s` passes the allowlisted `h2s` hint across the owner-checked redirect so Home Assistant's **Edit / crop** button opens straight onto the square CPU cooler target.
 **Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
 A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
 `--send` is still required for a live write.
@@ -148,3 +149,36 @@ The transport decrypts the header and refuses anything that is not a whole 10240
 Each screen has its own worker thread and a latest-only slot: a newer card replaces one not yet sent, so a slow or unplugged screen holds at most one waiting frame.
 A failed open or write is shown on that screen's line in the site, closes its USB handle, and is retried after 5 s (a photo or identify frame is held for that retry, unless a newer card replaces it or Off drops it); the other screens, the lights and the engine are not involved.
 Rendering and framing reuse one canvas, one JPEG buffer and one 100 KB transfer buffer per screen.
+
+## HydroShift II LCD-S cooler screen (USB 1cbe:a034)
+
+The CPU cooler (`HS II S1` in `devices.toml`, marked with `screen_kind = "h2s"`) appears as a fourth screen target labelled **CPU cooler** with a square 1:1 (480x480) preview and crop.
+It shares the same picture library as the three fan screens (`state/screen-images/`) and supports **Photo** and **Off** only (no fan Identify or Stats cards).
+Its USB LCD path (`src/podle/screens/h2s_frame.py` and `src/podle/outputs/h2s_lcd.py`) is separate from the TL fan transport and from the RF dongle.
+
+### Prerequisites and live send gate
+
+Custom pictures and clips on the HydroShift II LCD-S require Lian Li's USB 2.0 cable connected from the radiator (behind the decorative cover) to a free motherboard USB 2.0 header (USB 9P) so Windows enumerates `USB\VID_1CBE&PID_A034`.
+Without that cable, or while live sends are not enabled, upload, square framing and dry-run preview still work, while live writes to **CPU cooler** stay gated off and the UI states why.
+Real sends to the cooler require both:
+
+1. Pinning the measured USB serial in the git-ignored `state/screens.toml`:
+
+   ```toml
+   [h2s]
+   serial = "<measured-usb-serial>"
+   ```
+
+2. Starting `illuminate serve --screens --pump-media` (never combined with `--no-lcd`, `--dry-run`, or `--preview-only`).
+
+`illuminate screens list` reports any attached `1cbe:a034` devices in a separate read-only section without claiming them or sending initialization commands.
+Standalone `illuminate screens phone` previews the cooler but never enables live pump media.
+Animated clips render at 480x480 in dry run and stay gated off on live sends until verified on hardware.
+
+### Protocol, stop semantics and cooling safety
+
+Each still is framed as a 500-byte plaintext header (command 101 for JPEG, magic `1a 6d`, 32-bit little-endian ms clock, 32-bit big-endian payload length, zeros after), DES-CBC encrypted with `slv3tuzx` to 504 bytes, followed by six zero bytes, trailer `a1 1a`, and the raw 480x480 JPEG (`512 + n` bytes total).
+The transport validates every frame before writing, refuses non-media commands (including pump speed 97, params 250, fan sync 251, RGB 252, video 121 and desktop switch 150) and cross-protocol TL frames, performs one bounded write plus one bounded 512-byte reply read, and fails closed without automatic retry.
+**Stop** cancels queued work and releases the cooler's USB handle; as with the fan screens, the last frame may remain visible on the display.
+Custom cooler media never calls `AioComposer`, never touches RF commands (`0x12 0x21`, `0x12 0x19`, `0x12 0x22`), and never changes pump speed; lighting profiles and cooling keep their existing RF owner (`docs/cooling.md`).
+On a LAN bind, unauthenticated `POST /api/screens` requests cannot activate cooler media (they return `403`); use loopback, the keyed Home Assistant endpoints, or the authenticated phone page.

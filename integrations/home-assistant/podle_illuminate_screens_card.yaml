@@ -1,12 +1,14 @@
-# The fan screens card. Stock Home Assistant cards only: no HACS and no custom JavaScript.
+# The screens card (round fan screens + square CPU cooler screen). Stock Home Assistant cards only:
+# no HACS and no custom JavaScript.
 # Needs the podle_illuminate_screens.yaml package. Install guide: docs/home-assistant.md in the repo.
 #
 # In a dashboard: Edit > Add card > Manual, and paste this whole file. Replace 100.64.0.1 with the
-# address `illuminate serve --screens --phone` prints as "edit page". That address holds no secret.
+# address `illuminate serve --screens --phone` prints as "edit page", both occurrences. That address
+# holds no secret.
 type: vertical-stack
 cards:
   - type: entities
-    title: Fan screens
+    title: Screens
     entities:
       - entity: select.podleilluminate_screen
         name: Screen
@@ -35,23 +37,47 @@ cards:
         show_state: false
         tap_action:
           action: more-info
-      - type: button
-        name: Edit / crop
-        icon: mdi:crop-rotate
-        tap_action:
-          action: url
-          url_path: http://100.64.0.1:8878/edit
+      - type: vertical-stack
+        cards:
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: select.podleilluminate_screen
+                state_not: "CPU cooler"
+            card:
+              type: button
+              name: Edit / crop
+              icon: mdi:crop-rotate
+              tap_action:
+                action: url
+                url_path: http://100.64.0.1:8878/edit
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: select.podleilluminate_screen
+                state: "CPU cooler"
+            card:
+              type: button
+              name: Edit / crop
+              icon: mdi:crop-square
+              tap_action:
+                action: url
+                url_path: http://100.64.0.1:8878/edit?target=h2s
   - type: markdown
     content: |
       {% set screens = state_attr('sensor.podleilluminate_screens', 'screens') or {} %}
+      {%- set picked = states('select.podleilluminate_screen') %}
+      {%- set active = screens.get(picked) %}
       {%- set error = state_attr('sensor.podleilluminate_screens', 'error') %}
       {%- if error %}
       The PC refused Home Assistant: {{ error }}
       {%- elif not screens %}
-      The fan screens are not running on the PC.
+      The screens are not running on the PC.
+      {%- elif active %}
+      Selected: **{{ picked }}** · {{ active.shape | default('circle') }} {{ active.size | default(400) }} × {{ active.size | default(400) }}{% if active.available is defined and not active.available %} · {{ active.reason or 'Connect cooler USB' }}{% endif %}
       {%- endif %}
       {%- for name, s in screens.items() %}
-      - **{{ name }}**: {{ s.error or ((s.picture or 'its own picture') if s.mode == 'photo' else 'stopped' if s.mode == 'off' else s.mode) }}
+      - **{{ name }}**{% if s.shape | default('circle') == 'square' %} (square {{ s.size | default(480) }}×{{ s.size | default(480) }}){% endif %}: {{ s.reason if (s.available is defined and not s.available and s.reason) else 'unavailable' if (s.available is defined and not s.available) else s.error or ((s.picture or 'its own picture') if s.mode == 'photo' else 'stopped' if s.mode == 'off' else s.mode) }}
       {%- endfor %}
       {%- if screens and not state_attr('sensor.podleilluminate_screens', 'sending') %}
 

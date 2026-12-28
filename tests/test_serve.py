@@ -1872,7 +1872,7 @@ def test_serve_screens_send_exactly_when_the_lights_do(extra, sending, monkeypat
     monkeypatch.setattr("podle.cli._screen_manager", manager)
     assert main(["serve", "--screens", "--duration", "0.01", "--port", "0", *extra]) == 0
     assert made == [sending]
-    assert "screens -> 3 fan screen(s), off until picked in the site" in capsys.readouterr().out
+    assert "screens -> 3 fan screen(s), 1 cooler screen, off until picked in the site" in capsys.readouterr().out
 
 
 def test_serve_without_screens_drives_none(monkeypatch):

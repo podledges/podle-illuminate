@@ -74,6 +74,7 @@ mac = "12:0e:e4:e5:66:e1"
 kind = "pump"
 role = "pump"
 led_count = 24
+screen_kind = "h2s"   # square 480x480 USB LCD (1cbe:a034); live writes stay off until qualified and pinned in state/screens.toml
 
 # TL Wireless fan screens (USB 1cbe:0006), one per USB serial, in the order the control site lists them.
 # The picture they show is chosen on this PC, not here: in the control site (saved in the git-ignored

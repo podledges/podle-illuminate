@@ -15,6 +15,7 @@ from podle.screens.placement import Placement
 
 KINDS = ("pump", "fans", "strimer")
 POSITIONS = ("rear", "side", "bottom")  # where a fan group sits; the control site draws exactly these
+DEVICE_SCREEN_KINDS = ("h2s",)  # opt-in LCD models declared on a [[device]] entry
 _HEX = re.compile(r"^#([0-9a-fA-F]{6})\Z")  # the one colour form the palette rewriter can write back
 _COLOR_LINE = re.compile(r'^(\s*)([A-Za-z0-9_-]+)(\s*=\s*)(["\'])#([0-9A-Fa-f]{6})\4(.*)$')  # TOML bare key
 
@@ -162,12 +163,22 @@ class Device:
     position: str = ""
     fans: list[str] = field(default_factory=list)
     order: int = 0
+    screen_kind: str = ""
     pos: np.ndarray = field(init=False, repr=False)
     seg: np.ndarray = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
             raise ValueError(f"{self.name}: kind must be one of {KINDS}, not {self.kind!r}")
+        if self.screen_kind:
+            if self.screen_kind not in DEVICE_SCREEN_KINDS:
+                raise ValueError(
+                    f"{self.name}: screen_kind must be one of {DEVICE_SCREEN_KINDS}, not {self.screen_kind!r}"
+                )
+            if self.kind != "pump":
+                raise ValueError(f"{self.name}: only a 'pump' device can set screen_kind")
+            if not self.mac:
+                raise ValueError(f"{self.name}: screen_kind {self.screen_kind!r} needs a mac")
         n, groups = self.led_count, self.segments
         if groups < 1 or n < 1 or n % groups:
             raise ValueError(f"{self.name}: led_count {n} must be a positive multiple of {groups}")
@@ -232,6 +243,7 @@ def load_devices(path: Path | None = None) -> list[Device]:
                 position=d.get("position", ""),
                 fans=[str(f) for f in d.get("fans", [])],
                 order=i,
+                screen_kind=str(d.get("screen_kind", "")).strip(),
             )
         )
     names = [d.name for d in devices]
@@ -249,8 +261,31 @@ def load_devices(path: Path | None = None) -> list[Device]:
 
 
 @dataclass(frozen=True)
+class ScreenSpec:
+    """Immutable hardware capabilities for one screen model."""
+
+    kind: str
+    shape: str  # "circle" or "square"
+    size: int  # panel edge in pixels
+    modes: tuple[str, ...]  # allowed modes for this target
+    max_jpeg: int  # upper JPEG byte budget for one still frame
+
+
+SCREEN_SPECS: dict[str, ScreenSpec] = {
+    "tl": ScreenSpec("tl", "circle", 400, ("off", "photo", "identify", "stats"), 101888),
+    "h2s": ScreenSpec("h2s", "square", 480, ("off", "photo"), 512000),
+}
+SCREEN_KINDS = tuple(SCREEN_SPECS)
+
+
+@dataclass(frozen=True)
 class Screen:
-    """One TL Wireless fan screen, by its USB serial. `label` says which fan it sits on.
+    """One LCD screen target, keyed by a stable identifier in `serial`.
+
+    For TL Wireless fan screens (`kind == "tl"`), `serial` is the USB serial from `devices.toml`.
+    For a HydroShift II LCD-S cooler (`kind == "h2s"`), `serial` is a stable logical key derived
+    from the pump's MAC (`H2S-<MAC>`), while `usb_serial` holds the optional local USB serial pin
+    from `state/screens.toml` (`[h2s] serial = "..."`).
 
     `image` is the picture it shows in photo mode, chosen on this PC (`screen_image`, or a pick in the
     site's picture library, `podle.screens.library.chosen`), or None. `image_id` names that library
@@ -263,10 +298,24 @@ class Screen:
     index: int = 0
     image_id: str | None = None
     placement: Placement = DEFAULT_PLACEMENT
+    kind: str = "tl"
+    usb_serial: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in SCREEN_SPECS:
+            raise ValueError(f"screen {self.serial}: kind must be one of {SCREEN_KINDS}, not {self.kind!r}")
+
+    @property
+    def spec(self) -> ScreenSpec:
+        return SCREEN_SPECS[self.kind]
 
 
 _SERIAL = re.compile(r"^[0-9A-F]{8,32}\Z")
+_H2S_USB_SERIAL = re.compile(r"^[0-9A-Za-z._-]{4,64}\Z")
+_MAC_HEX = re.compile(r"^[0-9A-Fa-f]{12}\Z")
+_UNSET = object()
 SCREEN_SETTINGS = "screens.toml"  # in state/, git-ignored: this PC's own picture, never committed
+COOLER_SCREEN_LABEL = "CPU cooler"
 
 
 def local_path(value: str, base: Path) -> Path:
@@ -318,6 +367,82 @@ def load_screens(path: Path | None = None, image: Path | None = None) -> list[Sc
     serials = [s.serial for s in screens]
     if len(set(serials)) != len(serials):
         raise ValueError(f"{path}: two [[screen]] entries share a serial")
+    return screens
+
+
+def h2s_logical_serial(mac: str) -> str:
+    """Stable uppercase logical key for a HydroShift II LCD-S screen, separate from any USB serial."""
+    clean = re.sub(r"[:-]", "", str(mac or "").strip())
+    if not _MAC_HEX.match(clean):
+        raise ValueError(f"HydroShift MAC {mac!r} is not 12 hex digits")
+    return f"H2S-{clean.upper()}"
+
+
+def h2s_usb_serial(path: Path | None = None) -> str | None:
+    """The locally measured USB serial pin for the HydroShift LCD from `state/screens.toml` (`[h2s]`).
+
+    Read independently of `screen_image()`. Returns None when the file, table or serial is absent.
+    """
+    settings = path or home() / "state" / SCREEN_SETTINGS
+    if not settings.is_file():
+        return None
+    with open(settings, "rb") as f:
+        data = tomllib.load(f)
+    section = data.get("h2s")
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise ValueError(f"{settings}: [h2s] must be a table")
+    value = section.get("serial")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _H2S_USB_SERIAL.match(value.strip()):
+        raise ValueError(f"{settings}: [h2s].serial must be a non-empty USB serial string")
+    return value.strip().upper()
+
+
+def media_screens(
+    path: Path | None = None,
+    image: Path | None = None,
+    *,
+    h2s_serial: str | None | object = _UNSET,
+) -> list[Screen]:
+    """Every media-capable screen from `devices.toml`: TL fan screens, plus one configured H2S cooler if declared."""
+    screens = load_screens(path, image=image)
+    devices = load_devices(path)
+    h2s_devs = [d for d in devices if d.screen_kind == "h2s"]
+    if len(h2s_devs) > 1:
+        src = path or home() / "devices.toml"
+        raise ValueError(f"{src}: at most one [[device]] may set screen_kind = 'h2s'")
+    if not h2s_devs:
+        return screens
+    dev = h2s_devs[0]
+    logical = h2s_logical_serial(dev.mac)
+    if any(s.serial == logical for s in screens):
+        src = path or home() / "devices.toml"
+        raise ValueError(f"{src}: screen key {logical} collides with a [[screen]] serial")
+    if any(s.label == COOLER_SCREEN_LABEL for s in screens):
+        src = path or home() / "devices.toml"
+        raise ValueError(f"{src}: a [[screen]] already uses label {COOLER_SCREEN_LABEL!r}")
+    if h2s_serial is _UNSET:
+        usb_pin = h2s_usb_serial()
+    elif h2s_serial is None:
+        usb_pin = None
+    else:
+        pin = str(h2s_serial).strip()
+        if not _H2S_USB_SERIAL.match(pin):
+            raise ValueError(f"invalid H2S USB serial pin: {h2s_serial!r}")
+        usb_pin = pin.upper()
+    screens.append(
+        Screen(
+            serial=logical,
+            label=COOLER_SCREEN_LABEL,
+            image=image,
+            index=len(screens) + 1,
+            kind="h2s",
+            usb_serial=usb_pin,
+        )
+    )
     return screens
 
 

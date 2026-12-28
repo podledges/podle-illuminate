@@ -29,12 +29,13 @@ from podle.serve import MAX_BODY, RefusingHandler, Unread
 
 TOKEN_BYTES = 18
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
+EDIT_TARGETS = frozenset({"h2s"})
 PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Fan screen</title>
+<title>Screen media</title>
 <style>
 :root { color-scheme: dark; --bg:#120e16; --ink:#fff1e6; --dim:#8a7e8c; --pink:#ff9ed8; --cyan:#5ce1e6; }
 html,body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.4 system-ui,sans-serif; }
@@ -43,12 +44,14 @@ h1 { font-size:1.1rem; font-weight:600; margin:0 0 .75rem; }
 label, p, button { font: inherit; }
 .face { width:min(80vw,20rem); aspect-ratio:1; margin:0 auto 1rem; border-radius:50%; overflow:hidden;
         background:#0c0a12; border:3px solid var(--cyan); touch-action:none; position:relative; }
+.face[data-shape="square"] { border-radius:0; }
 .face img { width:100%; height:100%; object-fit:cover; display:block; }
 .face .empty { position:absolute; inset:0; display:grid; place-items:center; color:var(--dim); text-align:center; padding:1rem; pointer-events:none; }
 .face:has(img:not([hidden])) .empty { display:none; }
 .row { display:flex; gap:.5rem; flex-wrap:wrap; margin:.5rem 0; align-items:center; }
 select, input[type=file], button { background:#1c1620; color:var(--ink); border:1px solid #3a3040; border-radius:.5rem; padding:.5rem .7rem; }
 button { background:var(--pink); color:#120e16; border:0; font-weight:600; }
+button:disabled { opacity:.45; cursor:not-allowed; }
 input[type=range] { width:100%; }
 .note { color:var(--dim); font-size:.85rem; min-height:1.2em; }
 .error { color:#ff8aa0; min-height:1.2em; }
@@ -56,12 +59,13 @@ input[type=range] { width:100%; }
 </head>
 <body>
 <main>
-  <h1>Show a picture on a fan screen</h1>
-  <p class="note">JPEG, PNG, WebP, GIF, MP4 or MOV. The round view is what the screen will show.</p>
+  <h1>Show a picture on a screen</h1>
+  <p class="note" id="hint">JPEG, PNG, WebP, GIF, MP4 or MOV. The preview matches what the screen will show.</p>
   <label class="row">Screen
     <select id="serial"></select>
+    <span class="note" id="target-meta"></span>
   </label>
-  <div class="face" id="face" aria-label="What the screen will show">
+  <div class="face" id="face" data-shape="circle" aria-label="Round 400 by 400 screen preview">
     <img id="preview" alt="" hidden>
     <span class="empty" id="empty">Upload a picture</span>
   </div>
@@ -87,21 +91,55 @@ const api = (path, opt) => fetch(path, opt).then(async r => {
   if (type.includes("json")) return JSON.parse(t);
   return t;
 });
-const state = { screens: [], unsaved: false, image: null, placement: {x:0,y:0,zoom:1,rotate:0}, dragging: null };
+const state = { screens: [], sending: false, unsaved: false, image: null, placement: {x:0,y:0,zoom:1,rotate:0}, dragging: null };
 const $ = id => document.getElementById(id);
 const serial = () => $("serial").value;
+const currentScreen = () => state.screens.find(x => x.serial === serial()) || null;
 function qs() {
   const p = state.placement;
   const q = new URLSearchParams({ serial: serial(), x: p.x, y: p.y, zoom: p.zoom, rotate: p.rotate });
   if (state.image) q.set("image", state.image);
   return q;
 }
-let previewUrl = null, previewBusy = false, previewDirty = false;
+function applyScreenMeta(screen) {
+  const shape = screen && screen.shape === "square" ? "square" : "circle";
+  const size = (screen && screen.size) || (shape === "square" ? 480 : 400);
+  const f = $("face");
+  f.dataset.shape = shape;
+  f.setAttribute("aria-label", shape === "square"
+    ? `Square ${size} by ${size} screen preview`
+    : `Round ${size} by ${size} screen preview`);
+  $("hint").textContent = shape === "square"
+    ? `JPEG, PNG, WebP, GIF, MP4 or MOV. The square ${size}x${size} view is what the screen will show.`
+    : `JPEG, PNG, WebP, GIF, MP4 or MOV. The round ${size}x${size} view is what the screen will show.`;
+  $("target-meta").textContent = shape === "square" ? `Square · ${size}x${size}` : `Round · ${size}x${size}`;
+  const available = !screen || screen.available !== false;
+  $("show").disabled = !available;
+  if (!available) {
+    $("mode").textContent = screen.unavailable_reason || "Screen is unavailable for live writes.";
+  } else if (!state.sending || (screen && screen.sending === false)) {
+    $("mode").textContent = "Dry run: nothing is sent to the screens.";
+  } else {
+    $("mode").textContent = "";
+  }
+}
+let previewUrl = null, previewBusy = false, previewDirty = false, previewSeq = 0;
 async function fetchPreview() {
-  if (!serial() || !state.image) { $("preview").hidden = true; $("empty").hidden = false; return; }
+  const seq = ++previewSeq;
+  if (!serial() || !state.image) {
+    if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+    $("preview").hidden = true;
+    $("empty").hidden = false;
+    return;
+  }
   const r = await fetch("preview?" + qs());
-  if (!r.ok) throw new Error((await r.json()).error || "preview failed");
-  const url = URL.createObjectURL(await r.blob());
+  if (!r.ok) {
+    if (seq !== previewSeq) return;
+    throw new Error((await r.json()).error || "preview failed");
+  }
+  const blob = await r.blob();
+  if (seq !== previewSeq) return;
+  const url = URL.createObjectURL(blob);
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = url;
   $("preview").src = url;
@@ -124,10 +162,22 @@ function adopt(screen) {
 async function load() {
   const data = await api("state");
   state.screens = data.screens;
-  $("mode").textContent = data.sending ? "" : "Dry run: nothing is sent to the screens.";
+  state.sending = !!data.sending;
   $("serial").innerHTML = data.screens.map(s =>
     `<option value="${s.serial}">${s.label}</option>`).join("");
-  adopt(data.screens[0]);
+  const target = new URLSearchParams(location.search).get("target");
+  let initial = data.screens[0] || null;
+  if (target) {
+    const matched = data.screens.find(s => s.kind === target);
+    if (matched) {
+      initial = matched;
+      $("serial").value = matched.serial;
+    } else {
+      $("note").textContent = "Requested screen target is not configured on this PC.";
+    }
+  }
+  applyScreenMeta(initial);
+  adopt(initial);
   await refreshPreview();
 }
 $("zoom").addEventListener("input", () => {
@@ -169,17 +219,25 @@ $("file").onchange = async () => {
 };
 $("show").onclick = async () => {
   $("error").textContent = "";
+  const targetSerial = serial();
+  const targetLabel = $("serial").selectedOptions[0]?.textContent || "the screen";
   try {
     const next = await api("show", { method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ serial: serial(), image: state.image, placement: state.placement }) });
+      body: JSON.stringify({ serial: targetSerial, image: state.image, placement: state.placement }) });
     state.screens = next.screens;
+    state.sending = !!next.sending;
     state.unsaved = false;
-    const label = $("serial").selectedOptions[0]?.textContent || "the screen";
-    $("note").textContent = next.sending ? "Showing on " + label + "." : "Dry run: would show on " + label + ".";
+    const shown = next.screens.find(x => x.serial === targetSerial);
+    applyScreenMeta(currentScreen());
+    const live = next.sending && (!shown || shown.sending !== false);
+    $("note").textContent = live ? "Showing on " + targetLabel + "." : "Dry run: would show on " + targetLabel + ".";
   } catch (e) { $("error").textContent = e.message; }
 };
 $("serial").onchange = async () => {
-  if (!state.unsaved) adopt(state.screens.find(x => x.serial === serial()));
+  previewSeq++;
+  const s = currentScreen();
+  applyScreenMeta(s);
+  if (!state.unsaved) adopt(s);
   await refreshPreview().catch(e => $("error").textContent = e.message);
 };
 const face = $("face");
@@ -366,8 +424,10 @@ class _PhoneHandler(RefusingHandler, BaseHTTPRequestHandler):
                 why = "only the Tailscale devices of this PC's owner can open this page"
         if why is not None:
             return self._reply(403, "text/plain; charset=utf-8", why.encode())
+        target = _one(parse_qs(urlparse(self.path).query), "target")
+        suffix = f"?target={target}" if target in EDIT_TARGETS else ""
         self.send_response(302)
-        self.send_header("Location", f"/p/{phone.secret}/")
+        self.send_header("Location", f"/p/{phone.secret}/{suffix}")
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

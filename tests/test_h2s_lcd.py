@@ -1,0 +1,657 @@
+"""Offline tests for HydroShift II LCD-S (USB 1cbe:a034) framing, transport, worker, and gates.
+
+No real USB, RF, or HID device is ever opened. All hardware checks use fake USB objects and
+in-memory cryptographic verification against the decompiled lcd207.WinUsbH2S protocol.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import threading
+import time
+import tracemalloc
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PIL")
+
+from PIL import Image, ImageDraw
+
+from podle.config import (
+    COOLER_SCREEN_LABEL,
+    Device,
+    Screen,
+    h2s_logical_serial,
+    h2s_usb_serial,
+    load_devices,
+    load_screens,
+    media_screens,
+    screen_image,
+)
+from podle.outputs import h2s_lcd, tl_lcd
+from podle.outputs.h2s_lcd import DryRunH2STransport, H2SUsbTransport
+from podle.outputs.tl_lcd import ScreenManager
+from podle.screens import Refused, clips, frame as tl_frame
+from podle.screens.des import DesCbc
+from podle.screens.h2s_frame import (
+    CMD_PUSH_JPG,
+    CMD_PUSH_PNG,
+    ENCRYPTED_HEADER_LEN,
+    HEADER_BLOCK_LEN,
+    MAX_JPEG,
+    PLAIN_HEADER_LEN,
+    SIZE,
+    TRAILER,
+    H2SFrameBuilder,
+    check_h2s_frame,
+    encrypt_h2s_header,
+)
+from podle.screens.library import ScreenLibrary
+from podle.screens.placement import Placement
+from podle.screens.render import Card
+
+
+def _make_jpeg(size: tuple[int, int] = (SIZE, SIZE), color=(92, 225, 230)) -> bytes:
+    im = Image.new("RGB", size, color)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
+def _make_png(size: tuple[int, int] = (SIZE, SIZE), color=(0, 0, 0, 0)) -> bytes:
+    im = Image.new("RGBA", size, color)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _quadrant_png(size: tuple[int, int] = (600, 600)) -> bytes:
+    """Four-corner distinct colors so square vs circle crop and corner preservation are exact."""
+    im = Image.new("RGB", size, (0, 0, 0))
+    d = ImageDraw.Draw(im)
+    w, h = size
+    d.rectangle((0, 0, w // 2, h // 2), fill=(250, 20, 20))        # top-left red
+    d.rectangle((w // 2, 0, w, h // 2), fill=(20, 250, 20))        # top-right green
+    d.rectangle((0, h // 2, w // 2, h), fill=(20, 20, 250))        # bottom-left blue
+    d.rectangle((w // 2, h // 2, w, h), fill=(250, 250, 20))       # bottom-right yellow
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _build_raw_header_frame(cmd: int, payload: bytes, clock_ms: int = 0x12345678) -> bytearray:
+    plain = bytearray(PLAIN_HEADER_LEN)
+    plain[0] = cmd
+    plain[2:4] = tl_frame.MAGIC
+    plain[4:8] = (clock_ms & 0xFFFFFFFF).to_bytes(4, "little")
+    plain[8:12] = len(payload).to_bytes(4, "big")
+    out = bytearray(HEADER_BLOCK_LEN + len(payload))
+    encrypt_h2s_header(plain, memoryview(out)[:HEADER_BLOCK_LEN])
+    out[HEADER_BLOCK_LEN:] = payload
+    return out
+
+
+# --- protocol & frame builder --------------------------------------------------------------------
+
+def test_h2s_header_matches_dotnet_des_crosscheck_sha256():
+    """Exact synthetic 500-byte plaintext cross-checked against .NET DES.Create() CBC/PKCS7."""
+    plain = bytearray(PLAIN_HEADER_LEN)
+    plain[0:12] = bytes.fromhex("65 00 1a 6d 78 56 34 12 00 01 02 03")
+    envelope = bytearray(HEADER_BLOCK_LEN)
+    encrypt_h2s_header(plain, memoryview(envelope))
+    assert envelope[ENCRYPTED_HEADER_LEN : HEADER_BLOCK_LEN - 2] == bytes(6)
+    assert envelope[HEADER_BLOCK_LEN - 2 : HEADER_BLOCK_LEN] == TRAILER
+    assert (
+        hashlib.sha256(bytes(envelope)).hexdigest()
+        == "00a90d29524e20a86015f138a3278c6f9b54354b819491354703b5dcf9f8ca64"
+    )
+
+
+def test_h2s_builder_builds_exact_length_frames_handles_clock_wrap_and_clears_tail():
+    builder = H2SFrameBuilder()
+    big = _make_jpeg(color=(255, 158, 216))
+    # Create a noisier larger JPEG followed by a smaller flat JPEG
+    noisy = Image.effect_noise((SIZE, SIZE), 80).convert("RGB")
+    buf = io.BytesIO()
+    noisy.save(buf, "JPEG", quality=90)
+    large_jpg = buf.getvalue()
+    assert len(large_jpg) > len(big)
+
+    f1 = builder.build(large_jpg, clock_ms=0x1_0000_0042)
+    assert len(f1) == HEADER_BLOCK_LEN + len(large_jpg)
+    check_h2s_frame(f1)
+    # Check low 32 bits of clock wrapped cleanly
+    head1 = DesCbc(tl_frame.KEY, tl_frame.KEY).decrypt_prefix(f1, 63)
+    assert int.from_bytes(head1[4:8], "little") == 0x42
+    assert int.from_bytes(head1[8:12], "big") == len(large_jpg)
+
+    f2 = builder.build(big, clock_ms=0xFFFFFFFF)
+    assert len(f2) == HEADER_BLOCK_LEN + len(big)
+    check_h2s_frame(f2)
+    # Stale bytes after f2 in the reused buffer must be zeroed
+    assert builder.buffer[HEADER_BLOCK_LEN + len(big) : HEADER_BLOCK_LEN + len(large_jpg)] == bytes(
+        len(large_jpg) - len(big)
+    )
+
+
+def test_h2s_png_command_102_is_guarded_separately_from_ordinary_photos():
+    builder = H2SFrameBuilder()
+    png = _make_png()
+    frame = bytes(builder.build_png(png, clock_ms=100))
+    assert len(frame) == HEADER_BLOCK_LEN + len(png)
+    with pytest.raises(PermissionError, match="allowed media command"):
+        check_h2s_frame(frame)  # default allow_png=False refuses 102
+    check_h2s_frame(frame, allow_png=True)
+
+
+@pytest.mark.parametrize("cmd", [10, 11, 15, 40, 51, 52, 97, 98, 121, 122, 123, 150, 250, 251, 252])
+def test_non_media_commands_are_refused_before_usb(cmd):
+    jpg = _make_jpeg()
+    bad = _build_raw_header_frame(cmd, jpg)
+    with pytest.raises(PermissionError):
+        check_h2s_frame(bad)
+    with pytest.raises(PermissionError):
+        check_h2s_frame(bad, allow_png=True)
+
+
+def test_corrupt_envelope_padding_length_dimensions_and_cross_protocol_are_refused():
+    builder = H2SFrameBuilder()
+    jpg = _make_jpeg()
+    good = bytearray(builder.build(jpg, clock_ms=5))
+
+    # Corrupt trailer
+    bad_trailer = bytearray(good)
+    bad_trailer[510:512] = b"\x00\x00"
+    with pytest.raises(PermissionError, match="trailer"):
+        check_h2s_frame(bad_trailer)
+
+    # Non-zero reserved envelope bytes (504..509)
+    bad_res = bytearray(good)
+    bad_res[505] = 1
+    with pytest.raises(PermissionError, match="reserved"):
+        check_h2s_frame(bad_res)
+
+    # Trailing extra byte
+    with pytest.raises(PermissionError, match="payload length"):
+        check_h2s_frame(bytes(good) + b"\x00")
+
+    # Truncated byte
+    with pytest.raises(PermissionError, match="payload length"):
+        check_h2s_frame(bytes(good)[:-1])
+
+    # Empty / too small
+    with pytest.raises(ValueError):
+        check_h2s_frame(bytes(good)[:HEADER_BLOCK_LEN])
+
+    # Oversized
+    with pytest.raises(ValueError):
+        builder.build(b"\xff\xd8\xff" + b"\x00" * MAX_JPEG, clock_ms=1)
+
+    # Wrong JPEG dimensions (400x400 instead of 480x480)
+    jpg_400 = _make_jpeg((400, 400))
+    with pytest.raises(ValueError, match="480x480"):
+        builder.build(jpg_400, clock_ms=1)
+    with pytest.raises(PermissionError, match="480x480"):
+        check_h2s_frame(_build_raw_header_frame(CMD_PUSH_JPG, jpg_400))
+
+    # Wrong PNG dimensions
+    png_400 = _make_png((400, 400))
+    with pytest.raises(ValueError, match="480x480"):
+        builder.build_png(png_400, clock_ms=1)
+    with pytest.raises(PermissionError, match="480x480"):
+        check_h2s_frame(_build_raw_header_frame(CMD_PUSH_PNG, png_400), allow_png=True)
+
+    # Bad PKCS#7 padding in decrypted plaintext
+    plain_bad_pad = bytearray(504)
+    plain_bad_pad[0] = CMD_PUSH_JPG
+    plain_bad_pad[2:4] = tl_frame.MAGIC
+    plain_bad_pad[8:12] = len(jpg).to_bytes(4, "big")
+    plain_bad_pad[500:504] = b"\x05\x05\x05\x05"  # wrong padding byte
+    # Encrypt raw 63 blocks (encrypt_into would pad 8 more, so take first 504 bytes)
+    raw_enc = DesCbc(tl_frame.KEY, tl_frame.KEY).encrypt(bytes(plain_bad_pad))[:504]
+    bad_pad_frame = raw_enc + bytes(6) + TRAILER + jpg
+    with pytest.raises(PermissionError):
+        check_h2s_frame(bad_pad_frame)
+
+    # Cross-protocol: TL frame refused by H2S, H2S frame refused by TL
+    tl_bytes = bytes(tl_frame.FrameBuilder().build(jpg_400, clock_ms=1))
+    with pytest.raises(PermissionError):
+        check_h2s_frame(tl_bytes)
+    with pytest.raises(ValueError):
+        tl_frame.check_frame(good)
+
+
+# --- USB transport (faked, zero real hardware) ---------------------------------------------------
+
+class FakeEp:
+    def __init__(self, addr: int):
+        self.bEndpointAddress = addr
+
+
+class FakeH2SUsbDev:
+    def __init__(
+        self,
+        serial: str | None,
+        *,
+        vid: int = h2s_lcd.VID,
+        pid: int = h2s_lcd.PID,
+        endpoints: tuple[int, ...] = (h2s_lcd.EP_OUT, h2s_lcd.EP_IN),
+        short_write: bool = False,
+        reply: bytes | None = b"\x65" + bytes(511),
+        read_error: Exception | None = None,
+    ):
+        self.serial_number = serial
+        self.idVendor = vid
+        self.idProduct = pid
+        self._endpoints = [FakeEp(a) for a in endpoints]
+        self._short_write = short_write
+        self._reply = reply
+        self._read_error = read_error
+        self.writes: list[tuple[int, bytes, int]] = []
+        self.reads: list[tuple[int, int, int]] = []
+
+    def get_active_configuration(self):
+        return {(0, 0): self._endpoints}
+
+    def write(self, ep, data, timeout=0):
+        raw = bytes(data)
+        self.writes.append((ep, raw, timeout))
+        return len(raw) - 1 if self._short_write else len(raw)
+
+    def read(self, ep, size, timeout=0):
+        self.reads.append((ep, size, timeout))
+        if self._read_error is not None:
+            raise self._read_error
+        return self._reply
+
+
+def _patch_usb(monkeypatch, devs):
+    import usb.util
+
+    disposed, claimed, released = [], [], []
+    monkeypatch.setattr(h2s_lcd, "list_h2s", lambda dll=None: [(d.serial_number, d) for d in devs])
+    monkeypatch.setattr(h2s_lcd, "_dispose", lambda d: disposed.append(d))
+    monkeypatch.setattr(usb.util, "claim_interface", lambda d, i: claimed.append((d, i)))
+    monkeypatch.setattr(usb.util, "release_interface", lambda d, i: released.append((d, i)))
+    return disposed, claimed, released
+
+
+def test_h2s_usb_transport_pins_serial_verifies_descriptors_and_fails_closed(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="pinned USB serial"):
+        H2SUsbTransport("")
+
+    # Happy path
+    dev = FakeH2SUsbDev("H2SPIN0001")
+    other = FakeH2SUsbDev("H2SPIN9999")
+    disposed, claimed, released = _patch_usb(monkeypatch, [other, dev])
+    t = H2SUsbTransport("h2spin0001", lock_path=tmp_path / "h2s.lock")
+    t.open()
+    assert claimed == [(dev, 0)] and disposed == [other]
+    frame = H2SFrameBuilder().build(_make_jpeg(), clock_ms=10)
+    t.write(frame)
+    assert len(dev.writes) == 1 and dev.writes[0][0] == h2s_lcd.EP_OUT
+    assert len(dev.reads) == 1 and dev.reads[0][0] == h2s_lcd.EP_IN
+    assert t.last_reply == b"\x65" + bytes(511)
+    # Concurrent open in same process refused
+    t2 = H2SUsbTransport("H2SPIN0001", lock_path=tmp_path / "h2s2.lock")
+    with pytest.raises(RuntimeError, match="already open"):
+        t2.open()
+    # Non-media command refused before USB write
+    with pytest.raises(PermissionError):
+        t.write(_build_raw_header_frame(97, _make_jpeg()))
+    assert len(dev.writes) == 1
+    t.close()
+    assert released == [(dev, 0)] and dev in disposed
+
+
+def test_h2s_usb_transport_rejects_bad_pid_endpoints_duplicates_missing_short_write_and_timeout(monkeypatch, tmp_path):
+    # Duplicate serial
+    a, b = FakeH2SUsbDev("DUP0001"), FakeH2SUsbDev("DUP0001")
+    disposed, claimed, _ = _patch_usb(monkeypatch, [a, b])
+    with pytest.raises(RuntimeError, match="refusing to guess"):
+        H2SUsbTransport("DUP0001", lock_path=tmp_path / "dup.lock").open()
+    assert disposed == [a, b] and claimed == []
+
+    # Missing serial with busy unreadable device
+    busy = FakeH2SUsbDev(None)
+    disposed, claimed, _ = _patch_usb(monkeypatch, [busy])
+    with pytest.raises(RuntimeError, match="not attached.*busy"):
+        H2SUsbTransport("MISSING1", lock_path=tmp_path / "miss.lock").open()
+    assert disposed == [busy] and claimed == []
+
+    # Wrong PID
+    wrong_pid = FakeH2SUsbDev("WRONGPID", pid=0x0006)
+    disposed, claimed, _ = _patch_usb(monkeypatch, [wrong_pid])
+    with pytest.raises(RuntimeError, match="unexpected USB device"):
+        H2SUsbTransport("WRONGPID", lock_path=tmp_path / "pid.lock").open()
+    assert disposed == [wrong_pid] and claimed == []
+
+    # Missing expected endpoints
+    bad_ep = FakeH2SUsbDev("BADEP01", endpoints=(0x02,))
+    disposed, claimed, _ = _patch_usb(monkeypatch, [bad_ep])
+    with pytest.raises(RuntimeError, match="missing expected endpoints"):
+        H2SUsbTransport("BADEP01", lock_path=tmp_path / "ep.lock").open()
+    assert disposed == [bad_ep] and claimed == []
+
+    # Short write
+    short_dev = FakeH2SUsbDev("SHORT01", short_write=True)
+    disposed, _, _ = _patch_usb(monkeypatch, [short_dev])
+    t = H2SUsbTransport("SHORT01", lock_path=tmp_path / "short.lock")
+    t.open()
+    try:
+        with pytest.raises(OSError, match="short write"):
+            t.write(H2SFrameBuilder().build(_make_jpeg(), clock_ms=1))
+    finally:
+        t.close()
+    assert short_dev in disposed
+
+    # Reply timeout fails closed
+    timeout_dev = FakeH2SUsbDev("TOUT001", read_error=TimeoutError("usb read timed out"))
+    disposed, _, _ = _patch_usb(monkeypatch, [timeout_dev])
+    t = H2SUsbTransport("TOUT001", lock_path=tmp_path / "tout.lock")
+    t.open()
+    try:
+        with pytest.raises(OSError, match="reply failed"):
+            t.write(H2SFrameBuilder().build(_make_jpeg(), clock_ms=1))
+    finally:
+        t.close()
+    assert timeout_dev in disposed
+
+    # Empty reply fails closed
+    empty_dev = FakeH2SUsbDev("EMPTY01", reply=b"")
+    disposed, _, _ = _patch_usb(monkeypatch, [empty_dev])
+    t = H2SUsbTransport("EMPTY01", lock_path=tmp_path / "empty.lock")
+    t.open()
+    try:
+        with pytest.raises(OSError, match="empty reply"):
+            t.write(H2SFrameBuilder().build(_make_jpeg(), clock_ms=1))
+    finally:
+        t.close()
+    assert empty_dev in disposed
+
+
+# --- config, media_screens, and state/screens.toml [h2s] -----------------------------------------
+
+def test_media_screens_appends_cooler_without_changing_load_screens(tmp_path, monkeypatch):
+    monkeypatch.setattr("podle.config.home", lambda: tmp_path)
+    repo_devices = Path(__file__).parents[1] / "devices.toml"
+    (tmp_path / "devices.toml").write_text(repo_devices.read_text(encoding="utf-8"), encoding="utf-8")
+
+    tl = load_screens()
+    assert len(tl) == 3 and all(s.kind == "tl" and s.spec.shape == "circle" and s.spec.size == 400 for s in tl)
+
+    all_screens = media_screens()
+    assert len(all_screens) == 4
+    assert all_screens[:3] == tl
+    cooler = all_screens[3]
+    assert cooler.label == COOLER_SCREEN_LABEL
+    assert cooler.serial == h2s_logical_serial("12:0e:e4:e5:66:e1") == "H2S-120EE4E566E1"
+    assert cooler.kind == "h2s" and cooler.spec.shape == "square" and cooler.spec.size == 480
+    assert cooler.spec.modes == ("off", "photo")
+    assert cooler.usb_serial is None
+
+    # [h2s] serial in state/screens.toml is read independently of screen_image()
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "screens.toml").write_text('[h2s]\nserial = "a034-test-pin"\n', encoding="utf-8")
+    assert screen_image() is None
+    assert h2s_usb_serial() == "A034-TEST-PIN"
+    assert media_screens()[3].usb_serial == "A034-TEST-PIN"
+
+
+def test_config_rejects_ambiguous_or_non_pump_screen_kind(tmp_path):
+    with pytest.raises(ValueError, match="only a 'pump'"):
+        Device(name="rear fans", mac="aa:bb:cc:dd:ee:ff", kind="fans", led_count=26, position="rear", fans=["f1"], screen_kind="h2s")
+    with pytest.raises(ValueError, match="screen_kind"):
+        Device(name="pump", mac="aa:bb:cc:dd:ee:ff", kind="pump", led_count=24, screen_kind="bogus")
+
+    # Two H2S pumps refused
+    toml = tmp_path / "devices.toml"
+    toml.write_text(
+        '[[device]]\nname = "p1"\nmac = "11:22:33:44:55:66"\nkind = "pump"\nled_count = 24\nscreen_kind = "h2s"\n'
+        '[[device]]\nname = "p2"\nmac = "11:22:33:44:55:77"\nkind = "pump"\nled_count = 24\nscreen_kind = "h2s"\n',
+        encoding="utf-8",
+    )
+    assert len(load_devices(toml)) == 2
+    with pytest.raises(ValueError, match="at most one"):
+        media_screens(toml)
+
+    # Fan-only devices.toml preserves fan-only inventory
+    fan_only = tmp_path / "fan_only.toml"
+    fan_only.write_text(
+        '[[device]]\nname = "rear fans"\nmac = "11:22:33:44:55:66"\nkind = "fans"\nposition = "rear"\n'
+        'segments = 1\nled_count = 26\nfans = ["rear LCD"]\n'
+        '[[screen]]\nserial = "E6920940141F0866"\nlabel = "rear LCD"\n',
+        encoding="utf-8",
+    )
+    assert len(media_screens(fan_only)) == 1
+
+
+# --- rendering, preview parity, worker isolation, and live gates ---------------------------------
+
+def test_preview_and_first_payload_match_dimensions_and_all_four_corners(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    pic = lib.add(_quadrant_png(), "quads.png")
+    tl_s = Screen("E6920940141F0866", "rear LCD", index=1)
+    h2s_s = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=2, kind="h2s")
+
+    tl_rec: dict[str, DryRunH2STransport | tl_lcd.DryRunScreenTransport] = {}
+    h2s_rec: dict[str, DryRunH2STransport] = {}
+
+    def make_tl(ser):
+        t = tl_lcd.DryRunScreenTransport(ser)
+        tl_rec[ser] = t
+        return t
+
+    def make_h2s(ser):
+        t = DryRunH2STransport(ser)
+        h2s_rec[ser] = t
+        return t
+
+    mgr = ScreenManager([tl_s, h2s_s], send=False, transport_factory=make_tl, h2s_transport_factory=make_h2s, library=lib)
+    mgr.start()
+    try:
+        crop = Placement(x=0.0, y=0.0, zoom=1.0, rotate=0)
+        tl_prev = mgr.preview(tl_s.serial, pic["id"], crop)
+        h2s_prev = mgr.preview(h2s_s.serial, pic["id"], crop)
+        mgr.set_pick(tl_s.serial, pic["id"], crop, show=True)
+        mgr.set_pick(h2s_s.serial, pic["id"], crop, show=True)
+        for w in mgr.workers.values():
+            assert w.wait_idle(5.0)
+
+        # Decode preview and verify exact byte parity with transmitted payload
+        tl_sent = tl_rec[tl_s.serial].frames[-1]
+        h2s_sent = h2s_rec[h2s_s.serial].frames[-1]
+        assert tl_sent[512 : 512 + len(tl_prev)] == tl_prev
+        assert h2s_sent[512:] == h2s_prev
+
+        with Image.open(io.BytesIO(tl_prev)) as im_tl, Image.open(io.BytesIO(h2s_prev)) as im_h2s:
+            assert im_tl.size == (400, 400)
+            assert im_h2s.size == (480, 480)
+            # All four corners on the 480x480 square image hold their exact colors (no circle mask)
+            tl_px = im_h2s.getpixel((4, 4))
+            tr_px = im_h2s.getpixel((475, 4))
+            bl_px = im_h2s.getpixel((4, 475))
+            br_px = im_h2s.getpixel((475, 475))
+            assert tl_px[0] > 200 and tl_px[1] < 60 and tl_px[2] < 60
+            assert tr_px[1] > 200 and tr_px[0] < 60 and tr_px[2] < 60
+            assert bl_px[2] > 200 and bl_px[0] < 60 and bl_px[1] < 60
+            assert br_px[0] > 200 and br_px[1] > 200 and br_px[2] < 60
+    finally:
+        mgr.close()
+
+
+def test_h2s_live_gates_mode_limits_and_no_auto_retry_or_revival(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    pic = lib.add(_quadrant_png(), "still.png")
+    tl_s = Screen("E6920940141F0866", "rear LCD", index=1)
+    h2s_s = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=2, kind="h2s", usb_serial=None)
+
+    # 1. Live server without --pump-media keeps cooler unavailable; fans still work
+    mgr = ScreenManager([tl_s, h2s_s], send=True, pump_media=False, transport_factory=tl_lcd.DryRunScreenTransport, library=lib)
+    mgr.start()
+    try:
+        st = {s["serial"]: s for s in mgr.state()["screens"]}
+        assert st[tl_s.serial]["available"] is True and st[tl_s.serial]["availability"] == "ready"
+        assert st[h2s_s.serial]["available"] is False and st[h2s_s.serial]["availability"] == "usb_setup_needed"
+        assert "--pump-media" in st[h2s_s.serial]["unavailable_reason"]
+        # Preview & saving pick still work offline while Show/Play is refused
+        assert len(mgr.preview(h2s_s.serial, pic["id"])) > 0
+        mgr.set_pick(h2s_s.serial, pic["id"], Placement(zoom=1.5), show=False)
+        with pytest.raises(Refused, match="pump-media"):
+            mgr.play(h2s_s.serial, pic["id"])
+        # Fan-only modes refused on H2S
+        for bad_mode in ("identify", "stats"):
+            with pytest.raises(Refused, match="does not support"):
+                mgr.set_mode(bad_mode, [h2s_s.serial])
+        # Stop is always safe and idempotent
+        mgr.set_mode("off", [h2s_s.serial])
+    finally:
+        mgr.close()
+
+    # 2. Live server with --pump-media=True but no USB serial pin still refuses
+    mgr2 = ScreenManager([tl_s, h2s_s], send=True, pump_media=True, transport_factory=tl_lcd.DryRunScreenTransport, library=lib)
+    try:
+        st = {s["serial"]: s for s in mgr2.state()["screens"]}
+        assert st[h2s_s.serial]["available"] is False
+        assert "state/screens.toml" in st[h2s_s.serial]["unavailable_reason"]
+        with pytest.raises(Refused, match="state/screens.toml"):
+            mgr2.play(h2s_s.serial, pic["id"])
+    finally:
+        mgr2.close()
+
+    # 3. Live H2S error does NOT auto-retry, closes handle, and Stop releases handle
+    opens, closes = [], []
+    fail_now = {"on": True}
+    in_write = threading.Event()
+    release_write = threading.Event()
+
+    class ControlledH2S:
+        def __init__(self, serial):
+            self.serial = serial
+
+        def open(self):
+            opens.append(self.serial)
+
+        def write(self, frame):
+            check_h2s_frame(frame)
+            if fail_now["on"]:
+                raise OSError("usb disconnect")
+            in_write.set()
+            release_write.wait(2.0)
+
+        def close(self):
+            closes.append(self.serial)
+
+    pinned = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=2, kind="h2s", usb_serial="PINNED123")
+    mgr3 = ScreenManager(
+        [tl_s, pinned],
+        send=True,
+        pump_media=True,
+        transport_factory=tl_lcd.DryRunScreenTransport,
+        h2s_transport_factory=ControlledH2S,
+        library=lib,
+    )
+    mgr3.start()
+    try:
+        mgr3.play(pinned.serial, pic["id"])
+        assert mgr3.workers[pinned.serial].wait_idle(5.0)
+        assert opens == ["PINNED123"] and closes == ["PINNED123"]
+        st = {s["serial"]: s for s in mgr3.state()["screens"]}[pinned.serial]
+        assert "usb disconnect" in st["error"] and st["availability"] == "error"
+        # Wait briefly: must NOT auto-retry on H2S
+        time.sleep(0.15)
+        assert opens == ["PINNED123"]
+
+        # Fan screen stays completely unaffected
+        mgr3.play(tl_s.serial, pic["id"])
+        assert mgr3.workers[tl_s.serial].wait_idle(5.0)
+        assert {s["serial"]: s for s in mgr3.state()["screens"]}[tl_s.serial]["frames"] == 1
+
+        # Fresh explicit Play succeeds, then Stop during in-flight write closes handle without reviving
+        fail_now["on"] = False
+        mgr3.play(pinned.serial, pic["id"])
+        assert in_write.wait(2.0)
+        mgr3.set_mode("off", [pinned.serial])
+        release_write.set()
+        deadline = time.monotonic() + 2.0
+        while len(closes) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(closes) == 2
+        st2 = {s["serial"]: s for s in mgr3.state()["screens"]}[pinned.serial]
+        assert st2["mode"] == "off" and st2["frames"] == 0 and st2["error"] is None
+    finally:
+        release_write.set()
+        mgr3.close()
+
+
+def test_h2s_clips_work_in_dry_run_respect_rendered_byte_cap_and_are_refused_live_until_qualified(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    # Build a 3-frame animated GIF
+    frames = [Image.new("RGB", (128, 128), c) for c in ((255, 0, 0), (0, 255, 0), (0, 0, 255))]
+    buf = io.BytesIO()
+    frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], duration=125, loop=0)
+    gif_item = lib.add(buf.getvalue(), "anim.gif")
+    assert gif_item["frames"] >= 2
+
+    pinned = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=1, kind="h2s", usb_serial="PIN1")
+
+    # Dry run allows clip playback at 480x480
+    rec: dict[str, DryRunH2STransport] = {}
+    mgr_dry = ScreenManager([pinned], send=False, h2s_transport_factory=lambda s: rec.setdefault(s, DryRunH2STransport(s)), library=lib)
+    mgr_dry.start()
+    try:
+        mgr_dry.play(pinned.serial, gif_item["id"])
+        deadline = time.monotonic() + 3.0
+        while rec.get("PIN1") is None or rec["PIN1"].count < 2:
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.03)
+        assert rec["PIN1"].count >= 2
+        with Image.open(io.BytesIO(rec["PIN1"].frames[-1][512:])) as im:
+            assert im.size == (480, 480)
+        mgr_dry.set_mode("off", [pinned.serial])
+    finally:
+        mgr_dry.close()
+
+    # Live run with h2s_clips=False refuses clips cleanly without mutating state
+    mgr_live = ScreenManager(
+        [pinned],
+        send=True,
+        pump_media=True,
+        h2s_clips=False,
+        h2s_transport_factory=DryRunH2STransport,
+        library=lib,
+    )
+    try:
+        with pytest.raises(Refused, match="not qualified yet"):
+            mgr_live.play(pinned.serial, gif_item["id"])
+        assert mgr_live.state()["screens"][0]["mode"] == "off"
+    finally:
+        mgr_live.close()
+
+    # Rendered-byte cap catches oversized rendered loops
+    zip_path = lib.path(gif_item["id"]).with_suffix(".zip")
+    with pytest.raises(ValueError, match="oversized rendered clip"):
+        clips.render(zip_path, Card(size=480, max_jpeg=MAX_JPEG), Placement(), max_bytes=100)
+
+
+def test_h2s_frame_builder_has_no_memory_growth_across_repeated_frames():
+    builder = H2SFrameBuilder()
+    jpg_a = _make_jpeg(color=(255, 158, 216))
+    jpg_b = _make_jpeg(color=(92, 225, 230))
+    for i in range(10):
+        check_h2s_frame(builder.build(jpg_a if i % 2 else jpg_b, clock_ms=i))
+
+    tracemalloc.start()
+    try:
+        before = tracemalloc.take_snapshot()
+        for i in range(200):
+            frame = builder.build(jpg_a if i % 2 else jpg_b, clock_ms=i)
+            assert len(frame) > HEADER_BLOCK_LEN
+        after = tracemalloc.take_snapshot()
+        growth = sum(s.size_diff for s in after.compare_to(before, "lineno") if s.size_diff > 0)
+        assert growth < 64 * 1024, f"H2SFrameBuilder grew by {growth} bytes"
+    finally:
+        tracemalloc.stop()

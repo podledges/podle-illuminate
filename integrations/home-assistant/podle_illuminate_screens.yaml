@@ -1,11 +1,12 @@
-# PodleIlluminate's fan screens as a Home Assistant package: pick, play, stop, and add pictures and clips.
-# Install guide: docs/home-assistant.md in the repo, "The fan screens card".
+# PodleIlluminate's screens as a Home Assistant package: pick, play, stop, and add pictures and clips.
+# Install guide: docs/home-assistant.md in the repo, "The screens card".
 #
 # It needs podle_illuminate.yaml beside it, and the key file podle_illuminate_screens.header, which
 # `illuminate screens home-assistant` makes on the PC. Copy both into Home Assistant's packages folder.
 # Replace 192.168.1.20 with the Windows PC's LAN address, every occurrence.
 #
-# Nothing here names a screen or a picture: both lists come from the PC, by name.
+# Nothing here names a screen or a picture: both lists come from the PC, by name (the three round
+# fan screens plus the square CPU cooler screen when configured).
 #
 # Entities this creates:
 #   select.podleilluminate_screen           the screen the card acts on
@@ -106,7 +107,7 @@ script:
     alias: "PodleIlluminate screen play"
     icon: mdi:play
     mode: queued
-    description: "Play a library picture or clip on one fan screen."
+    description: "Play a library picture or clip on one screen."
     fields:
       screen: &screen_field
         name: Screen
@@ -139,7 +140,7 @@ script:
     alias: "PodleIlluminate screen stop"
     icon: mdi:stop
     mode: queued
-    description: "Stop one fan screen. It keeps its last frame until something else plays."
+    description: "Stop one screen. It keeps its last frame until something else plays."
     fields:
       screen: *screen_field
     sequence:
