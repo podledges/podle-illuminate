@@ -215,19 +215,41 @@ $("file").onchange = async () => {
     await refreshPreview();
   } catch (e) { $("error").textContent = e.message; }
 };
+let showSeq = 0;
 $("show").onclick = async () => {
+  const seq = ++showSeq;
   $("error").textContent = "";
   const targetSerial = serial();
   const targetLabel = $("serial").selectedOptions[0]?.textContent || "the screen";
+  const body = JSON.stringify({ serial: targetSerial, image: state.image, placement: state.placement });
+  const target = data => data.screens.find(x => x.serial === targetSerial);
   try {
-    const next = await api("show", { method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ serial: targetSerial, image: state.image, placement: state.placement }) });
+    const before = target(await api("state")).frames;
+    const next = await api("show", { method: "POST", headers: {"Content-Type": "application/json"}, body });
     state.screens = next.screens;
     state.unsaved = false;
     applyScreenMeta(currentScreen());
-    const live = next.screens.find(x => x.serial === targetSerial).sending;
-    $("note").textContent = live ? "Showing on " + targetLabel + "." : "Dry run: would show on " + targetLabel + ".";
-  } catch (e) { $("error").textContent = e.message; }
+    if (!target(next).sending) {
+      $("note").textContent = "Dry run: would show on " + targetLabel + ".";
+      return;
+    }
+    $("note").textContent = "Sending to " + targetLabel + "…";
+    for (let poll = 0; poll < 10; poll++) {
+      await new Promise(done => setTimeout(done, 500));
+      const screen = target(await api("state"));
+      if (seq !== showSeq) return;
+      if (screen.error) {
+        $("note").textContent = "";
+        $("error").textContent = screen.error;
+        return;
+      }
+      if (screen.frames > before) {
+        $("note").textContent = "Showing on " + targetLabel + ".";
+        return;
+      }
+    }
+    $("note").textContent = "No confirmation from " + targetLabel + " yet.";
+  } catch (e) { if (seq === showSeq) $("error").textContent = e.message; }
 };
 $("serial").onchange = async () => {
   previewSeq++;

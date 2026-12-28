@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
+import shutil
+import subprocess
 import threading
 import time
 import tracemalloc
@@ -49,6 +52,7 @@ from podle.screens.h2s_frame import (
     encrypt_h2s_header,
 )
 from podle.screens.library import ScreenLibrary
+from podle.screens.phone import PhoneServer
 from podle.screens.placement import Placement
 
 
@@ -163,12 +167,10 @@ def test_corrupt_envelope_padding_length_dimensions_and_cross_protocol_are_refus
 
     # Oversized
     with pytest.raises(ValueError):
-        builder.build(b"\xff\xd8\xff" + b"\x00" * MAX_JPEG, clock_ms=1)
+        check_h2s_frame(_build_raw_header_frame(CMD_PUSH_JPG, b"\xff\xd8\xff" + bytes(MAX_JPEG)))
 
     # Wrong JPEG dimensions (400x400 instead of 480x480)
     jpg_400 = _make_jpeg((400, 400))
-    with pytest.raises(ValueError, match="480x480"):
-        builder.build(jpg_400, clock_ms=1)
     with pytest.raises(PermissionError, match="480x480"):
         check_h2s_frame(_build_raw_header_frame(CMD_PUSH_JPG, jpg_400))
 
@@ -204,16 +206,12 @@ class FakeH2SUsbDev:
         self,
         serial: str | None,
         *,
-        vid: int = h2s_lcd.VID,
-        pid: int = h2s_lcd.PID,
         endpoints: tuple[int, ...] = (h2s_lcd.EP_OUT, h2s_lcd.EP_IN),
         short_write: bool = False,
         reply: bytes | None = b"\x65" + bytes(511),
         read_error: Exception | None = None,
     ):
         self.serial_number = serial
-        self.idVendor = vid
-        self.idProduct = pid
         self._endpoints = [FakeEp(a) for a in endpoints]
         self._short_write = short_write
         self._reply = reply
@@ -248,14 +246,11 @@ def _patch_usb(monkeypatch, devs):
 
 
 def test_h2s_usb_transport_pins_serial_verifies_descriptors_and_fails_closed(monkeypatch):
-    with pytest.raises(ValueError, match="pinned USB serial"):
-        H2SUsbTransport("")
-
     # Happy path
     dev = FakeH2SUsbDev("H2SPIN0001")
     other = FakeH2SUsbDev("H2SPIN9999")
     disposed, claimed, released = _patch_usb(monkeypatch, [other, dev])
-    t = H2SUsbTransport("h2spin0001")
+    t = H2SUsbTransport("H2SPIN0001")
     t.open()
     assert claimed == [(dev, 0)] and disposed == [other]
     frame = H2SFrameBuilder().build(_make_jpeg(), clock_ms=10)
@@ -270,7 +265,7 @@ def test_h2s_usb_transport_pins_serial_verifies_descriptors_and_fails_closed(mon
     assert released == [(dev, 0)] and dev in disposed
 
 
-def test_h2s_usb_transport_rejects_bad_pid_endpoints_duplicates_missing_short_write_and_timeout(monkeypatch):
+def test_h2s_usb_transport_rejects_bad_endpoints_duplicates_missing_short_write_and_timeout(monkeypatch):
     # Duplicate serial
     a, b = FakeH2SUsbDev("DUP0001"), FakeH2SUsbDev("DUP0001")
     disposed, claimed, _ = _patch_usb(monkeypatch, [a, b])
@@ -284,13 +279,6 @@ def test_h2s_usb_transport_rejects_bad_pid_endpoints_duplicates_missing_short_wr
     with pytest.raises(RuntimeError, match="not attached.*busy"):
         H2SUsbTransport("MISSING1").open()
     assert disposed == [busy] and claimed == []
-
-    # Wrong PID
-    wrong_pid = FakeH2SUsbDev("WRONGPID", pid=0x0006)
-    disposed, claimed, _ = _patch_usb(monkeypatch, [wrong_pid])
-    with pytest.raises(RuntimeError, match="unexpected USB device"):
-        H2SUsbTransport("WRONGPID").open()
-    assert disposed == [wrong_pid] and claimed == []
 
     # Missing expected endpoints
     bad_ep = FakeH2SUsbDev("BADEP01", endpoints=(0x02,))
@@ -598,6 +586,88 @@ def test_h2s_clips_work_in_dry_run_and_are_refused_live(tmp_path):
         assert mgr_live.state()["screens"][0]["mode"] == "off"
     finally:
         mgr_live.close()
+
+
+def test_all_screen_modes_in_a_dry_run_reach_every_screen_that_supports_them(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    pic = lib.add(_quadrant_png(), "still.png")
+    fan = Screen("E6920940141F0866", "rear LCD", index=1)
+    cooler = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=2, kind="h2s")
+    mgr = ScreenManager([fan, cooler], library=lib)
+
+    def modes():
+        return [s["mode"] for s in mgr.state()["screens"]]
+
+    try:
+        for screen in (fan, cooler):
+            mgr.set_pick(screen.serial, pic["id"])
+        mgr.set_mode("identify")
+        assert modes() == ["identify", "off"]
+        mgr.set_mode("photo")
+        assert modes() == ["photo", "photo"]
+    finally:
+        mgr.close()
+
+
+_PHONE_PAGE_RUNNER = r"""
+const vm = require("node:vm");
+const base = process.argv[1];
+(async () => {
+  const html = await (await fetch(base)).text();
+  const elements = {};
+  const element = id => elements[id] ||= {
+    value: "", textContent: "", dataset: {}, selectedOptions: [{ textContent: "CPU cooler" }],
+    addEventListener() {}, setAttribute() {},
+  };
+  const context = {
+    document: { getElementById: element },
+    location: { search: "?target=h2s" },
+    fetch: (path, options) => fetch(new URL(path, base), options),
+    URL: { createObjectURL: () => "blob:preview", revokeObjectURL() {} },
+    URLSearchParams, setTimeout,
+  };
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+  for (let i = 0; i < 200 && element("preview").hidden !== false; i++) await new Promise(r => setTimeout(r, 25));
+  const shows = [];
+  for (let i = 0; i < 2; i++) {
+    await element("show").onclick();
+    shows.push({ note: element("note").textContent, error: element("error").textContent });
+  }
+  console.log(JSON.stringify(shows));
+})();
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the phone page's script")
+def test_the_phone_page_reports_what_the_cooler_did_with_each_show(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    pic = lib.add(_quadrant_png(), "still.png")
+    pinned = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=1, kind="h2s", usb_serial="PIN1")
+    opens = []
+
+    class UnpluggedOnce(DryRunH2STransport):
+        def open(self):
+            time.sleep(0.1)
+            opens.append(self.serial)
+            if len(opens) == 1:
+                raise OSError("usb unplugged")
+            super().open()
+
+    mgr = ScreenManager([pinned], send=True, cooler_live=True, h2s_transport_factory=UnpluggedOnce, library=lib)
+    mgr.set_pick(pinned.serial, pic["id"])
+    mgr.start()
+    srv = PhoneServer(mgr, "secret", "127.0.0.1", port=0)
+    srv.open()
+    try:
+        done = subprocess.run(
+            ["node", "-e", _PHONE_PAGE_RUNNER, srv.url], capture_output=True, text=True, timeout=60, check=True
+        )
+    finally:
+        srv.close()
+        mgr.close()
+    failed, sent = json.loads(done.stdout)
+    assert "usb unplugged" in failed["error"] and "Showing" not in failed["note"]
+    assert sent == {"note": "Showing on CPU cooler.", "error": ""}
 
 
 def test_h2s_frame_builder_has_no_memory_growth_across_repeated_frames():

@@ -18,7 +18,7 @@ the static site from `podle.web` and a small API.
     POST /api/refresh      {}  re-read the run's registry source (`--registry`); answers with the state plus a "refresh"
                            report of what came back, what went, and what changed identity
     POST /api/screens      {"mode": "photo"|"identify"|"stats"|"off", "serials": ["69F1BC42741E1666"]}  (serials optional:
-                           all screens, but a live write names exactly one); answers with the state, whose "screens" says what each one last did
+                           all screens that have the mode, but a live write names exactly one); answers with the state, whose "screens" says what each one last did
                            and which picture and placement each shows in Photo. With "image" (a library id) and/or
                            "placement" ({"x", "y", "zoom", "rotate"}, docs/screens.md), picks and saves what one
                            screen shows in Photo (and refreshes it if already in Photo); needs exactly one serial,

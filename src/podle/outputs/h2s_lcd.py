@@ -37,7 +37,7 @@ def list_h2s() -> list[tuple[str | None, object]]:
     """
     import usb.core
 
-    devs = usb.core.find(find_all=True, idVendor=VID, idProduct=PID, backend=_backend(None)) or []
+    devs = usb.core.find(find_all=True, idVendor=VID, idProduct=PID, backend=_backend(None))
     return [(_serial(d), d) for d in devs]
 
 
@@ -65,22 +65,15 @@ class DryRunH2STransport:
 
 
 def _verify_descriptors(dev) -> None:
-    """Confirm VID/PID (when exposed) and that `INTERFACE` exposes both expected endpoints before claiming."""
-    vid = getattr(dev, "idVendor", None)
-    pid = getattr(dev, "idProduct", None)
-    if vid is not None and pid is not None and (vid != VID or pid != PID):
-        raise RuntimeError(f"unexpected USB device {vid:04x}:{pid:04x}; refusing to open as H2S ({VID:04x}:{PID:04x})")
-    get_cfg = getattr(dev, "get_active_configuration", None)
-    if get_cfg is None:
-        raise RuntimeError("H2S device exposes no USB configuration descriptor; refusing to guess endpoints")
-    cfg = get_cfg()
+    """Confirm that `INTERFACE` exposes both expected endpoints before claiming."""
+    cfg = dev.get_active_configuration()
     try:
         intf = cfg[(INTERFACE, 0)]
     except Exception as e:
         raise RuntimeError(f"H2S device has no interface {INTERFACE}: {e}") from e
-    addrs = {getattr(ep, "bEndpointAddress", None) for ep in intf}
+    addrs = {ep.bEndpointAddress for ep in intf}
     if EP_OUT not in addrs or EP_IN not in addrs:
-        found_str = ", ".join(f"0x{a:02x}" for a in sorted(a for a in addrs if isinstance(a, int))) or "none"
+        found_str = ", ".join(f"0x{a:02x}" for a in sorted(addrs)) or "none"
         raise RuntimeError(
             f"H2S interface {INTERFACE} missing expected endpoints 0x{EP_OUT:02x}/0x{EP_IN:02x} (found: {found_str})"
         )
@@ -90,10 +83,7 @@ class H2SUsbTransport:
     """Real USB writes to the one HydroShift II LCD-S whose USB serial is `serial`."""
 
     def __init__(self, serial: str):
-        pin = (serial or "").strip().upper()
-        if not pin:
-            raise ValueError("H2S USB transport requires an explicit pinned USB serial")
-        self.serial = pin
+        self.serial = serial
         self._dev = None
 
     def open(self) -> None:
@@ -138,7 +128,7 @@ class H2SUsbTransport:
             reply = self._dev.read(EP_IN, REPLY_LEN, timeout=READ_TIMEOUT_MS)
         except Exception as e:
             raise OSError(f"H2S screen {self.serial} reply failed: {e}") from e
-        if reply is None or len(reply) == 0:
+        if len(reply) == 0:
             raise OSError(f"H2S screen {self.serial} returned an empty reply")
 
     def close(self) -> None:

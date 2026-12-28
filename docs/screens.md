@@ -117,6 +117,7 @@ After the redirect the secret is in that browser's address bar and history, as w
 The preview on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement: round (400x400) for fan screens and square 1:1 (480x480) for the CPU cooler.
 `/edit?target=h2s` passes the allowlisted `h2s` hint across the owner-checked redirect so Home Assistant's **Edit / crop** button opens straight onto the square CPU cooler target.
 **Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
+The page then waits a few seconds and says the screen is showing it, shows the screen's error, or says there is no confirmation yet.
 A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
 The live CPU cooler takes stills only for now; clips on it come after the first supervised still test.
 `--send` is still required for a live write.

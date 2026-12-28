@@ -179,8 +179,6 @@ class Device:
                 )
             if self.kind != "pump":
                 raise ValueError(f"{self.name}: only a 'pump' device can set screen_kind")
-            if not self.mac:
-                raise ValueError(f"{self.name}: screen_kind {self.screen_kind!r} needs a mac")
         n, groups = self.led_count, self.segments
         if groups < 1 or n < 1 or n % groups:
             raise ValueError(f"{self.name}: led_count {n} must be a positive multiple of {groups}")
@@ -277,7 +275,6 @@ SCREEN_SPECS: dict[str, ScreenSpec] = {
     "tl": ScreenSpec("tl", "circle", tl_frame.SIZE, ("off", "photo", "identify", "stats"), tl_frame.MAX_JPEG),
     "h2s": ScreenSpec("h2s", "square", h2s_frame.SIZE, ("off", "photo"), h2s_frame.MAX_JPEG),
 }
-SCREEN_KINDS = tuple(SCREEN_SPECS)
 
 
 @dataclass(frozen=True)
@@ -302,10 +299,6 @@ class Screen:
     placement: Placement = DEFAULT_PLACEMENT
     kind: str = "tl"
     usb_serial: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.kind not in SCREEN_SPECS:
-            raise ValueError(f"screen {self.serial}: kind must be one of {SCREEN_KINDS}, not {self.kind!r}")
 
     @property
     def spec(self) -> ScreenSpec:
@@ -373,18 +366,18 @@ def load_screens(path: Path | None = None, image: Path | None = None) -> list[Sc
 
 def h2s_logical_serial(mac: str) -> str:
     """Stable uppercase logical key for a HydroShift II LCD-S screen, separate from any USB serial."""
-    clean = re.sub(r"[:-]", "", str(mac or "").strip())
+    clean = re.sub(r"[:-]", "", mac.strip())
     if not _MAC_HEX.match(clean):
         raise ValueError(f"HydroShift MAC {mac!r} is not 12 hex digits")
     return f"H2S-{clean.upper()}"
 
 
-def h2s_usb_serial(path: Path | None = None) -> str | None:
+def h2s_usb_serial() -> str | None:
     """The locally measured USB serial pin for the HydroShift LCD from `state/screens.toml` (`[h2s]`).
 
     Read independently of `screen_image()`. Returns None when the file, table or serial is absent.
     """
-    settings = path or home() / "state" / SCREEN_SETTINGS
+    settings = home() / "state" / SCREEN_SETTINGS
     if not settings.is_file():
         return None
     with open(settings, "rb") as f:

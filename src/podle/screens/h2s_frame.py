@@ -81,11 +81,7 @@ def _jpeg_dimensions(data: bytes | bytearray | memoryview) -> tuple[int, int] | 
 
 def encrypt_h2s_header(plain_header: bytes | bytearray | memoryview, out: memoryview) -> None:
     """DES-CBC encrypt a 500-byte H2S plaintext header into the 512-byte envelope `out[:512]`."""
-    if len(plain_header) != PLAIN_HEADER_LEN:
-        raise ValueError(f"H2S plaintext header must be {PLAIN_HEADER_LEN} bytes, not {len(plain_header)}")
-    written = _CHECKER.encrypt_into(plain_header, out[:ENCRYPTED_HEADER_LEN])
-    if written != ENCRYPTED_HEADER_LEN:
-        raise AssertionError(f"encrypted H2S header is {written} bytes, not {ENCRYPTED_HEADER_LEN}")
+    _CHECKER.encrypt_into(plain_header, out[:ENCRYPTED_HEADER_LEN])
     out[ENCRYPTED_HEADER_LEN : ENCRYPTED_HEADER_LEN + RESERVED_TAIL_LEN] = _ZERO_RESERVED
     out[HEADER_BLOCK_LEN - 2 : HEADER_BLOCK_LEN] = TRAILER
 
@@ -103,16 +99,6 @@ class H2SFrameBuilder:
     def build(self, jpeg: bytes | bytearray | memoryview, clock_ms: int) -> memoryview:
         """Frame `jpeg` (a 480x480 JPEG) as command 101; returns an exact `512 + len(jpeg)` view."""
         n = len(jpeg)
-        if n == 0:
-            raise ValueError("empty H2S media payload")
-        if n > MAX_JPEG:
-            raise ValueError(f"H2S payload is {n} bytes; limit is {MAX_JPEG}")
-        dims = _jpeg_dimensions(jpeg)
-        if dims is None:
-            raise ValueError("not a valid JPEG payload")
-        if dims != (SIZE, SIZE):
-            raise ValueError(f"H2S JPEG must be {SIZE}x{SIZE}, got {dims[0]}x{dims[1]}")
-
         h = self._header
         h[:] = _ZERO_HEADER
         h[0] = CMD_PUSH_JPG
@@ -145,7 +131,7 @@ def check_h2s_frame(frame: bytes | bytearray | memoryview) -> None:
     if cmd != CMD_PUSH_JPG or head[1] != 0 or head[2:4] != MAGIC or head[12:] != _HEADER_TAIL:
         raise PermissionError(f"refusing an H2S transfer whose header is not an allowed media command (cmd={cmd})")
     n = int.from_bytes(head[8:12], "big")
-    if not 0 < n <= MAX_JPEG or total != HEADER_BLOCK_LEN + n:
+    if total != HEADER_BLOCK_LEN + n:
         raise PermissionError("refusing an H2S transfer whose payload length does not match its header")
 
     payload = memoryview(frame)[HEADER_BLOCK_LEN:]

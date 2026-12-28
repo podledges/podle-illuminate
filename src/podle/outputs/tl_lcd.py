@@ -253,9 +253,14 @@ class ScreenWorker:
             self._thread = threading.Thread(target=self._run, name=f"podle-screen-{self.status.serial[-4:]}", daemon=True)
             self._thread.start()
 
-    def submit(self, jpeg: bytes) -> int:
-        """Replace the pending card and any playback with this JPEG. Returns its generation."""
+    def submit(self, jpeg: bytes, *, clear_error: bool = True) -> int:
+        """Replace the pending card and any playback with this JPEG. Returns its generation.
+
+        A requested card starts with no error, so what shows next is its own outcome; a periodic refresh keeps it.
+        """
         with self._lock:
+            if clear_error:
+                self.status.error = None
             self._loop = ()
             self._next = 0
             self._job = jpeg
@@ -321,7 +326,6 @@ class ScreenWorker:
             if self._gen == gen:  # a failure after an Off or a newer frame is not this screen's to show
                 self.status.error = message
                 if not self._retry_on_error:
-                    self._job = None
                     self._loop = ()
                     self._gen += 1
         self._close()
@@ -339,13 +343,9 @@ class ScreenWorker:
             if self._stop.is_set():
                 break
             with self._lock:
-                if self._close_requested and self._job is None:
-                    self._close_requested = False
-                    should_close = True
-                else:
-                    should_close = False
+                should_close, self._close_requested = self._close_requested, False
                 jpeg, self._job = self._job, None
-                if jpeg is None and not should_close and self._loop and self._clock() >= self._due:
+                if jpeg is None and self._loop and self._clock() >= self._due:
                     jpeg = self._loop[self._next][0]
                     self._idle.clear()
                 gen = self._gen
@@ -367,11 +367,10 @@ class ScreenWorker:
             started = self._clock()
             ok = self._send(jpeg, gen)
             with self._lock:
-                if not ok and self._retry_on_error and self._gen == gen:
-                    # Retried after the back-off, unless replaced or cancelled.
+                if not ok and self._gen == gen:  # retried after the back-off, unless replaced or cancelled
                     self._job = jpeg
                     self._wake.set()
-                elif ok and self._loop and self._gen == gen:
+                elif self._loop and self._gen == gen:
                     # Never catch up in bursts after slow USB or a retry.
                     self._due = started + self._loop[self._next][1] / clips.FPS
                     self._next = (self._next + 1) % len(self._loop)
@@ -513,7 +512,7 @@ class ScreenManager:
         if mode not in w.status.modes:
             raise Refused(f"{w.status.label} does not support {mode} mode")
         if not w.status.available:
-            raise Refused(w.status.unavailable_reason or f"{w.status.label} is not available")
+            raise Refused(w.status.unavailable_reason)
         if has_clip and w.status.kind == "h2s" and self.send_for_real:
             raise Refused(
                 "animated clips on the CPU cooler will be enabled after the first supervised still test; "
@@ -543,7 +542,7 @@ class ScreenManager:
 
     # -- control ---------------------------------------------------------------------
     def set_mode(self, mode: str, serials: list[str] | None = None) -> None:
-        """Show `mode` on the named screens (all when None). `off` (an empty list is all screens) drops what is waiting, clears the shown error and stops sending; the screen keeps its last picture.
+        """Show `mode` on the named screens (when None, all that support it). `off` (an empty list is all screens) drops what is waiting, clears the shown error and stops sending; the screen keeps its last picture.
 
         A real send names exactly one screen, so nothing is written to a screen that was not picked.
         """
@@ -555,13 +554,9 @@ class ScreenManager:
             raise ValueError("a live screen write names exactly one screen (serials: [one serial])")
         elif serials is not None and not serials:
             raise ValueError("name at least one screen, or none for all")
+        targets = self._pick(serials)
         if serials is None and mode != "off":
-            # Never implicitly write to the H2S cooler via an all-screen mode call.
-            targets = [w for w in self.workers.values() if w.status.kind != "h2s"]
-            if not targets:
-                raise ValueError("name the screen to write to")
-        else:
-            targets = self._pick(serials)
+            targets = [w for w in targets if mode in w.status.modes]
         for w in targets:
             self._validate_target(w, mode)
         with self._lock:  # one renderer at a time: the stats thread draws on the same canvases
@@ -576,7 +571,7 @@ class ScreenManager:
                 for w in targets:
                     serial = w.status.serial
                     path = self._images[serial]
-                    has_clip = bool(self._image_ids[serial] and path is not None and path.with_suffix(".zip").is_file())
+                    has_clip = bool(self._image_ids[serial] and path.with_suffix(".zip").is_file())
                     self._validate_target(w, mode, has_clip=has_clip)
                 # Decode every picture before changing anything, so a bad file changes no screen.
                 pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
@@ -730,7 +725,7 @@ class ScreenManager:
             return
         readings = self._readings()
         for w in stats:
-            w.submit(self._card(w).stats(readings))
+            w.submit(self._card(w).stats(readings), clear_error=False)
 
     def _run(self) -> None:
         while not self._stop.wait(self.stats_interval):
