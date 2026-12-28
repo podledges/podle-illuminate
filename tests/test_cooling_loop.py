@@ -259,6 +259,74 @@ def test_cooling_goes_between_the_devices_of_an_upload(managed, ref_map, snap):
     assert order.index("cooling") == 1 and len(order) == len(out.devices) + 1
 
 
+@pytest.mark.parametrize("path", ["re-upload", "profile switch"])
+def test_cooling_goes_out_while_loops_are_compressed(managed, ref_map, snap, monkeypatch, path):
+    """Several loops compress at once, for longer than cooling can wait. Nothing of the upload may go first."""
+    from podle.outputs import wireless
+
+    out, t = managed
+    del out._encode_loops  # the real one, with a codec that stays busy until cooling has written
+    busy, cooled, order = threading.Event(), threading.Event(), []
+
+    def fit_loop(loop):
+        busy.set()
+        return b"", 6 if cooled.wait(5) else 0
+
+    def cool():
+        assert busy.wait(5)
+        out.write_cooling([full(ref_map, snap)], 0)
+        order.append("cooling")
+        cooled.set()
+
+    monkeypatch.setattr(wireless, "fit_loop", fit_loop)
+    out._upload_device = lambda device, *a: order.append(device.name)
+    th = threading.Thread(target=cool)
+    th.start()
+    if path == "re-upload":
+        out.send({})  # the worker takes it from here
+        wait_idle(out, t)
+    else:
+        out.upload_current()
+    th.join(5)
+    assert set(out.stats.colour_bits.values()) == {6}, "cooling waited for the compressing"
+    assert order == ["cooling", *(d.name for d in out.devices)]
+    assert [p[1] for p in payloads(t)] == [0x10, 0x21]
+
+
+def test_back_to_back_re_uploads_never_hold_cooling_for_more_than_one_device(managed, ref_map, snap):
+    out, t = managed
+    order, stop = [], threading.Event()
+
+    def upload(device, *a):
+        order.append(device.name)
+        time.sleep(0.01)
+
+    out._upload_device = upload
+
+    def keep_uploading():
+        end = time.monotonic() + 10  # so that cooling shut out for good fails the test instead of hanging it
+        while not stop.is_set() and time.monotonic() < end:
+            out._queue(("loop", loop))  # the next one is always waiting
+            time.sleep(0.001)
+
+    loop = out._render_loop(("free",))
+    th = threading.Thread(target=keep_uploading)
+    th.start()
+    try:
+        waited = []
+        for _ in range(20):
+            time.sleep(0.015)
+            before = len(order)
+            out.write_cooling([full(ref_map, snap)], 0)
+            waited.append(len(order) - before)
+    finally:
+        stop.set()
+        th.join(5)
+    assert len(order) > 2 * len(out.devices), "the uploads were not back to back"
+    assert max(waited) <= 1
+    assert not out.stats.errors
+
+
 def pump_blocks(t):
     return [p for p in payloads(t) if p[1] == 0x21]
 
