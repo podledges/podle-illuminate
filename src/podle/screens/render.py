@@ -1,6 +1,6 @@
-"""What the fan screens show, drawn on the host: a photo, an identify card and a live stats card.
+"""What the screens show, drawn on the host: a photo, an identify card and a live stats card.
 
-Each `Card` owns one 400x400 canvas and one JPEG output buffer, both reused for every frame.
+Each `Card` owns one square canvas at its screen's size and one JPEG output buffer, both reused for every frame.
 Pillow is optional (`pip install -e ".[screens]"`); without it the screen output reports itself
 unavailable and nothing else changes. The palette is Sakura Frost (`CLAUDE.md`).
 """

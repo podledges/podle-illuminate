@@ -331,15 +331,9 @@ class ScreenWorker:
     def _run(self) -> None:
         while not self._stop.is_set():
             with self._lock:
-                close_now = self._close_requested and self._job is None
-                if close_now:
-                    self._close_requested = False
                 wait = None
-                if not close_now and self._loop and self._job is None:
+                if self._loop and self._job is None:
                     wait = max(0.0, self._due - self._clock())
-            if close_now:
-                self._close()
-                continue
             self._wake.wait(wait if wait is not None else 0.5)
             self._wake.clear()
             if self._stop.is_set():
@@ -372,11 +366,7 @@ class ScreenWorker:
                 continue
             started = self._clock()
             ok = self._send(jpeg, gen)
-            close_after = False
             with self._lock:
-                if self._close_requested and self._job is None:
-                    self._close_requested = False
-                    close_after = True
                 if not ok and self._retry_on_error and self._gen == gen:
                     # Retried after the back-off, unless replaced or cancelled.
                     self._job = jpeg
@@ -388,8 +378,6 @@ class ScreenWorker:
                     self._wake.set()
                 if self._job is None or (not ok and self._gen == gen):  # a held retry is not work in flight
                     self._idle.set()
-            if close_after:
-                self._close()
 
     def _send(self, jpeg: bytes, gen: int) -> bool:
         start = time.perf_counter()

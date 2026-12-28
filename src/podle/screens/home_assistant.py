@@ -1,4 +1,4 @@
-"""What Home Assistant may see and do with the fan screens, and the key that lets it.
+"""What Home Assistant may see and do with the screens, and the key that lets it.
 
 The control site's picture endpoints answer this PC only. Home Assistant is another machine, so it gets its own
 small set under `/api/ha/screens` (`podle.serve`): list names, play one library item on one screen, stop, and add

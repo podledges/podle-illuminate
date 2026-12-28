@@ -244,14 +244,14 @@ def _patch_usb(monkeypatch, devs):
     import usb.util
 
     disposed, claimed, released = [], [], []
-    monkeypatch.setattr(h2s_lcd, "list_h2s", lambda dll=None: [(d.serial_number, d) for d in devs])
+    monkeypatch.setattr(h2s_lcd, "list_h2s", lambda: [(d.serial_number, d) for d in devs])
     monkeypatch.setattr(h2s_lcd, "_dispose", lambda d: disposed.append(d))
     monkeypatch.setattr(usb.util, "claim_interface", lambda d, i: claimed.append((d, i)))
     monkeypatch.setattr(usb.util, "release_interface", lambda d, i: released.append((d, i)))
     return disposed, claimed, released
 
 
-def test_h2s_usb_transport_pins_serial_verifies_descriptors_and_fails_closed(monkeypatch, tmp_path):
+def test_h2s_usb_transport_pins_serial_verifies_descriptors_and_fails_closed(monkeypatch):
     with pytest.raises(ValueError, match="pinned USB serial"):
         H2SUsbTransport("")
 
@@ -259,17 +259,13 @@ def test_h2s_usb_transport_pins_serial_verifies_descriptors_and_fails_closed(mon
     dev = FakeH2SUsbDev("H2SPIN0001")
     other = FakeH2SUsbDev("H2SPIN9999")
     disposed, claimed, released = _patch_usb(monkeypatch, [other, dev])
-    t = H2SUsbTransport("h2spin0001", lock_path=tmp_path / "h2s.lock")
+    t = H2SUsbTransport("h2spin0001")
     t.open()
     assert claimed == [(dev, 0)] and disposed == [other]
     frame = H2SFrameBuilder().build(_make_jpeg(), clock_ms=10)
     t.write(frame)
     assert len(dev.writes) == 1 and dev.writes[0][0] == h2s_lcd.EP_OUT
     assert len(dev.reads) == 1 and dev.reads[0][0] == h2s_lcd.EP_IN
-    # Concurrent open in same process refused
-    t2 = H2SUsbTransport("H2SPIN0001", lock_path=tmp_path / "h2s2.lock")
-    with pytest.raises(RuntimeError, match="already open"):
-        t2.open()
     # Non-media command refused before USB write
     with pytest.raises(PermissionError):
         t.write(_build_raw_header_frame(97, _make_jpeg()))
@@ -278,39 +274,39 @@ def test_h2s_usb_transport_pins_serial_verifies_descriptors_and_fails_closed(mon
     assert released == [(dev, 0)] and dev in disposed
 
 
-def test_h2s_usb_transport_rejects_bad_pid_endpoints_duplicates_missing_short_write_and_timeout(monkeypatch, tmp_path):
+def test_h2s_usb_transport_rejects_bad_pid_endpoints_duplicates_missing_short_write_and_timeout(monkeypatch):
     # Duplicate serial
     a, b = FakeH2SUsbDev("DUP0001"), FakeH2SUsbDev("DUP0001")
     disposed, claimed, _ = _patch_usb(monkeypatch, [a, b])
     with pytest.raises(RuntimeError, match="refusing to guess"):
-        H2SUsbTransport("DUP0001", lock_path=tmp_path / "dup.lock").open()
+        H2SUsbTransport("DUP0001").open()
     assert disposed == [a, b] and claimed == []
 
     # Missing serial with busy unreadable device
     busy = FakeH2SUsbDev(None)
     disposed, claimed, _ = _patch_usb(monkeypatch, [busy])
     with pytest.raises(RuntimeError, match="not attached.*busy"):
-        H2SUsbTransport("MISSING1", lock_path=tmp_path / "miss.lock").open()
+        H2SUsbTransport("MISSING1").open()
     assert disposed == [busy] and claimed == []
 
     # Wrong PID
     wrong_pid = FakeH2SUsbDev("WRONGPID", pid=0x0006)
     disposed, claimed, _ = _patch_usb(monkeypatch, [wrong_pid])
     with pytest.raises(RuntimeError, match="unexpected USB device"):
-        H2SUsbTransport("WRONGPID", lock_path=tmp_path / "pid.lock").open()
+        H2SUsbTransport("WRONGPID").open()
     assert disposed == [wrong_pid] and claimed == []
 
     # Missing expected endpoints
     bad_ep = FakeH2SUsbDev("BADEP01", endpoints=(0x02,))
     disposed, claimed, _ = _patch_usb(monkeypatch, [bad_ep])
     with pytest.raises(RuntimeError, match="missing expected endpoints"):
-        H2SUsbTransport("BADEP01", lock_path=tmp_path / "ep.lock").open()
+        H2SUsbTransport("BADEP01").open()
     assert disposed == [bad_ep] and claimed == []
 
     # Short write
     short_dev = FakeH2SUsbDev("SHORT01", short_write=True)
     disposed, _, _ = _patch_usb(monkeypatch, [short_dev])
-    t = H2SUsbTransport("SHORT01", lock_path=tmp_path / "short.lock")
+    t = H2SUsbTransport("SHORT01")
     t.open()
     try:
         with pytest.raises(OSError, match="short write"):
@@ -322,7 +318,7 @@ def test_h2s_usb_transport_rejects_bad_pid_endpoints_duplicates_missing_short_wr
     # Reply timeout fails closed
     timeout_dev = FakeH2SUsbDev("TOUT001", read_error=TimeoutError("usb read timed out"))
     disposed, _, _ = _patch_usb(monkeypatch, [timeout_dev])
-    t = H2SUsbTransport("TOUT001", lock_path=tmp_path / "tout.lock")
+    t = H2SUsbTransport("TOUT001")
     t.open()
     try:
         with pytest.raises(OSError, match="reply failed"):
@@ -334,7 +330,7 @@ def test_h2s_usb_transport_rejects_bad_pid_endpoints_duplicates_missing_short_wr
     # Empty reply fails closed
     empty_dev = FakeH2SUsbDev("EMPTY01", reply=b"")
     disposed, _, _ = _patch_usb(monkeypatch, [empty_dev])
-    t = H2SUsbTransport("EMPTY01", lock_path=tmp_path / "empty.lock")
+    t = H2SUsbTransport("EMPTY01")
     t.open()
     try:
         with pytest.raises(OSError, match="empty reply"):

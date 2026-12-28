@@ -1,7 +1,7 @@
 # Home Assistant integration
 
 PodleIlluminate shows up in Home Assistant as lights (everything, and each kind of LED), a profile select, a state sensor, and a script that switches any single light.
-Home Assistant talks to the control site's HTTP API over the LAN; nothing runs inside Home Assistant beyond the package YAML in `integrations/home-assistant/podle_illuminate.yaml`, plus the optional fan screens package and card (below).
+Home Assistant talks to the control site's HTTP API over the LAN; nothing runs inside Home Assistant beyond the package YAML in `integrations/home-assistant/podle_illuminate.yaml`, plus the optional screens package and card (below).
 The companion profile for the Tuya "Pink Atmosphere" lamp script is `profiles/pink-nebula.toml`.
 
 The package names no profile and no device.
@@ -98,6 +98,7 @@ While the PC is off or not serving, the select is unavailable and Home Assistant
 ## The screens card
 
 A second package and a card pick a picture or clip from the PC's library, play it on a fan screen or the square CPU cooler screen, stop it, and add new files, all inside the Home Assistant app.
+The live CPU cooler takes still pictures only for now: **Play** with a GIF, MP4 or MOV on it is refused, and clips come after the first supervised still test.
 The card is made of Home Assistant's own cards: no HACS and no custom JavaScript.
 Both lists come from the PC (the three round 400x400 fan screens, plus the square 480x480 `CPU cooler` when configured).
 The card names no picture and only one screen: the two **Edit / crop** conditions match the PC's `CPU cooler` label, so they must stay the same as it.
@@ -169,7 +170,7 @@ All endpoints are served by `illuminate serve` (see `src/podle/serve.py`).
 | `POST /api/masters` `{"brightness": 0-1}` | the master light's brightness |
 | `POST /api/lights` `{"group": "strimer", "on": false}` or `{"device": "gpu-strimer", "brightness": 0.5}` | the group lights and the light script; name exactly one group or device, and give `on`, `brightness` (0-1), or both (`null` keeps what it has) |
 
-The fan screens package uses these, with the key on each request:
+The screens package uses these, with the key on each request:
 
 | Endpoint | Used for |
 |---|---|
@@ -201,7 +202,7 @@ Not tried yet: the iPhone app itself, and the real screens.
 
 ## Exposure and security
 
-The API has no authentication, except the fan screens' own endpoints, which need their key; the PIN is planned separately (control-site issue #10).
+The API has no authentication, except the screens' own endpoints, which need their key; the PIN is planned separately (control-site issue #10).
 `--host 0.0.0.0` therefore means anyone on the home LAN can switch the PC's lighting.
 That is the intended scope: keep the port LAN-only, and never port-forward or tunnel it to the internet.
 Requests are only trusted when their `Host` is loopback or an IP literal, and any `Origin` they carry names that same host; this blocks DNS-rebinding and cross-site requests even on the LAN.

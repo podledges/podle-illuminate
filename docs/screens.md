@@ -28,14 +28,15 @@ With none of them set, Photo refuses and names the ways to set one.
 
 ## Picture library and placement
 
-In the site, under **fan screens**, the round view is the screen picked in the list, showing exactly the JPEG Photo would send it: the server draws it with the same `Card.photo` as the frame (`GET /api/screens/preview`).
+In the site, under **screens**, the preview is the screen picked in the list (round for a fan screen, square for the CPU cooler), showing exactly the JPEG Photo would send it: the server draws it with the same `Card.photo` as the frame (`GET /api/screens/preview`).
 - **+** adds pictures from this PC (JPEG, PNG or WebP stills, at most 25 MB, 64x64 to 64 megapixels; GIF, MP4 or iPhone MOV clips, at most 100 MB, 64x64 up to 4096x2160 and 4096 px per side).
   An upload is streamed to a temporary file, not held whole in memory.
   Each still is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
   A GIF, MP4 or MOV is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps; whatever is longer than 10 s, past the first 600 source frames, or past 32 MB of sampled JPEGs is dropped; Photo then streams those frames as ordinary `PushJpg` transfers.
+  The live CPU cooler takes stills only for now; clips on it come after the first supervised still test.
   The upload's file name is kept only as a label in `index.json`, never as a path, and the site serves library pictures by id alone, never a filesystem path.
 - A thumbnail picks that picture for the screen, at the default fit; **×** on a thumbnail removes it, unless a screen shows it.
-- Drag the round view to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.
+- Drag the preview to move the picture, use the wheel to zoom about the pointer, or focus it and use the arrow keys (Shift for bigger steps), `+` and `-`, and `0` to reset.
   The **Zoom** slider, **Rotate** (a quarter turn clockwise) and **Reset** (fill the screen, centred) do the same.
 
 Personal pictures stay on this PC: every picture endpoint on `illuminate serve` (library list, a picture by id, the preview, upload, removing a picture, and saving a pick or placement) answers only requests from a loopback client address, whatever `--host` the site is bound to.
@@ -63,7 +64,7 @@ Home Assistant's four endpoints are under `/api/ha/screens` (`src/podle/screens/
 
 Playing the picture a screen already has keeps its placement; another one starts at the default fit.
 
-A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the round screen with the picture's centre square, never stretched:
+A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the screen with the picture's centre square, never stretched:
 `x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
 Picks are saved in `state/screen-images/picks.json`, by screen serial.
 
@@ -117,12 +118,14 @@ The preview on the phone is `GET …/preview`, drawn by the same `Card.photo` as
 `/edit?target=h2s` passes the allowlisted `h2s` hint across the owner-checked redirect so Home Assistant's **Edit / crop** button opens straight onto the square CPU cooler target.
 **Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
 A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
+The live CPU cooler takes stills only for now; clips on it come after the first supervised still test.
 `--send` is still required for a live write.
 
 ## What they show
 
-- **Photo**: the chosen picture placed as picked (by default centre-cropped to a square and scaled to 400x400, never stretched), with its EXIF rotation applied.
+- **Photo**: the chosen picture placed as picked (by default centre-cropped to a square and scaled to 400x400, or 480x480 on the CPU cooler, never stretched), with its EXIF rotation applied.
   A still is decoded once and shared by every screen showing it (the last few pictures stay decoded); a GIF, MP4 or MOV is the sampled JPEG loop, held to 8 fps so a slow write never bursts catch-up frames.
+  The live CPU cooler takes stills only for now.
   A missing or unreadable file changes no screen and says why.
 - **Identify**: a big number (its place in `devices.toml`), its label, and the last eight characters of its serial.
 - **Stats**: CPU and GPU temperature and load, refreshed at most once a second.

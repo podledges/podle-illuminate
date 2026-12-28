@@ -109,7 +109,7 @@ It selects Cyberpunk by default and opens the site; `-NoBrowser` leaves the brow
 .\scripts\lights.ps1                                             # Cyberpunk
 .\scripts\lights.ps1 sakura-music                                # any profile
 .\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # real lights, reachable from the LAN
-.\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser -Screens           # and the fan screens, for the Home Assistant card
+.\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser -Screens           # and the screens, for the Home Assistant card
 .\scripts\lights.ps1 -DryRun -NoBrowser                          # wireless dry run, L-Connect left alone
 .\scripts\lights.ps1 -Registry snapshot                          # bindings from our snapshot (docs/inventory.md)
 ```
