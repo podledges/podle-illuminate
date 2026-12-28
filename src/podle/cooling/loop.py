@@ -2,8 +2,9 @@
 
 Each step reads the receiver's status, turns it into a ``Sample``, and hands the ``Decision`` to
 ``write`` (``WirelessOutput.write_cooling``). Only ``fixed-full`` runs here, and only as a dry run:
-``simulated_receiver`` stands in for the RX dongle, which nothing can open yet, and a live run is
-refused before it starts (``fan_reference.require_live``).
+``SimulatedReceiver`` stands in for the RX dongle, which nothing can open yet, and a live run is
+refused before it starts (``fan_reference.require_live``). A Refresh re-checks the fan map
+(``refresh_inventory``): once the bindings have moved away from it, no fan is written again.
 
 The heartbeat file is the safety net's input. It moves only after a step that found every target
 verified and wrote to all that needed it, so silence means "this process no longer proves it is
@@ -18,19 +19,40 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from podle.wireless import inventory
 from podle.wireless.fake_rx import FakeDevice, FakeRx
-from podle.wireless.inventory import Snapshot
+from podle.wireless.inventory import InventoryError, Snapshot
 from podle.wireless.status import MAX_PAGES, Binding, Reading, StatusError, StatusMonitor, Topology, parse_reply
 
-from .fan_reference import DryRunFanCommand, FanDuty, ReferenceMap, encode_dry_run, fan_groups
+from .fan_reference import DryRunFanCommand, FanDuty, ReferenceMap, encode_dry_run, fan_groups, topology
 from .policy import CoolingConfig, CoolingPolicy, FanTarget, PumpTarget, Sample, Timestamped
 from .replay import Frame
 
 PWM_TOLERANCE = 5  # L-Connect rewrites a duty only when the device reports one further off than this
 # Errors that say the devices are not bound as expected, rather than that one reply was damaged.
 BINDING_ERRORS = ("missing", "wrong-master", "identity", "membership")
+STALE_MAP = "stale fan map: the bindings changed since the reference captures; restart with a new capture"
 
 Write = Callable[[list[DryRunFanCommand], int | None], None]
+
+
+def read_inventories(source: str) -> tuple[Snapshot, ...]:
+    """The inventory the registry source names, then L-Connect's saved list when that is a second one.
+
+    A fan map must match each: a snapshot's own check lets a pure reorder of the saved list pass.
+    """
+    if source != "snapshot":
+        return (inventory.build_snapshot(inventory.read_vendor_files()),)
+    snap = inventory.load_snapshot()
+    inventory.check_current(snap)
+    try:
+        return snap, inventory.build_snapshot(inventory.read_vendor_files())
+    except FileNotFoundError:
+        return (snap,)
+
+
+def _topology(bound: list[inventory.Binding]) -> Topology:
+    return Topology(bound[0].master_mac, bound[0].channel, {b.mac: Binding(b.rx_type, b.dev_type) for b in bound})
 
 
 class CoolingLoop:
@@ -47,6 +69,7 @@ class CoolingLoop:
         read_status: Callable[[int], bytes],
         write: Write,
         *,
+        inventories: Callable[[], tuple[Snapshot, ...]],
         heartbeat: Path | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
@@ -62,9 +85,9 @@ class CoolingLoop:
         for f in fans:
             ref_map.group(self._macs[f.name])  # every group we would write must be proven
         self.policy = CoolingPolicy(CoolingConfig("fixed-full", fans, PumpTarget(self._pump)))
-        self._monitor = StatusMonitor(Topology(
-            pumps[0].master_mac, pumps[0].channel, {b.mac: Binding(b.rx_type, b.dev_type) for b in bound},
-        ))
+        self._monitor = StatusMonitor(_topology(bound))
+        self._inventories, self._stale = inventories, None
+        self._lock = threading.Lock()
         self._pages = 1
         self._read_status, self._write = read_status, write
         self._heartbeat, self._beats = heartbeat, 0
@@ -102,12 +125,38 @@ class CoolingLoop:
                 self._error = f"{type(e).__name__}: {e}"
             self._stop.wait(max(0.0, period - (self._clock() - start)))
 
+    # -- the bindings changed? ---------------------------------------------------------------------
+    def refresh_inventory(self) -> None:
+        """Re-check the fan map against the bindings as they are now (control thread, on Refresh).
+
+        A map that no longer matches stays stale for the rest of the run. An ``InventoryError`` makes it
+        stale too and is passed on; any other failure to read passes on and changes nothing.
+        """
+        with self._lock:
+            try:
+                found = self._inventories()
+            except InventoryError:
+                self._stale = STALE_MAP
+                raise
+            if any(topology(snap) != self._ref_map.topology for snap in found):
+                self._stale = STALE_MAP
+            bound = [b for b in found[0].bindings if b.bound]
+            if bound:
+                self._monitor.follow(_topology(bound))
+                self._readings = {m: r for m, r in self._readings.items() if m in self._monitor.topo.bindings}
+
     # -- one step --------------------------------------------------------------------------------
     def step(self) -> None:
+        with self._lock:
+            self._step()
+
+    def _step(self) -> None:
         self._error = None
         verified, link = self._observe()
         now = self._clock()
-        if self._frame is None and len(verified) < len(self._macs):
+        targets = {self._pump} if self._stale else set(self._macs)
+        verified &= targets
+        if self._frame is None and verified != targets:
             return  # freshness takes a few reads to prove; until then nothing may be written
         sample = self._sample(now, verified, link)
         self._write_error = None
@@ -176,22 +225,28 @@ class CoolingLoop:
     def as_dict(self) -> dict:
         frame = self._frame
         body = {"state": "starting", "faults": [], "water": None, "targets": []} if frame is None else frame.as_dict()
-        return {**body, "source": "dry-run", "mode": self.policy.config.mode, "cpu": None, "error": self._error}
+        error = self._stale or self._error
+        return {**body, "source": "dry-run", "mode": self.policy.config.mode, "cpu": None, "error": error}
 
 
-def simulated_receiver(snap: Snapshot, clock: Callable[[], float] = time.monotonic) -> Callable[[int], bytes]:
+class SimulatedReceiver:
     """Status replies for a dry run: the inventory's bindings, spinning steadily. Made-up readings."""
-    devices = [
-        FakeDevice(b.mac, rx_type=b.rx_type, dev_type=b.dev_type, fans=b.fans, master_mac=b.master_mac,
-                   channel=b.channel,
-                   tach=(0, 0, 0, 3200) if b.kind == "pump" else (1900,) * b.fans + (0,) * (4 - b.fans),
-                   fans_type=(0, 0, 0, 30) if b.kind == "pump" else (0, 0, 0, 0))
-        for b in snap.bindings if b.bound
-    ]
-    rx = FakeRx(devices, now=clock())
 
-    def read(pages: int) -> bytes:
-        rx.now = clock()
-        return rx.read_status(pages)
+    def __init__(self, snap: Snapshot, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._rx = FakeRx([], now=clock())
+        self.follow(snap)
 
-    return read
+    def follow(self, snap: Snapshot) -> None:
+        """Answer for these bindings from now on; a device that stays keeps its clock."""
+        self._rx.devices = [
+            FakeDevice(b.mac, rx_type=b.rx_type, dev_type=b.dev_type, fans=b.fans, master_mac=b.master_mac,
+                       channel=b.channel,
+                       tach=(0, 0, 0, 3200) if b.kind == "pump" else (1900,) * b.fans + (0,) * (4 - b.fans),
+                       fans_type=(0, 0, 0, 30) if b.kind == "pump" else (0, 0, 0, 0))
+            for b in snap.bindings if b.bound
+        ]
+
+    def __call__(self, pages: int) -> bytes:
+        self._rx.now = self._clock()
+        return self._rx.read_status(pages)

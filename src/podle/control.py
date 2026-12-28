@@ -328,7 +328,8 @@ class Controller:
         self.screens = None  # podle.outputs.tl_lcd.ScreenManager: the screens, apart from the engine
         self._wireless_targets: list[str] | None = None
         # What the site's Cooling panel shows: a ``podle.cooling.replay.ReplayView`` or, on a dry run,
-        # the ``podle.cooling.loop.CoolingLoop``. Read-only from here: no request can change cooling.
+        # the ``podle.cooling.loop.CoolingLoop``. No request can change cooling; Refresh only has the
+        # loop re-check its fan map.
         self.cooling = None
         self.lcd = lcd
         self.profile: Profile | None = None
@@ -470,7 +471,12 @@ class Controller:
             w = self.wireless
             if w is None:
                 raise ValueError("no wireless output is attached, so there is no registry to re-read")
-            plan, report = w.prepare_refresh()
+            recheck = getattr(self.cooling, "refresh_inventory", None)
+            try:
+                plan, report = w.prepare_refresh()
+            finally:
+                if recheck is not None:
+                    recheck()
             was_suspended = w.suspended
             # The devices that just came back are playing whatever L-Connect last gave them, so the
             # whole target set is re-uploaded, exactly as a profile switch does it.

@@ -1009,6 +1009,15 @@ test("a latched cooling fault is named, and an unwritable target says so", async
   assert.deepEqual(pump, ["HS II S1", "not written: unverified", "no tach"]);
 });
 
+test("latched cooling faults don't hide why, such as a stale fan map", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: coolingReplay({
+    state: "unverified", faults: ["identity:rear fans"], error: "stale fan map: restart with a new capture",
+  }) };
+  await p.poll();
+  assert.match(p.elements["cooling-faults"].textContent, /identity:rear fans\..*stale fan map/);
+});
+
 test("a cooling dry run says its readings are simulated, and hides the CPU it doesn't use", async () => {
   const p = await page();
   const dry = { source: "dry-run", mode: "fixed-full", state: "starting", faults: [], error: null, cpu: null, water: null, targets: [] };

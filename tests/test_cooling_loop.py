@@ -6,6 +6,7 @@ The fan map comes from the synthetic captures, which prove nothing about the rea
 import gc
 import itertools
 import json
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -14,13 +15,13 @@ import pytest
 
 from conftest import stub_encode
 from podle.cooling import fan_reference as fr
-from podle.cooling.loop import CoolingLoop, simulated_receiver
+from podle.cooling.loop import CoolingLoop, SimulatedReceiver, read_inventories
 from podle.signals import SIGNALS
-from podle.wireless import inventory
+from podle.wireless import inventory, registry
 from podle.wireless.aio import PumpConflict, pump_code_of
 from podle.wireless.fake_rx import FakeDevice, FakeRx
 from podle.wireless.transport import DryRunTransport, UsbTransport
-from test_serve import StubSignal
+from test_serve import StubSignal, dry_wireless, make_controller
 from test_wireless_output import make_output, wait_idle
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -46,8 +47,8 @@ class Rig:
         self.rx, self.t = FakeRx(), 0.0
         self.writes, self.fail, self.read_error = [], None, None
         self.beat = tmp_path / "heartbeat"
-        self.loop = CoolingLoop(ref_map, snap, NAMES, self.read, self.write, heartbeat=self.beat,
-                                clock=lambda: self.t)
+        self.loop = CoolingLoop(ref_map, snap, NAMES, self.read, self.write, inventories=lambda: (snap,),
+                                heartbeat=self.beat, clock=lambda: self.t)
 
     def read(self, pages):
         if self.read_error:
@@ -191,7 +192,7 @@ def test_a_map_for_other_bindings_is_refused(ref_map, snap):
 
     moved = replace(snap, bindings=snap.bindings[::-1])
     with pytest.raises(fr.StaleMapError):
-        CoolingLoop(ref_map, moved, NAMES, None, None)
+        CoolingLoop(ref_map, moved, NAMES, None, None, inventories=None)
 
 
 # --- through the wireless output -------------------------------------------------------------------
@@ -334,6 +335,211 @@ def test_a_run_that_does_not_manage_cooling_takes_no_fan_command(ref_map, snap):
         out.close()
 
 
+# --- Refresh after the bindings changed in L-Connect ------------------------------------------------
+
+def edit_saved(root, change):
+    path = root / "slv3" / "config" / "savedDevices.config"
+    body = json.loads(path.read_text(encoding="utf-8-sig"))
+    change(body["$values"])
+    path.write_text(json.dumps(body), encoding="utf-8")
+
+
+def row(rows, mac):
+    return next(r for r in rows if r["MacStr"] == mac)
+
+
+def reorder(rows):
+    rows.reverse()
+
+
+def rebind(rows):
+    row(rows, BOTTOM).update(rx_type=3, target_rx_type=3)
+
+
+def unbind(rows):
+    row(rows, BOTTOM).update(bind_to_master=False)
+
+
+@pytest.fixture
+def lconnect(tmp_path, monkeypatch, snap):
+    root = tmp_path / "lconnect"
+    shutil.copytree(LCONNECT, root)
+    monkeypatch.setenv("PODLE_LCONNECT_DATA", str(root))
+    monkeypatch.setenv("PODLE_INVENTORY", str(tmp_path / "inventory.json"))
+    inventory.write_snapshot(snap)
+    return root
+
+
+class Served:
+    """A controller with a dry-run wireless output and the cooling loop on it, stepped by hand."""
+
+    def __init__(self, source, devices, ref_map, snap, tmp_path):
+        self.t, self.wire = 0.0, DryRunTransport()
+        self.ctl, _ = make_controller(devices)
+        self.ctl.switch("cyberpunk")
+        self.out = dry_wireless(
+            devices, self.ctl.theme, self.ctl.loop_render, self.ctl.wireless_params(),
+            registry_source=registry.select(source), rf_devices=None, transport_factory=lambda: self.wire,
+        )
+        self.ctl.attach_wireless(self.out)
+        self.out.manage_cooling(ref_map.check_payload)
+        receiver = SimulatedReceiver(snap, clock=lambda: self.t)
+
+        def reread():
+            found = read_inventories(source)
+            receiver.follow(found[0])
+            return found
+
+        self.beat = tmp_path / "heartbeat"
+        self.ctl.cooling = CoolingLoop(ref_map, snap, NAMES, receiver, self.out.write_cooling, inventories=reread,
+                                       heartbeat=self.beat, clock=lambda: self.t)
+        self.out.open()
+
+    def run(self, steps=1):
+        """The RF payloads those steps wrote."""
+        self.wire.packets.clear()
+        for _ in range(steps):
+            self.t += 1.0
+            self.ctl.cooling.step()
+        return payloads(self.wire)
+
+    @property
+    def beats(self):
+        return int(self.beat.read_text()) if self.beat.exists() else 0
+
+    @property
+    def state(self):
+        return self.ctl.state()["cooling"]
+
+
+@pytest.fixture
+def served(lconnect, devices, ref_map, snap, tmp_path):
+    made = []
+
+    def make(source="lconnect"):
+        made.append(Served(source, devices, ref_map, snap, tmp_path))
+        return made[-1]
+
+    yield make
+    for s in made:
+        s.out.close()
+        s.ctl.close()
+
+
+def fan_commands(sent):
+    return [p for p in sent if p[1] == 0x10]
+
+
+def pump_codes(sent):
+    return [pump_code_of(p) for p in sent if p[1] == 0x21]
+
+
+def assert_only_the_pump_is_cooled(s):
+    beats = s.beats
+    sent = s.run(5)
+    assert not fan_commands(sent) and pump_codes(sent) == [0] * 5
+    assert s.beats == beats
+    assert s.state["state"] == "unverified" and "stale fan map" in s.state["error"]
+    assert "identity:HS II S1" not in s.state["faults"]
+
+
+@pytest.mark.parametrize("source, change", [
+    ("lconnect", reorder), ("lconnect", rebind), ("lconnect", unbind), ("snapshot", reorder),
+])
+def test_refresh_after_the_bindings_moved_stops_every_fan_write_for_good(served, lconnect, source, change):
+    s = served(source)
+    assert fan_commands(s.run(5)) and s.state["state"] == "ok"
+    saved = (lconnect / "slv3" / "config" / "savedDevices.config").read_bytes()
+    edit_saved(lconnect, change)
+    s.ctl.refresh_devices()
+    assert_only_the_pump_is_cooled(s)
+    (lconnect / "slv3" / "config" / "savedDevices.config").write_bytes(saved)
+    s.ctl.refresh_devices()
+    assert_only_the_pump_is_cooled(s)
+
+
+def test_refresh_before_the_first_verified_step_still_cools_the_pump(served, lconnect):
+    s = served()
+    edit_saved(lconnect, unbind)
+    s.ctl.refresh_devices()
+    assert pump_codes(s.run(5)) and s.state["state"] == "unverified"
+
+
+def test_refresh_with_nothing_changed_keeps_writing_and_beating(served):
+    s = served()
+    s.run(5)
+    beats = s.beats
+    s.ctl.refresh_devices()
+    sent = s.run()
+    assert len(fan_commands(sent)) == 3 and pump_codes(sent) == [0]
+    assert s.beats == beats + 1 and s.state["state"] == "ok" and s.state["error"] is None
+
+
+@pytest.mark.parametrize("source", ["lconnect", "snapshot"])
+def test_refresh_during_a_rebind_is_reported_and_stops_the_fan_writes(served, lconnect, source):
+    s = served(source)
+    s.run(5)
+    edit_saved(lconnect, lambda rows: row(rows, BOTTOM).update(target_rx_type=3))
+    with pytest.raises(inventory.InventoryError, match="mid-rebind"):
+        s.ctl.refresh_devices()
+    assert_only_the_pump_is_cooled(s)
+
+
+def test_refresh_with_no_registry_to_read_changes_nothing(served, lconnect):
+    s = served()
+    s.run(5)
+    beats = s.beats
+    (lconnect / "slv3" / "config" / "savedDevices.config").unlink()
+    with pytest.raises(FileNotFoundError):
+        s.ctl.refresh_devices()
+    assert len(fan_commands(s.run())) == 3 and s.beats == beats + 1 and s.state["state"] == "ok"
+
+
+def test_the_served_site_refresh_after_a_reorder_stops_the_fan_writes(serve, lconnect, tmp_path, monkeypatch):
+    from podle.control import Controller
+
+    beat, seen, run = tmp_path / "beat", {}, Controller.run
+
+    def until(ready):
+        end = time.monotonic() + 10
+        while not ready():
+            assert time.monotonic() < end
+            time.sleep(0.05)
+
+    def drive(ctl):
+        try:
+            until(lambda: beat.exists() and int(beat.read_text()) >= 2)
+            edit_saved(lconnect, reorder)
+            ctl.refresh_devices()
+            until(lambda: ctl.state()["cooling"]["state"] == "unverified")
+            seen["state"] = ctl.state()["cooling"]
+        finally:
+            ctl.engine.stop()
+
+    def run_and_drive(ctl, duration=None, on_ready=None):
+        driver = threading.Thread(target=drive, args=(ctl,))
+
+        def ready():
+            on_ready()
+            driver.start()
+
+        run(ctl, duration=duration, on_ready=ready)
+        driver.join(5)
+
+    monkeypatch.setattr(Controller, "run", run_and_drive)
+    code, _ = serve("--dry-run", "--registry", "snapshot", *COOL, "--cooling-heartbeat", str(beat), seconds="30")
+    assert code == 0 and "stale fan map" in seen["state"]["error"]
+    fans = [t for t in seen["state"]["targets"] if t["kind"] == "fans"]
+    assert fans and all(t["duty"] is None for t in fans)
+
+
+def test_a_snapshot_run_is_refused_when_l_connect_has_reordered_its_list(serve, lconnect, capsys):
+    edit_saved(lconnect, reorder)
+    code, made = serve("--dry-run", "--registry", "snapshot", *COOL)
+    assert code == 1 and made == []
+    assert "bindings changed" in capsys.readouterr().err
+
+
 # --- a real run stays locked ------------------------------------------------------------------------
 
 def test_no_map_is_approved_for_real_fans(ref_map):
@@ -449,7 +655,7 @@ def test_a_profile_that_sets_the_pump_speed_is_refused(serve, capsys):
 def test_the_simulated_receiver_is_what_the_inventory_says(snap):
     from podle.wireless.status import parse_reply
 
-    page = parse_reply(simulated_receiver(snap)(1))
+    page = parse_reply(SimulatedReceiver(snap)(1))
     assert {r.mac for r in page.records} == {b.mac for b in snap.bindings if b.bound}
 
 

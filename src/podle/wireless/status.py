@@ -348,8 +348,16 @@ class StatusMonitor:
     """
 
     def __init__(self, topo: Topology, **tracker_kw):
+        self._tracker_kw = tracker_kw
+        self._trackers: dict[str, ClockTracker] = {}
+        self.follow(topo)
+
+    def follow(self, topo: Topology) -> None:
+        """Expect ``topo`` from now on. A device that was already expected keeps its clock history."""
         self.topo = topo
-        self._trackers = {mac.lower(): ClockTracker(**tracker_kw) for mac in topo.bindings}
+        self._trackers = {
+            mac.lower(): self._trackers.get(mac.lower()) or ClockTracker(**self._tracker_kw) for mac in topo.bindings
+        }
 
     def observe(self, page: StatusPage, now: float) -> dict[str, Reading]:
         devices = check_bindings(page, self.topo)

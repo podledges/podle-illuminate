@@ -969,8 +969,9 @@
       line(card, t.rpm.length ? `reads ${t.rpm.map((r) => (r === null ? "n/a" : Math.round(r))).join(" / ")} rpm${ageText(t.age_s)}` : "no tach", "opacity-70");
       $("cooling-targets").append(card);
     }
-    $("cooling-faults").textContent = c.faults.length
-      ? `Latched: ${c.faults.join(" · ")}. Full speed on verified targets until an explicit reset.` : c.error || "";
+    const latched = c.faults.length
+      ? `Latched: ${c.faults.join(" · ")}. Full speed on verified targets until an explicit reset.` : "";
+    $("cooling-faults").textContent = [latched, c.error].filter(Boolean).join(" ");
   }
 
   async function loadProfiles() {

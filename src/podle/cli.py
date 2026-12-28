@@ -387,14 +387,12 @@ def _cooling_refusal(args) -> str | None:
 def _cooling_reference(args, send: bool):
     """The proven fan map and the inventory it belongs to. Raises before anything is opened."""
     from podle.cooling.fan_reference import compare, load_captures, require_live
-    from podle.wireless import inventory
+    from podle.cooling.loop import read_inventories
 
-    if args.registry == "snapshot":
-        snap = inventory.load_snapshot()
-        inventory.check_current(snap)
-    else:
-        snap = inventory.build_snapshot(inventory.read_vendor_files())
+    snap, *live = read_inventories(args.registry)
     ref_map = compare(load_captures(args.fan_reference), snap)
+    for other in live:
+        ref_map.check_current(other)
     if send:
         require_live(ref_map)
     return ref_map, snap
@@ -477,13 +475,20 @@ def cmd_serve(args) -> int:
             )
             ctl.attach_wireless(wireless, targets=target_override)
             if cooling is not None:
-                from podle.cooling.loop import CoolingLoop, simulated_receiver
+                from podle.cooling.loop import CoolingLoop, SimulatedReceiver, read_inventories
 
                 ref_map, snap = cooling
+                receiver = SimulatedReceiver(snap)
+
+                def reread():
+                    found = read_inventories(args.registry)
+                    receiver.follow(found[0])
+                    return found
+
                 wireless.manage_cooling(ref_map.check_payload)
                 ctl.cooling = CoolingLoop(
-                    ref_map, snap, {d.mac.lower(): d.name for d in devices}, simulated_receiver(snap),
-                    wireless.write_cooling, heartbeat=args.cooling_heartbeat,
+                    ref_map, snap, {d.mac.lower(): d.name for d in devices}, receiver,
+                    wireless.write_cooling, inventories=reread, heartbeat=args.cooling_heartbeat,
                 )
                 ctl.engine.outputs.append(ctl.cooling)  # after the wireless output: opened last, closed first
 

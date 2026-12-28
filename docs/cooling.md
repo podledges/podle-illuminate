@@ -66,6 +66,15 @@ It refuses `--no-lcd`, `--preview-only`, `--cooling-replay`, and a profile whose
   Whether that fits the 2 s deadline on the real dongle is still to be measured.
 - A paused or failed lighting run doesn't stop cooling.
 
+### When the bindings change
+The site's Refresh re-reads the whole inventory from the run's registry source and re-checks the fan map against it, before any new route is used.
+With `--registry snapshot`, L-Connect's saved list is checked too when it is there, at startup and on Refresh, so a pure reorder counts.
+- Nothing moved: cooling carries on, with no lost beat and no new warm-up.
+- A re-bind or reorder: the map is stale until a restart with a new capture.
+  No fan is written, the state is `unverified` with the reason on the site, the heartbeat stops, and the pump stays at full speed while its own binding holds.
+- An inventory that isn't consistent (mid-rebind, or a snapshot L-Connect has moved away from) also makes the map stale, and Refresh reports the error.
+- A registry that can't be read at all changes nothing, and Refresh reports it.
+
 ### What keeps a real run locked
 Each of these refuses on its own:
 - `fan_reference.require_live` passes only a map whose digest is in `APPROVED_MAPS`, which is empty. The digest covers the captured packets, so the synthetic fixture can't pass for a real capture.
@@ -84,6 +93,7 @@ There is no protection while the helper itself is dead; L-Connect's services sta
 ### Before it can go live
 A supervised capture from this PC, its digest in `APPROVED_MAPS`, a transport for the RX dongle, a real `write_fan`, and the `lights.ps1` flag.
 Also a real check that this process is the only RF owner: the loop does not check ownership today.
+A real receiver can't detect a pure slot reorder, because the slot is not in its status reply; only re-reading L-Connect's saved list can.
 
 ## CPU temperature
 The policy accepts only `AMD Ryzen 7 9800X3D` / `CPU (Tctl/Tdie)` in C, the reading L-Connect uses on this PC.
