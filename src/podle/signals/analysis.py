@@ -160,5 +160,5 @@ class AudioAnalyzer:
             self._bpm_smooth = bpm if self._bpm_smooth == 0 or abs(bpm - self._bpm_smooth) > 8 else (
                 0.7 * self._bpm_smooth + 0.3 * bpm
             )
-            v["bpm"] = self._bpm_smooth
+            v["bpm"] = float(self._bpm_smooth)
         v["bpm_conf"] = min(conf * 2.0, 1.0)
