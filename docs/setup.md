@@ -73,6 +73,7 @@ Automatic wireless updates then stay suspended until an explicitly selected prof
 **React to** chooses off, music or voice on any profile, and shows what is being heard (`docs/reactivity.md`).
 `sakura-frost`, `sakura-music` and `sakura-hydroshift` are now the one `sakura`, and the old names no longer work.
 A saved Home Assistant scene, script or shortcut naming one must be changed to `sakura` and set the mode with `POST /api/react`: `off` for Frost, `music` for Music and HydroShift.
+The old HydroShift profile's sound levels on the pump screen and its pump speed setting were not carried over; Sakura covers every light.
 Brightness, Speed and the per-group sliders apply on top of any profile.
 Each group, and each light on its own (one row per device in `devices.toml`), has an on/off switch beside its brightness; switching one off and on again brings back the brightness it had.
 The **Power** switch blacks out the LEDs without touching the profile or the sliders; Home Assistant toggles the same state (`docs/home-assistant.md`).

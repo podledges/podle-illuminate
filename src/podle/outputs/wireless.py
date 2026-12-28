@@ -610,7 +610,7 @@ class WirelessOutput:
         shift = 0.0
         if bpm:  # move the loop's beats onto the song's, by at most half a beat
             behind = signals.get("beat_phase", 0.0) - start * bpm / 60.0
-            shift = (behind - round(behind)) * 60.0 / bpm
+            shift = round((behind - round(behind)) * 60.0 / bpm / buf.interval) * buf.interval
 
         def at(t):
             if bpm:

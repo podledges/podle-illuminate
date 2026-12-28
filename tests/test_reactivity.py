@@ -463,6 +463,25 @@ def test_the_beat_stays_on_time_when_the_loop_changes_length(devices, short_dela
         out.close()
 
 
+def test_the_flash_is_as_strong_wherever_the_beat_falls_between_frames(devices, tmp_path):
+    path = tmp_path / "flash.toml"
+    path.write_text(
+        'theme = "sakura_frost"\nreact = "music"\n[[reaction]]\ntype = "pulse"\nsource = "beat"\n'
+        'targets = ["pump"]\ncolor = "#00FF00"\namount = 1.0\nsharpness = 2.0\n'
+    )
+    sig = dict(SONG)
+    out, _, loops = output(str(path), devices, "music", sig, settle_s=0.0)
+    bluest = []
+    out.open()
+    try:
+        for sig["beat_phase"] in (0.0, 0.08, 0.1, 0.16, 0.42, 0.9):
+            out.upload_current()
+            bluest.append(int(loops["HS II S1"][..., 2].min()))  # the flash takes the cyan ring's blue away
+    finally:
+        out.close()
+    assert bluest[0] < 40 and set(bluest) == {bluest[0]}
+
+
 def test_the_beat_lands_where_the_song_has_it(devices):
     out, clock, _ = output("audio-pulse", devices, "music", dict(SONG))
     clock.t = 0.0
