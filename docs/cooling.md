@@ -69,6 +69,7 @@ It refuses `--no-lcd`, `--preview-only`, `--cooling-replay`, and a profile whose
 ### When the bindings change
 The site's Refresh re-reads the whole inventory from the run's registry source and re-checks the fan map against it, before any new route is used.
 With `--registry snapshot`, L-Connect's saved list is checked too when it is there, at startup and on Refresh, so a pure reorder counts.
+At startup, captures taken under another saved order or other bindings are refused before anything opens.
 - Nothing moved: cooling carries on, with no lost beat and no new warm-up.
 - A re-bind or reorder, including one that moves L-Connect away from the snapshot: the map is stale until a restart with a new capture.
   No fan is written, the state is `unverified` with the reason on the site, the heartbeat stops, and the pump stays at full speed while its own binding holds.
@@ -83,7 +84,7 @@ With `--registry snapshot`, L-Connect's saved list is checked too when it is the
 ### What keeps a real run locked
 Each of these refuses on its own:
 - `fan_reference.require_live` passes only a map whose digest is in `APPROVED_MAPS`, which is empty.
-  The digest covers the captured packets, so the synthetic fixture can't pass for a real capture.
+  The digest covers the captured packets and their recorded topology, so the synthetic fixture can't pass for a real capture.
 - `UsbTransport.write_fan` always refuses, and its `write` still refuses `0x12 0x10`, including a payload's later packets sent without an accepted first one.
 
 ### The safety net
@@ -98,6 +99,7 @@ There is no protection while the helper itself is dead; L-Connect's services sta
 
 ### Before it can go live
 A supervised capture from this PC, its digest in `APPROVED_MAPS`, a transport for the RX dongle, a real `write_fan`, and the `lights.ps1` flag.
+The supervised capture must record each capture's `topology`: read the inventory before and after the capture, and discard the capture if the two differ.
 Also a real check that this process is the only RF owner: the loop does not check ownership today.
 A real receiver can't detect a pure slot reorder, because the slot is not in its status reply; only re-reading L-Connect's saved list can.
 
@@ -131,7 +133,9 @@ The slot is a counter over L-Connect's whole device list, non-fans included, so 
 `src/podle/cooling/fan_reference.py` therefore takes its envelopes only from L-Connect's own packets.
 - `compare(captures, snapshot)` re-frames each passive capture of the sender's USB writes and refuses a missing, reordered, repeated or spliced fragment, or another command inside a payload.
   Per bound fan group it requires every byte but the four duties, plus the USB route, to be identical in every write; four equal duties that are neither 0 nor 6; a nonzero slot no other group uses; the inventory's route; and at least two captures with two different duties.
-  The resulting map is tied to a fingerprint of every binding in saved order, so any re-binding or reorder makes it stale.
+  Each capture records `topology`, a fingerprint of every binding (saved order, routes and slot evidence) as the inventory was when it was taken.
+  A capture whose fingerprint isn't the current inventory's is refused, and one without it (an older file) has to be taken again.
+  The resulting map is tied to that recorded fingerprint, so any re-binding or reorder makes it stale, across restarts too.
 - `encode_dry_run(map, snapshot, group, FanDuty(counts))` fills a proven envelope's duties and validates the result byte for byte against it.
   The module imports no transport; only the dry-run transport records its commands, after checking them against the proven envelopes again.
 Capture file format: the docstring of `load_captures`.

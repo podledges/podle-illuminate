@@ -25,14 +25,14 @@ from podle.wireless.fake_rx import FakeDevice, FakeRx
 from podle.wireless.inventory import RegistryMovedError, Snapshot
 from podle.wireless.status import MAX_PAGES, Binding, Reading, StatusError, StatusMonitor, Topology, parse_reply
 
-from .fan_reference import DryRunFanCommand, FanDuty, ReferenceMap, encode_dry_run, fan_groups, topology
+from .fan_reference import MAP_MOVED, DryRunFanCommand, FanDuty, ReferenceMap, encode_dry_run, fan_groups, topology
 from .policy import CoolingConfig, CoolingPolicy, FanTarget, PumpTarget, Sample, Timestamped
 from .replay import Frame
 
 PWM_TOLERANCE = 5  # L-Connect rewrites a duty only when the device reports one further off than this
 # Errors that say the devices are not bound as expected, rather than that one reply was damaged.
 BINDING_ERRORS = ("missing", "wrong-master", "identity", "membership")
-STALE_MAP = "stale fan map: the bindings changed since the reference captures; restart with a new capture"
+STALE_MAP = f"stale fan map: {MAP_MOVED}"
 UNREAD_MAP = (
     "stale fan map: the inventory could not be read as one consistent list; restart once L-Connect's list is intact"
 )

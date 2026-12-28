@@ -191,11 +191,11 @@ def test_a_crash_in_a_step_is_reported_and_the_loop_goes_on(rig, monkeypatch):
     assert rig.loop.as_dict()["error"] == "RuntimeError: boom"
 
 
-def test_a_map_for_other_bindings_is_refused(ref_map, snap):
+def test_a_map_captured_under_another_order_is_refused(ref_map, snap):
     from dataclasses import replace
 
     moved = replace(snap, bindings=snap.bindings[::-1])
-    with pytest.raises(fr.StaleMapError):
+    with pytest.raises(fr.StaleMapError, match="restart with a new capture"):
         CoolingLoop(ref_map, moved, NAMES, None, None, inventories=None)
 
 
@@ -660,11 +660,43 @@ def test_the_served_site_refresh_after_a_reorder_stops_the_fan_writes(serve, lco
     assert fans and all(t["duty"] is None for t in fans)
 
 
-def test_a_snapshot_run_is_refused_when_l_connect_has_reordered_its_list(serve, lconnect, capsys):
-    edit_saved(lconnect, reorder)
-    code, made = serve("--dry-run", "--registry", "snapshot", *COOL)
+def pump_first(rows):
+    rows.insert(0, rows.pop(rows.index(row(rows, PUMP))))
+
+
+def import_inventory():
+    inventory.write_snapshot(inventory.build_snapshot(inventory.read_vendor_files()))
+
+
+@pytest.mark.parametrize("source, reimport", [("lconnect", False), ("snapshot", False), ("snapshot", True)])
+def test_a_restart_with_captures_from_another_order_is_refused(serve, lconnect, capsys, source, reimport):
+    saved_path = lconnect / "slv3" / "config" / "savedDevices.config"
+    saved = saved_path.read_bytes()
+    edit_saved(lconnect, pump_first)
+    if reimport:
+        import_inventory()
+    code, made = serve("--dry-run", "--registry", source, *COOL)
     assert code == 1 and made == []
-    assert "bindings changed" in capsys.readouterr().err
+    assert "the bindings changed since the reference captures; restart with a new capture" in capsys.readouterr().err
+    saved_path.write_bytes(saved)
+    if reimport:
+        import_inventory()
+    code, made = serve("--dry-run", "--registry", source, *COOL)
+    assert code == 0 and len(made) == 1
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda c: c.pop("topology"), "doesn't record the device order it was taken under"),
+    (lambda c: c.update(topology="0" * 64), "restart with a new capture"),
+], ids=["no-fingerprint", "another-topology"])
+def test_one_capture_that_does_not_fit_refuses_the_run(serve, tmp_path, capsys, change, why):
+    body = json.loads(CAPTURES.read_text(encoding="utf-8"))
+    change(body["captures"][1])
+    path = tmp_path / "captures.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    code, made = serve("--dry-run", "--cooling", "fixed-full", "--fan-reference", str(path))
+    assert code == 1 and made == []
+    assert why in capsys.readouterr().err
 
 
 # --- a real run stays locked ------------------------------------------------------------------------

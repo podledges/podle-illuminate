@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from podle.cooling import fan_reference as fr
-from podle.cooling.fan_reference import Capture, FanDuty, encode_dry_run
+from podle.cooling.fan_reference import FanDuty, encode_dry_run
 from podle.wireless import inventory
 from podle.wireless.transport import check_effect_packet
 
@@ -36,7 +36,7 @@ def caps():
 
 
 def with_packets(caps, i, packets):
-    return caps[:i] + (Capture(caps[i].name, tuple(packets)),) + caps[i + 1 :]
+    return caps[:i] + (replace(caps[i], packets=tuple(packets)),) + caps[i + 1 :]
 
 
 def fan_fragment_indexes(cap, mac):
@@ -68,7 +68,7 @@ def test_consistent_captures_prove_one_envelope_per_fan_group(snap, caps):
     assert ref.group(REAR).duties == (181, 204, 255)
     assert ref.group(BOTTOM).duties == (188, 204, 255)
     assert all(g.writes == 3 for g in ref.groups)
-    assert ref.topology == fr.topology(snap)
+    assert ref.topology == "af0872a1805aebbd67814110ac60eff36178b59b5f9bf271fce61b7b3fe2cd03"
     for g in ref.groups:
         b = next(b for b in snap.bindings if b.mac == g.mac)
         assert (g.envelope.channel, g.envelope.rx_type) == (b.channel, b.rx_type)
@@ -77,6 +77,13 @@ def test_consistent_captures_prove_one_envelope_per_fan_group(snap, caps):
 def test_other_rf_commands_and_the_master_query_are_ignored(caps):
     writes = fr.frame(caps[0])
     assert [w.payload[1] for w in writes] == [0x20, 0x10, 0x10, 0x10, 0x21]
+
+
+@pytest.mark.parametrize("i", [0, 1, 2])
+def test_a_capture_taken_under_another_topology_is_refused(snap, caps, i):
+    mixed = caps[:i] + (replace(caps[i], topology="0" * 64),) + caps[i + 1 :]
+    with pytest.raises(fr.StaleMapError, match="restart with a new capture"):
+        fr.compare(mixed, snap)
 
 
 # --- one-bit route and slot changes are refused ----------------------------------------------
@@ -372,6 +379,9 @@ def test_the_encoder_module_loads_no_transport_usb_or_output_code():
     ('{"schema": 1, "captures": [{"name": null, "packets": []}]}', "non-empty name"),
     ('{"schema": 1, "captures": [{"name": "", "packets": []}]}', "non-empty name"),
     ('{"schema": 1, "captures": [{"name": "a", "packets": "00"}]}', "no packet list"),
+    ('{"schema": 1, "captures": [{"name": "a", "packets": []}]}', "doesn't record the device order.*capture again"),
+    ('{"schema": 1, "captures": [{"name": "a", "packets": [], "topology": null}]}', "malformed: topology"),
+    ('{"schema": 1, "captures": [{"name": "a", "packets": [], "topology": "abc"}]}', "malformed: topology"),
 ])
 def test_bad_capture_files_are_refused(tmp_path, body, match):
     p = tmp_path / "c.json"
