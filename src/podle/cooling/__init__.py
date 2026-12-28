@@ -1,6 +1,6 @@
-"""Fan and pump speed policy, offline only. See ``podle.cooling.policy``.
+"""Fan and pump speed control, not live yet. See ``docs/cooling.md``.
 
-Nothing in this package opens a device or sends a packet: it decides what speeds it *would* ask
-for from timestamped inputs, and replays recorded traces through that decision so the control
-site can show them. L-Connect still owns the real fans and pump.
+``policy`` decides speeds from timestamped inputs, ``replay`` runs recorded traces through it, and
+``loop`` runs it once a second as a dry run. Nothing in this package opens a device, and a real run
+is refused until a supervised capture is approved. L-Connect still owns the real fans and pump.
 """

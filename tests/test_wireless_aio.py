@@ -369,7 +369,7 @@ def test_a_second_output_cannot_manage_the_same_pump():
     second.manage_pump("cooling-2")
 
 
-def test_managed_pump_gets_its_block_on_every_path_without_lcd_settings():
+def test_only_the_owner_sends_a_managed_pumps_block():
     out = make_output(lcd=None)
     out.manage_pump("cooling")
     attach(out)
@@ -377,22 +377,20 @@ def test_managed_pump_gets_its_block_on_every_path_without_lcd_settings():
     plan = out.prepare_retarget(None, lambda *a: None, {})
     out.upload_retarget(plan, out.render_retarget(plan, {}))  # profile switch / refresh
     out._clock.t = 10.0
-    out.send({})  # periodic, queued for the worker
-    job = out._jobs.pop("lcd")
-    out._write_lcd(out.rf, job[1])
-    assert sent_codes(out.test_transport) == [0, 0, 0]
+    out.send({})  # periodic
+    assert not out._jobs.get("lcd") and sent_codes(out.test_transport) == []
+    out.write_cooling([], 0)  # without [lcd] settings the block still goes out, on the preset
+    assert sent_codes(out.test_transport) == [0]
 
 
-def test_the_block_is_composed_at_dispatch_with_the_latest_request():
-    """A request made while an LCD job waits in the queue is what goes out, never the older code."""
+def test_no_older_managed_code_can_wait_in_the_lighting_queue():
     out = make_output(lcd={"design": 3})
     out.manage_pump("cooling")
     out.request_pump(90, "cooling")
     attach(out)
     out.send({})
-    job = out._jobs.pop("lcd")  # queued while the request was 90
-    out.request_pump(0, "cooling")  # e.g. a fault demands full speed
-    out._write_lcd(out.rf, job[1])
+    assert not out._jobs.get("lcd")
+    out.write_cooling([], 0)  # e.g. a fault demands full speed
     assert sent_codes(out.test_transport) == [0]
 
 

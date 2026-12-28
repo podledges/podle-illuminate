@@ -1009,6 +1009,49 @@ test("a latched cooling fault is named, and an unwritable target says so", async
   assert.deepEqual(pump, ["HS II S1", "not written: unverified", "no tach"]);
 });
 
+test("latched cooling faults don't hide why, such as a stale fan map", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: coolingReplay({
+    state: "unverified", faults: ["identity:rear fans"], error: "stale fan map: restart with a new capture",
+  }) };
+  await p.poll();
+  assert.match(p.elements["cooling-faults"].textContent, /identity:rear fans\..*stale fan map/);
+});
+
+test("a latched fault in a cooling dry run lasts until a restart", async () => {
+  const p = await page();
+  p.server.state = { ...p.server.state, cooling: {
+    source: "dry-run", mode: "fixed-full", state: "unverified", faults: ["missed-deadline", "identity:rear fans"],
+    error: null, cpu: null, water: null, targets: [],
+  } };
+  await p.poll();
+  assert.equal(p.elements["cooling-faults"].textContent,
+    "Latched: missed-deadline · identity:rear fans. Full speed on verified targets until a restart.");
+});
+
+test("a cooling dry run says its readings are simulated, and hides the CPU it doesn't use", async () => {
+  const p = await page();
+  const dry = { source: "dry-run", mode: "fixed-full", state: "starting", faults: [], error: null, cpu: null, water: null, targets: [] };
+  p.server.state = { ...p.server.state, cooling: dry };
+  await p.poll();
+  assert.equal(p.elements["cooling-source"].textContent, "fixed-full dry run · simulated readings, nothing is sent");
+  assert.equal(p.elements["cooling-state"].textContent, "starting");
+  assert.equal(p.elements["cooling-water"].hidden, true);
+  p.server.state = { ...p.server.state, cooling: {
+    ...dry, state: "ok", water: { value: 30, age_s: 0 },
+    targets: [
+      { name: "rear fans", kind: "fans", duty: 255, rpm: [1900, 1900], age_s: 0 },
+      { name: "HS II S1", kind: "pump", code: 0, rpm: [3200], age_s: 0 },
+    ],
+  } };
+  await p.poll();
+  assert.equal(p.elements["cooling-cpu"].hidden, true);
+  assert.equal(p.elements["cooling-water"].textContent, "water 30.0 °C · 0.0 s old");
+  const cards = p.elements["cooling-targets"].children.map((c) => c.children[1].textContent);
+  assert.deepEqual(cards, ["asks 100% · 255/255", "asks code 0 · 3200 rpm"]);
+  assert.equal(p.posts.length, 0);
+});
+
 // --- a screen's picture and placement --------------------------------------------------------
 
 const REAR = "E6920940141F0866";

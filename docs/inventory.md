@@ -9,6 +9,7 @@ PodleIlluminate reads that answer from one of two sources, picked per run with `
 | `snapshot` | our own `state/inventory.json`, written by `illuminate inventory import` | runs that stand alone when L-Connect's registry is absent; refused whenever L-Connect's bindings drift from it |
 
 `illuminate run` and `illuminate serve` read the selected source at startup, and the control site's Refresh re-reads that same source, never the other one.
+The one exception is a `--cooling` dry run on `snapshot`, which also checks L-Connect's saved list against its fan map (`docs/cooling.md`).
 A selected source that can't be read stops the run with the reason; nothing silently falls back.
 
 ## When L-Connect's registry file is gone
@@ -58,7 +59,8 @@ Per binding: MAC, master, channel, rx, their target values, `dev_type` and the `
 Strimers and the pump have no fans, even though L-Connect pads every row's per-fan arrays to four entries.
 
 `slot` keeps every index L-Connect has for the binding, side by side: its saved position, `salveIndex`, `SortIndex`, and its position and `iSort` in `BindingSet.Config`.
-They disagree on this PC (fan groups: saved order 2/3/5, `salveIndex` 0/0/5, `SortIndex` and `BindingSet` order 2/3/6), and L-Connect's fan-speed command treats slot 0 as unbind.
+In the 2026-12-15 list they disagreed (fan groups: saved order 2/3/5, `salveIndex` 0/0/5, `SortIndex` and `BindingSet` order 2/3/6), and L-Connect's fan-speed command treats slot 0 as unbind.
+The saved order has moved since (`data/wireless-protocol/report.md`, 2026-12-28).
 So the snapshot records the evidence and picks none of it; no fan slot is usable until one is proven on the hardware.
 
 `max_rpm` is the limit in L-Connect's settings for that device (rear and side 1900, bottom 2300, pump 3200 on this PC).

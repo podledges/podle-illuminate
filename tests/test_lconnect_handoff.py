@@ -51,6 +51,9 @@ function Get-Process {
 function Stop-Process {
     [CmdletBinding()] param([int]$Id, [switch]$Force)
     Add-Content -LiteralPath $PodleLog -Value "stop-process:$Id"
+    if ($PodleKillable -contains $Id) {  # only processes the test itself started
+        Microsoft.PowerShell.Management\Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue
+    }
 }
 function Start-Process {
     [CmdletBinding()] param([Parameter(Position = 0)][string]$FilePath)
@@ -60,7 +63,7 @@ function Start-Process {
 
 
 def launch(home, parent_pid, services=(), processes=(), stop_fails=(), start_fails=(),
-           foreign=()):
+           foreign=(), killable=(), heartbeat=None):
     """Run the shipped helper against a chosen machine state. Returns the Popen and the paths."""
     home.mkdir(parents=True, exist_ok=True)
     log = home / "actions.txt"
@@ -84,11 +87,12 @@ def launch(home, parent_pid, services=(), processes=(), stop_fails=(), start_fai
         + ", ".join(f'"{n}"' for n in stop_fails)
         + ")\n$PodleStartFails = @("
         + ", ".join(f'"{n}"' for n in start_fails)
-        + ")\n"
+        + ")\n$PodleKillable = @(" + ", ".join(str(i) for i in killable) + ")\n"
         + STUB_CMDLETS
         + f"\n& '{HELPER}' -ReadyPath '{paths['ready']}' -FailurePath '{paths['error.txt']}'"
         f" -ServePidPath '{paths['serve-pid']}' -DonePath '{paths['done']}'"
-        f" -RestoredPath '{paths['restored']}' -ParentPid {parent_pid}\n"
+        f" -RestoredPath '{paths['restored']}' -ParentPid {parent_pid}"
+        + (f" -HeartbeatPath '{heartbeat}'\n" if heartbeat else "\n") +
         # The process exit code is this harness's own, and a script invoked with `&` leaves its
         # `exit` code only in $LASTEXITCODE, so pass it on - otherwise a helper that refused
         # (exit 1) is indistinguishable here from one that finished cleanly.
@@ -238,3 +242,71 @@ def test_an_unrelated_illuminate_does_not_hold_the_restore_hostage(tmp_path):
         "stop-service:LConnectServiceWatcher",
         "start-service:LConnectServiceWatcher",
     ]
+
+
+def server_with_a_child(home):
+    """A stand-in server whose Python child is the one holding the dongle, as `illuminate.exe`'s is."""
+    pid_file = home / "child-pid"
+    serve = subprocess.Popen([sys.executable, "-c", (
+        "import pathlib, subprocess, sys, time\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import os, pathlib, sys, time;"
+        " pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(120)', sys.argv[1]])\n"
+        "time.sleep(120)\n"), str(pid_file)])
+    end = time.monotonic() + 30
+    while not (pid_file.exists() and pid_file.read_text()):
+        assert time.monotonic() < end, "the stand-in server never started"
+        time.sleep(0.1)
+    return serve, int(pid_file.read_text())
+
+
+@pytest.mark.parametrize("started", [True, False], ids=["stopped beating", "never beat"])
+def test_a_silent_heartbeat_ends_the_server_then_restores(tmp_path, started):
+    """docs/cooling.md: a server that hangs is alive, so only its heartbeat can say it stopped cooling.
+
+    Every process of it has to be gone before L-Connect starts, or both would be on the dongle.
+    """
+    import psutil
+
+    home = tmp_path / "run"
+    home.mkdir()
+    serve, child = server_with_a_child(home)
+    family = [serve.pid, *(p.pid for p in psutil.Process(serve.pid).children(recursive=True))]
+    assert child in family
+    try:
+        (home / "serve-pid").write_text(str(serve.pid))
+        beat = home / "heartbeat"
+        if started:
+            beat.write_text("1")
+        proc, log, paths = launch(
+            home, parent_pid=99999999, services={"LConnectService": "Running"},
+            killable=family, heartbeat=beat,
+        )
+        assert proc.wait(timeout=120) == 0
+        assert not any(psutil.pid_exists(pid) for pid in family)
+        done = actions(log)
+        assert done[0] == "stop-service:LConnectService" and done[-1] == "start-service:LConnectService"
+        assert f"stop-process:{child}" in done[1:-1]
+        assert paths["restored"].exists()
+    finally:
+        for pid in family:
+            if psutil.pid_exists(pid):
+                psutil.Process(pid).kill()
+
+
+def test_a_moving_heartbeat_leaves_the_server_alone(tmp_path):
+    home = tmp_path / "run"
+    home.mkdir()
+    serve = sleeper(60)
+    try:
+        (home / "serve-pid").write_text(str(serve.pid))
+        beat = home / "heartbeat"
+        beat.write_text("0")
+        proc, log, paths = launch(home, parent_pid=99999999, heartbeat=beat)
+        for i in range(1, 16):  # longer than the quiet limit
+            time.sleep(1)
+            beat.write_text(str(i))
+        assert proc.poll() is None and not paths["restored"].exists()
+        assert actions(log) == []
+    finally:
+        serve.kill()
+    assert proc.wait(timeout=120) == 0

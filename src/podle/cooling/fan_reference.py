@@ -13,18 +13,21 @@ anything else interleaved into a payload. Then, per fan group, it requires the e
 byte but the four duties, plus the USB route) to be identical everywhere it appears, four equal
 duties that are neither 0 nor 6, a nonzero slot no other group uses, a route that matches the
 inventory, and at least two different duties, so the duty bytes are shown to be the only ones that
-move. The map is bound to the inventory's topology fingerprint; any re-binding makes it stale.
+move. Each capture records the topology fingerprint of the inventory it was taken under, and the map is
+bound to that: a capture from another topology is refused, and any re-binding or reorder makes the map
+stale.
 
 ``encode_dry_run`` puts a typed ``FanDuty`` into a proven envelope and validates the result byte by
-byte against it. Its result has no route to a transport: this module imports none, the transport
-guard refuses ``0x12 0x10`` outright, and no CLI command reaches it. A live sender is a separate,
-later change. See ``docs/cooling.md``.
+byte against it. This module imports no transport; only the dry-run one records its commands, and the
+USB one refuses them all. ``require_live`` is the other lock: it passes only maps in
+``APPROVED_MAPS``, which is empty until a real capture is approved. See ``docs/cooling.md``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -46,6 +49,12 @@ MIN_CAPTURES = 2
 MIN_DUTIES = 2  # distinct duties a group must be seen at
 MAX_CAPTURE_PACKETS = 65536
 SCHEMA = 1
+MAP_MOVED = "the bindings changed since the reference captures; restart with a new capture"
+_FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+
+# Digests of the maps that may drive real fans. Empty: no supervised capture of this PC exists yet.
+# The synthetic test fixture's digest must never be added.
+APPROVED_MAPS: frozenset[str] = frozenset()
 
 
 class ReferenceError(ValueError):
@@ -73,10 +82,15 @@ class Capture:
 
     name: str
     packets: tuple[bytes, ...]
+    topology: str  # ``topology()`` of the inventory when it was taken
 
 
 def load_captures(path: Path) -> tuple[Capture, ...]:
-    """``{"schema": 1, "captures": [{"name": ..., "packets": ["<64 bytes hex>", ...]}]}``."""
+    """``{"schema": 1, "captures": [{"name": ..., "topology": ..., "packets": ["<64 bytes hex>", ...]}]}``.
+
+    ``topology`` is what ``topology()`` gave for the inventory at the moment that capture was taken:
+    saved order, routes and slot evidence. It can't be filled in afterwards.
+    """
     try:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -92,9 +106,17 @@ def load_captures(path: Path) -> tuple[Capture, ...]:
         if not isinstance(raw, list) or len(raw) > MAX_CAPTURE_PACKETS:
             raise ReferenceError(f"{path}: capture {i + 1} has no packet list, or too many")
         try:
-            out.append(Capture(name, tuple(bytes.fromhex(p) for p in raw)))
+            packets = tuple(bytes.fromhex(p) for p in raw)
         except (TypeError, ValueError) as e:
             raise ReferenceError(f"{path}: capture {i + 1} is malformed: {e}") from e
+        if "topology" not in c:
+            raise ReferenceError(
+                f"{path}: capture {i + 1} doesn't record the device order it was taken under (no topology); capture again"
+            )
+        fingerprint = c["topology"]
+        if not isinstance(fingerprint, str) or not _FINGERPRINT.fullmatch(fingerprint):
+            raise ReferenceError(f"{path}: capture {i + 1} is malformed: topology is not a SHA-256 hex digest")
+        out.append(Capture(name, packets, fingerprint))
     return tuple(out)
 
 
@@ -237,6 +259,7 @@ class GroupReference:
 @dataclass(frozen=True)
 class ReferenceMap:
     topology: str
+    evidence: str  # hash of every captured packet, so two maps from different captures never match
     captures: tuple[str, ...]
     groups: tuple[GroupReference, ...]
 
@@ -246,10 +269,29 @@ class ReferenceMap:
                 return g
         raise ReferenceError(f"{mac} has no proven reference")
 
+    @property
+    def digest(self) -> str:
+        """What a live approval names: the captures, the topology and every group's exact envelope."""
+        body = [self.evidence, self.topology, *(f"{g.mac} {g.envelope.key().hex()}" for g in self.groups)]
+        return hashlib.sha256("\n".join(body).encode()).hexdigest()
+
+    def check_payload(self, payload: bytes, channel: int, rx_type: int) -> None:
+        """``ReferenceError`` unless this is one of our proven envelopes, with an allowed duty."""
+        validate(payload, channel, rx_type, self.group(_mac(payload[2:8])))
+
     def check_current(self, snap: Snapshot) -> None:
         """``StaleMapError`` unless ``snap`` is the topology this map was proven against."""
         if topology(snap) != self.topology:
-            raise StaleMapError("the bindings changed since the reference captures; capture again before trusting any slot")
+            raise StaleMapError(MAP_MOVED)
+
+
+def require_live(ref_map: ReferenceMap) -> None:
+    """``ReferenceError`` unless this exact map was approved for real fans. None is yet."""
+    if ref_map.digest not in APPROVED_MAPS:
+        raise ReferenceError(
+            f"fan reference map {ref_map.digest[:12]} is not approved for real fans: live cooling stays "
+            "locked until a supervised capture of this PC is reviewed (docs/cooling.md)"
+        )
 
 
 def compare(captures: tuple[Capture, ...], snap: Snapshot) -> ReferenceMap:
@@ -258,6 +300,9 @@ def compare(captures: tuple[Capture, ...], snap: Snapshot) -> ReferenceMap:
         raise ReferenceError(f"{len(captures)} capture(s); at least {MIN_CAPTURES} across restarts are needed")
     if len({c.name for c in captures}) != len(captures):
         raise ReferenceError("capture names must be unique")
+    current = topology(snap)
+    if any(c.topology != current for c in captures):
+        raise StaleMapError(MAP_MOVED)
     groups = fan_groups(snap)
     if not groups:
         raise ReferenceError("the inventory has no bound fan group")
@@ -297,7 +342,8 @@ def compare(captures: tuple[Capture, ...], snap: Snapshot) -> ReferenceMap:
             raise ReferenceError(f"{mac} and {slots[slot]} share slot {slot}")
         slots[slot] = mac
         out.append(GroupReference(mac, s["env"], tuple(sorted(s["duties"])), s["writes"]))
-    return ReferenceMap(topology(snap), tuple(c.name for c in captures), tuple(out))
+    evidence = hashlib.sha256(b"".join(p for c in captures for p in c.packets)).hexdigest()
+    return ReferenceMap(captures[0].topology, evidence, tuple(c.name for c in captures), tuple(out))
 
 
 def _diff(a: Envelope, b: Envelope) -> str:

@@ -61,6 +61,7 @@ Seven fans at three positions. All six rows are bound in L-Connect.
 - `src/podle/outputs/`: `open()`, `send(frames)`, `close()`. `illuminate run --output` offers `preview` (browser) and `wireless`; `lconnect` is planned, not built.
   `leddmx` (Bluetooth LE) is not in that registry; it is reachable only through the standalone `illuminate-leddmx` CLI.
 - `src/podle/outputs/tl_lcd.py`: the TL fan screens over USB, one worker per screen, outside the engine loop; framing, cards and readings in `src/podle/screens/` (`docs/screens.md`).
+- Cooling (`src/podle/cooling/`): fan and pump speeds, dry run only; a real run is locked (`docs/cooling.md`).
 - CLI: `illuminate list | run <profile> --output <name> | serve [profile] | monitor [signals] | check-dongle | doctor | inventory import | screens list|photo|identify|stats|phone|home-assistant`, plus `illuminate-leddmx scan | run <profile>`. Setup and commands: `docs/setup.md`, `docs/inventory.md`, `docs/screens.md` and `docs/leddmx.md`.
 - `illuminate serve`: control site (`src/podle/serve.py`) over a live `Controller` (`src/podle/control.py`) that swaps profiles on the engine thread via `Engine.call_soon`.
   The same controller holds single fans at a colour (`FanHolds`, named per fan in `devices.toml`), painted over the render before the masters.

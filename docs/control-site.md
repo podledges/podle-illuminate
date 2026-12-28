@@ -79,7 +79,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
 - A live signal monitor (audio, beats, focus, temperatures).
 - Cooling controls: fans up to 100%, pump between 1600 and 3200 rpm, never below the floor.
   Facts and limits: `data/lcd-pictures-cooling/report.md`.
-  Built so far: a read-only Cooling panel that replays the offline policy (`docs/cooling.md`); it controls nothing.
+  Built so far: a read-only Cooling panel that shows a replay or a dry run of the policy (`docs/cooling.md`); it controls nothing.
 - Pump LCD controls: built-in design, colours, and page toggles (the labels can't be renamed).
 - Other RGB devices (keyboard, mouse, RAM, monitor).
   The profile format must leave room for them.

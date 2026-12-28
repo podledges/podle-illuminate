@@ -57,6 +57,10 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+class RegistryMovedError(InventoryError):
+    """Both were read, and L-Connect's registry no longer matches our snapshot."""
+
+
 # --- reading L-Connect's files ------------------------------------------------------------
 
 
@@ -254,8 +258,11 @@ def _binding_set(raw: bytes | None) -> list[dict]:
     return rows
 
 
-def build_snapshot(files: VendorFiles, now: datetime | None = None) -> Snapshot:
-    """Check L-Connect's files describe one consistent topology, and turn them into a snapshot."""
+def build_snapshot(files: VendorFiles, now: datetime | None = None, *, consistent: bool = True) -> Snapshot:
+    """Check L-Connect's files describe one consistent topology, and turn them into a snapshot.
+
+    ``consistent=False`` skips the check across devices, to see where one stands while others are moving.
+    """
     rows = registry.parse_rows(files.saved)
     if not rows:
         raise InventoryError("savedDevices.config lists no devices")
@@ -319,7 +326,8 @@ def build_snapshot(files: VendorFiles, now: datetime | None = None) -> Snapshot:
             raise
         except (KeyError, TypeError, ValueError) as e:
             raise InventoryError(f"{where}: malformed ({e})") from e
-    _check_topology(bindings)
+    if consistent:
+        _check_topology(bindings)
     snap = Snapshot(
         schema=SCHEMA,
         imported_at=(now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -405,7 +413,7 @@ def check_current(snap: Snapshot, root: Path | None = None) -> None:
         return
     changes = diff(snap, live, only=IDENTITY)
     if changes:
-        raise InventoryError(
+        raise RegistryMovedError(
             "L-Connect's registry has changed since the inventory import; run `illuminate inventory import` "
             "and check the fan labels again: " + "; ".join(changes)
         )

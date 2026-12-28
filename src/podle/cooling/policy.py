@@ -1,4 +1,4 @@
-"""Pure fan and pump speed policy. Offline only: it decides, it never sends.
+"""Pure fan and pump speed policy: it decides, it never sends.
 
 ``CoolingPolicy.step`` takes one timestamped ``Sample`` of everything the policy may look at (CPU
 Tctl/Tdie, coolant, every tach, which targets were verified, who owns the radio) and returns the
@@ -8,7 +8,8 @@ a fake monotonic clock. Design and limits: ``docs/cooling.md``.
 
 The rules, from ``data/lcd-pictures-cooling/report.md`` and the full-control plan:
 
-* disabled by default; the first supervised mode is fixed full speed (duty 255, pump code 0);
+* disabled by default; the first supervised mode is fixed full speed (duty 255, pump code 0), which
+  needs no CPU temperature;
 * the candidate curve is CPU <= 50 C 80%, 65 C 90%, >= 75 C 100%, linear between, rounded up to
   counts (204 / 230 / 255), and never below each group's floor, which stays 255 until qualified;
 * the pump stays at code 0 (3200 rpm) unless its optional curve is enabled: code 90 (3000 rpm),
@@ -250,11 +251,12 @@ class CoolingPolicy:
             out.append("transport-lost")
         if s.write_error:
             out.append("write-error")
-        out.extend(s.sensor_faults)
+        out.extend(f for f in s.sensor_faults if c.mode == "curve" or not f.endswith(":cpu"))
         for name in c.targets:
             if name not in s.verified:
                 out.append(f"identity:{name}")
-        if s.cpu is not None or not any(f.endswith(":cpu") for f in s.sensor_faults):
+        # Only the curve reads the CPU: holding full speed must not depend on a sensor it never uses.
+        if c.mode == "curve" and (s.cpu is not None or not any(f.endswith(":cpu") for f in s.sensor_faults)):
             p = self._value_problem("cpu", s.cpu, *CPU_RANGE, s.at)
             if p:
                 out.append(p)

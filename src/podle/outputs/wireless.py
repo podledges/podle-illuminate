@@ -20,6 +20,8 @@ LCD blocks, which carry the pump speed, go out between two devices of a loop and
 With `lcd` settings it also sends the HydroShift LCD block every `lcd_interval` seconds.
 That block also sets the pump speed, so it is only ever built by the pump's `AioComposer`, at the
 moment it is written: see `podle.wireless.aio` for its single-owner and conflict rules.
+While cooling manages the pump, only `write_cooling` sends that block: startup, profile switches, refreshes and the
+periodic update send none, and the screen intent goes out inside cooling's next one.
 The protocol has no readback or atomic multi-device commit, so a transport failure can leave devices mismatched until a profile is re-applied.
 Dry-run unless `send=True`; see `podle.wireless.transport` for the safety guards.
 """
@@ -42,6 +44,7 @@ from podle.loop import LoopBuffer, fit_to_loop
 from podle.reactivity import beat_shape, speech_shape
 from podle.wireless import registry
 from podle.wireless.aio import AioComposer, AioRoute, AioSettings, PumpConflict
+from podle.wireless.dongle_lock import DongleLock
 from podle.wireless.effect import Effect, fit_loop
 from podle.wireless.packets import EffectHeader, new_effect_index, parse_mac, upload_plan
 from podle.wireless.transport import DryRunTransport, UsbTransport, execute
@@ -58,6 +61,7 @@ MAX_LEAD_S = 3.0  # cap on the measured upload delay a loop is rendered ahead by
 ENCODERS = 3  # compressing takes longer than sending; the codec runs outside the GIL
 LCD_CHECK_S = 0.1  # how often a waiting LCD block is looked for meanwhile
 
+COOLING = "cooling"  # the pump owner while a run manages cooling
 LCD_SLOTS = ("cpu_temp", "cpu_load", "gpu_temp", "gpu_load")
 
 
@@ -215,13 +219,14 @@ class WirelessOutput:
             (lambda: UsbTransport.for_master(self.master_mac, self.channel)) if send else DryRunTransport
         )
         self._transport = None
+        self._fan_check: Callable[[bytes, int, int], None] | None = None  # set by manage_cooling
         self._next_upload = 0.0
         self._next_lcd = 0.0
         self._settle_until = 0.0
         self._tempo_key: tuple | None = None
         self._jobs: dict = {}  # one slot per kind ("lcd", "loop"): newest wins, and LCD updates never push out a loop
         self._jobs_lock = threading.Lock()
-        self._transport_lock = threading.Lock()
+        self._transport_lock = DongleLock()
         self._wake = threading.Event()
         self._busy = threading.Event()
         self._suspended = threading.Event()
@@ -492,6 +497,8 @@ class WirelessOutput:
 
     def open(self) -> None:
         t = self._factory()  # UsbTransport.for_master returns it already open
+        if self._fan_check is not None and isinstance(t, DryRunTransport):
+            t.fan_check = self._fan_check
         if isinstance(t, DryRunTransport) and not t.is_open:
             t.open()
         self._transport = t
@@ -696,7 +703,6 @@ class WirelessOutput:
 
         Refused when the run promised to leave the pump alone, when the pump is not targeted, when
         the active [lcd] names its own pump_code, or when someone else already manages it.
-        Nothing in the CLI calls this yet: managed cooling is offline-only.
         """
         if self.aio is None or self.pump is None:
             raise PumpConflict("no pump is targeted, so there is no pump speed to manage")
@@ -707,10 +713,36 @@ class WirelessOutput:
         self.aio.manage_pump(owner)
 
     def request_pump(self, code: int, owner: str) -> None:
-        """The managing owner's next pump code; it goes out with the next LCD block."""
+        """The managing owner's next pump code; it goes out in the owner's next block (`write_cooling`)."""
         if self.aio is None:
             raise PumpConflict("no pump is targeted, so there is no pump speed to manage")
         self.aio.request_pump(code, owner)
+
+    def manage_cooling(self, fan_check: Callable[[bytes, int, int], None]) -> None:
+        """Let cooling write through this output: the pump is its own, and fan commands must pass `fan_check`.
+
+        Call it before `open`. Only a dry-run transport takes the check; the USB one refuses every fan command.
+        """
+        self.manage_pump(COOLING)
+        self._fan_check = fan_check
+
+    def write_cooling(self, fans: list, pump_code: int | None) -> None:
+        """Write cooling's fan commands and pump block now, ahead of any lighting (cooling thread).
+
+        It doesn't go through the job queue, so a paused, failed or stalled lighting run can't hold it up.
+        This is the only sender of a managed pump's block; with `pump_code` None the pump is not written.
+        """
+        if pump_code is not None:
+            self.request_pump(pump_code, COOLING)
+        with self._transport_lock.urgent():
+            if self._transport is None:
+                raise RuntimeError("the wireless output is not open")
+            for cmd in fans:
+                self._transport.write_fan(cmd.payload, cmd.channel, cmd.rx_type)
+            if pump_code is not None:
+                if self.pump is None:
+                    raise PumpConflict("the pump is not driven by this run")
+                self._write_lcd(self.rf, (self.pump, self.lcd, self._lcd_readings(self.lcd_slots, self.signals)))
 
     def _pump_targeted(self, targets: list[str] | None) -> bool:
         wanted = set(targets or ())
@@ -725,12 +757,11 @@ class WirelessOutput:
         return display if pump is not None else None
 
     def _lcd_job(self, pump: Device | None, display: AioSettings | None, slots: dict, signals: dict):
-        """What the next LCD block is made of: (pump, display intent, readings), or None for no block.
+        """What lighting's next LCD block is made of: (pump, display intent, readings), or None for no block.
 
-        The block itself is composed only when it is written, so it always carries the latest pump
-        request. A managed pump gets one even without [lcd], on the default display preset.
+        The block itself is composed only when it is written. A managed pump's block is never lighting's to send.
         """
-        if pump is None or self.aio is None or (display is None and self.pump_owner is None):
+        if pump is None or self.aio is None or display is None or self.pump_owner is not None:
             return None
         return pump, display, self._lcd_readings(slots, signals)
 
@@ -813,6 +844,7 @@ class WirelessOutput:
         completed = []
         touched = []
         for i, d in enumerate(devices):
+            self._transport_lock.yield_to_urgent()
             try:
                 self._upload_device(d, rf[d.name], effects[d.name])
                 touched.append(d.name)
@@ -883,6 +915,7 @@ class WirelessOutput:
             waiting = set(fitted.values())
             while waiting:
                 waiting = wait(waiting, timeout=LCD_CHECK_S).not_done
+                self._transport_lock.yield_to_urgent()  # compressing a big loop takes a while
                 if between is not None:
                     if self._suspended.is_set():
                         raise _Superseded

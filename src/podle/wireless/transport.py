@@ -6,7 +6,11 @@ USB. ``UsbTransport`` writes for real and is guarded:
 * it refuses to open while L-Connect (app or service) is running;
 * ``write`` only accepts 64-byte RF packets (``0x10``) whose RF payload is an
   effect upload (``0x12 0x20``) or an LCD settings block (``0x12 0x21``) with a
-  fast-only pump code, so fan PWM and other commands cannot be sent;
+  fast-only pump code, so fan PWM and other commands cannot be sent. Only a
+  payload's first packet names its command, so the other three are accepted
+  only straight after a first one that passed, on the same route;
+* ``write_fan`` always refuses. The dry run's one records a fan command, once
+  cooling has given it the proven envelopes to check against;
 * if several sender dongles are present it requires an explicit index.
 
 Endpoint, timeout and VID/PIDs mirror ``slv3.WinUsb`` (``InitRFDev`` / ``RfSend``).
@@ -22,7 +26,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from .aio import MAX_SAFE_PUMP_CODE, PUMP_CODE_RF, RF_SUB_AIO
-from .packets import RF_CMD, RF_SUB_EFFECT, USB_CMD_RF, USB_PACKET_LEN, UploadPlan
+from .packets import RF_CMD, RF_SUB_EFFECT, USB_CMD_RF, USB_PACKET_LEN, UploadPlan, usb_packets
 
 SENDER_IDS = ((0x0416, 0x8040), (0x1A86, 0xE304))
 EP_OUT = 0x01
@@ -59,6 +63,29 @@ def check_effect_packet(packet: bytes) -> None:
             raise PermissionError(f"refusing LCD packet with pump code {code} (> {MAX_SAFE_PUMP_CODE}, could slow the pump)")
 
 
+class PacketGuard:
+    """``check_effect_packet`` for a stream: packets 1..3 of a payload must follow its accepted packet 0.
+
+    A new payload may start at any time, which is how a run recovers from a write that failed.
+    """
+
+    def __init__(self) -> None:
+        self._next = 0  # the continuation due, or 0 when only a new payload may start
+        self._route: tuple[int, int] | None = None
+
+    def check(self, packet: bytes) -> None:
+        due, self._next = self._next, 0  # a refusal ends the payload
+        check_effect_packet(packet)
+        seq, route = packet[1], (packet[2], packet[3])
+        if seq and (seq != due or route != self._route):
+            raise PermissionError(f"refusing RF chunk {seq}: it does not continue an accepted payload")
+        self._route = route
+        self._next = (seq + 1) % 4
+
+    def reset(self) -> None:
+        self._next = 0
+
+
 @dataclass
 class DryRunTransport:
     """Records what would be sent (the last 4096 packets, plus a total count). Never touches USB."""
@@ -66,6 +93,9 @@ class DryRunTransport:
     packets: deque = field(default_factory=lambda: deque(maxlen=4096))
     count: int = 0
     is_open: bool = False
+    # Raises unless (payload, channel, rx_type) is a proven fan command. None: no fan commands.
+    fan_check: Callable[[bytes, int, int], None] | None = None
+    _guard: PacketGuard = field(default_factory=PacketGuard, repr=False)
 
     def open(self) -> None:
         self.is_open = True
@@ -73,7 +103,20 @@ class DryRunTransport:
     def write(self, packet: bytes) -> None:
         if not self.is_open:
             raise RuntimeError("transport not open")
-        check_effect_packet(packet)
+        self._guard.check(packet)
+        self._record(packet)
+
+    def write_fan(self, payload: bytes, channel: int, rx_type: int) -> None:
+        if not self.is_open:
+            raise RuntimeError("transport not open")
+        if self.fan_check is None:
+            raise PermissionError("refusing a fan command: this run does not manage cooling")
+        self.fan_check(payload, channel, rx_type)
+        self._guard.reset()
+        for packet in usb_packets(payload, channel, rx_type):
+            self._record(packet)
+
+    def _record(self, packet: bytes) -> None:
         self.packets.append(bytes(packet))
         self.count += 1
 
@@ -94,6 +137,7 @@ class UsbTransport:
         self.index = index
         self.libusb_dll = libusb_dll
         self._dev = None
+        self._guard = PacketGuard()
 
     @staticmethod
     def _backend(dll: Path):
@@ -143,10 +187,18 @@ class UsbTransport:
     def write(self, packet: bytes) -> None:
         if self._dev is None:
             raise RuntimeError("transport not open")
-        check_effect_packet(packet)
-        n = self._dev.write(EP_OUT, packet, timeout=WRITE_TIMEOUT_MS)
-        if n != len(packet):
-            raise IOError(f"short write: {n}/{len(packet)}")
+        self._guard.check(packet)
+        try:
+            n = self._dev.write(EP_OUT, packet, timeout=WRITE_TIMEOUT_MS)
+            if n != len(packet):
+                raise IOError(f"short write: {n}/{len(packet)}")
+        except Exception:
+            self._guard.reset()  # the rest of a payload with a hole in it must not follow
+            raise
+
+    def write_fan(self, payload: bytes, channel: int, rx_type: int) -> None:
+        """Always refused: live fan control is locked until a real capture is approved (docs/cooling.md)."""
+        raise PermissionError("refusing a fan command: live fan control is locked (docs/cooling.md)")
 
     def query_master(self, channel: int) -> tuple[str, int]:
         """(dongle MAC, firmware version). The one non-effect command allowed: a read-only query."""
