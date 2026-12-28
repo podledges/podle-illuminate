@@ -7,8 +7,8 @@ refused before it starts (``fan_reference.require_live``). A Refresh re-checks t
 (``refresh_inventory``): once the bindings have moved away from it, no fan is written again, and neither is
 a pump whose own binding moved.
 
-The heartbeat file is the safety net's input. It moves only after a step that found every target
-verified and wrote to all that needed it, so silence means "this process no longer proves it is
+The heartbeat file is the safety net's input. After one write at start, it moves only after a step that found
+every target verified and wrote to all that needed it, so silence means "this process no longer proves it is
 cooling", whatever the reason: a hang, a lost dongle, a re-bound fan, a wake from sleep.
 ``scripts/lconnect-handoff.ps1`` then ends the process and starts L-Connect again.
 """

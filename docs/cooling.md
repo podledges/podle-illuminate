@@ -89,7 +89,7 @@ Each of these refuses on its own:
 
 ### The safety net
 The run's owner must be able to die, hang or lose the link without leaving the PC on an old fan speed.
-The loop moves a heartbeat file (`--cooling-heartbeat`) once a second, but only after a step that verified every target and wrote what was due.
+The loop writes a heartbeat file (`--cooling-heartbeat`) once as it starts, then moves it once a second, but only after a step that verified every target and wrote what was due.
 `scripts/lconnect-handoff.ps1 -HeartbeatPath` watches it: after about 10 s without a beat, or without the file ever appearing, it ends the server, waits until every process of it is gone, and starts L-Connect again.
 It starts L-Connect rather than writing full speed itself, because it can't: WinUSB gives the dongle to [one application at a time](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-considerations), so a hung server keeps everyone else out, and once it is gone L-Connect can take over directly.
 Until L-Connect is back, the devices are expected to hold the last speed written, which in this mode is full; that hold has not been measured.
