@@ -65,7 +65,7 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
   - Theme speeds such as `fan_speed` and `pulse_speed`.
   - `fps`.
   To be saved the same way as colours; not built yet, so these stay live-only while Save writes palette colours alone.
-  The site states how late the real lights follow, and which sound device or voice agent is being heard.
+  The site states how late the real lights follow, and, on the PC itself only, which sound device or voice agent is being heard.
 - **Output mode**: real wireless hardware by default, with explicit CLI options for preview-only and packet-validating dry-run operation.
   Wireless sending refuses to start while L-Connect is running, naming the processes it found; `scripts/lights.ps1` is what takes it down and puts it back around the server.
   **Output toggle** (planned, not built): an in-UI switch between preview and real hardware.

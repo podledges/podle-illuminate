@@ -17,13 +17,6 @@ from podle.screens.placement import Placement
 
 KINDS = ("pump", "fans", "strimer")
 REACT_MODES = ("off", "music", "voice")  # what the lights react to; see podle.reactivity
-# Profiles that were merged: the old name, what it is now, and the mode that looks as it did. Home
-# Assistant scenes and shortcuts keep working; only the new name is listed.
-OLD_NAMES = {
-    "sakura-frost": ("sakura", "off"),
-    "sakura-music": ("sakura", "music"),
-    "sakura-hydroshift": ("sakura", "music"),
-}
 POSITIONS = ("rear", "side", "bottom")  # where a fan group sits; the control site draws exactly these
 DEVICE_SCREEN_KINDS = ("h2s",)  # opt-in LCD models declared on a [[device]] entry
 _HEX = re.compile(r"^#([0-9a-fA-F]{6})\Z")  # the one colour form the palette rewriter can write back
@@ -455,15 +448,7 @@ def list_profiles() -> list[str]:
     return sorted(p.stem for p in profiles_dir().glob("*.toml"))
 
 
-def current_name(slug: str) -> tuple[str, str | None]:
-    """(slug, None), or for a merged profile's old name what it is now and the mode that name asks for."""
-    if slug in OLD_NAMES and not (profiles_dir() / f"{slug}.toml").is_file():
-        return OLD_NAMES[slug]
-    return slug, None
-
-
 def load_profile(name_or_path: str | Path) -> Profile:
-    name_or_path, asked = current_name(str(name_or_path))
     path = Path(name_or_path)
     if path.suffix != ".toml":
         path = profiles_dir() / f"{name_or_path}.toml"
@@ -480,7 +465,7 @@ def load_profile(name_or_path: str | Path) -> Profile:
     reactions = [dict(r) for r in data.get("reaction", [])]
     # Without `react`, a profile that listens to sound starts with it on, any other one without.
     listens = bool(reactions) or any(s in ("audio", "fake_audio", "app_audio") for s in signals)
-    react = asked or data.get("react", "music" if listens else "off")
+    react = data.get("react", "music" if listens else "off")
     if react not in REACT_MODES:
         raise ValueError(f"{path}: react must be one of {', '.join(REACT_MODES)}, not {react!r}")
     palette = {}

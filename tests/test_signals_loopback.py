@@ -146,7 +146,8 @@ def test_only_an_app_meter_moving_still_counts_as_playing():
     win.plays(HEADSET)
     cap = capture(win)
     run(cap, win, 10)
-    assert cap.playing and cap.carrier == HEADSET  # the only other device playing, once meters can't say
+    assert cap.playing and cap.looking
+    assert cap.carrier is None and cap.values["silent"] == 1.0  # its meter never matched
 
 
 def test_an_unrelated_device_is_never_listened_to():
@@ -158,14 +159,15 @@ def test_an_unrelated_device_is_never_listened_to():
     assert cap.carrier is None and cap.values["silent"] == 1.0 and not cap.looking
 
 
-def test_two_unrelated_devices_are_not_guessed_between():
+def test_two_unrelated_devices_are_not_guessed_between(capsys):
     win = FakeWindows([VIRTUAL, TV, HEADSET], VIRTUAL)
     win.plays(VIRTUAL, heard=False)
     win.plays(TV, meter=lambda t: 0.3)
     win.plays(HEADSET, meter=lambda t: 0.2)
     cap = capture(win)
     run(cap, win, 10)
-    assert cap.carrier is None and cap.looking
+    assert cap.carrier is None and cap.looking and cap.values["silent"] == 1.0
+    assert capsys.readouterr().err.count("can't be heard") == 1
 
 
 def test_the_selected_device_wins_again_once_its_own_loopback_carries_sound():

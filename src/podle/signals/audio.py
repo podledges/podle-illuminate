@@ -8,13 +8,15 @@ It follows the device picked in Windows, also when that changes while running (c
 zeros while it does. THX Spatial stores which output is selected inside it, so that one is listened
 to directly, and followed when it changes. For any other such device, or when what THX stored is out
 of date, `_Capture` finds the device that really carries the sound: the one whose volume meter moves
-with the selected device's meter. It never goes by a device's name.
+with the selected device's meter. It never goes by a device's name, and it never takes a device whose meter
+did not match: the lights stay quiet instead, and it says so once per search on stderr.
 
 `status()` says in plain words which device is heard, for the control site and `illuminate monitor`.
 """
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from collections import deque
@@ -37,7 +39,7 @@ MATCH_S = 0.25  # how often the collected meters are compared
 WATCH_S = 2.0  # meter history compared to find that device
 MATCH = 0.5  # how alike two meters must move (correlation) to be the same sound
 MATCH_LAG = 12  # samples either way: a wireless headset plays later than the device that feeds it
-GIVE_UP_S = 6.0  # meters never matched (a steady tone has no shape): take the only other playing device
+REPORT_S = 6.0  # a search with no match for this long says why
 
 
 class _DevicesChanged(Exception):
@@ -81,6 +83,7 @@ class _Capture:
         self._next_check = now
         self._next_meter = self._next_match = 0.0
         self._looking_since = 0.0
+        self._reported = False
         self._meters: deque = deque(maxlen=int(WATCH_S / METER_S))
         self._block = np.zeros(HOP, np.float32)
         self._analyzer: AudioAnalyzer | None = None
@@ -176,6 +179,7 @@ class _Capture:
             return
         if not self.looking:
             self.looking, self._looking_since, self._next_meter = True, now, now
+            self._reported = False
             self._meters.clear()
         if now < self._next_meter:
             return
@@ -184,23 +188,31 @@ class _Capture:
         if len(self._meters) < self._meters.maxlen or now < self._next_match:
             return
         self._next_match = now + MATCH_S
-        found = self._carrier(give_up=now - self._looking_since > GIVE_UP_S)
+        found = self._carrier()
+        if found is None and not self._reported and now - self._looking_since > REPORT_S:
+            self._reported = True
+            print(
+                f"audio: {self.selected.label} is playing, but its sound can't be heard and no other device's "
+                "meter moves with it; the lights stay quiet",
+                file=sys.stderr,
+            )
         if found is None or found == self.carrier:
             return
         self._use(found, now)
         self.looking = False
 
-    def _carrier(self, give_up: bool):
+    def _carrier(self):
         history = np.array(self._meters)
         mine = history[:, self.endpoints.index(self.selected)]
-        others = [(i, e) for i, e in enumerate(self.endpoints)
-                  if e != self.selected and history[:, i].max() > AUDIBLE]
-        if not others:
-            return None
-        score, i, best = max((meter_match(mine, history[:, i]), i, e) for i, e in others)
-        if score >= MATCH:
-            return best
-        return best if give_up and len(others) == 1 else None
+        score, _, best = max(
+            (
+                (meter_match(mine, history[:, i]), i, e)
+                for i, e in enumerate(self.endpoints)
+                if e != self.selected and history[:, i].max() > AUDIBLE
+            ),
+            default=(0.0, 0, None),
+        )
+        return best if score >= MATCH else None
 
 
 def _windows():

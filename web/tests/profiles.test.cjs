@@ -1356,3 +1356,15 @@ test("the delay is only promised for the real lights", async () => {
   await p.poll();
   assert.equal(p.elements["react-note"].textContent, "After 2 seconds.");
 });
+
+test("another device, which is not told what is heard, still sees the mode and can change it", async () => {
+  const p = await page();
+  p.server.state.react = { mode: "music", modes: ["off", "music", "voice"], delay: "After 2 seconds." };
+  p.server.state.wireless = { sending: true, uploads: 1, unavailable: {} };
+  await p.poll();
+  assert.equal(p.react("music").attrs["aria-pressed"], "true");
+  assert.equal(p.elements["react-source"].hidden, true);
+  assert.equal(p.elements["react-note"].textContent, "After 2 seconds.");
+  p.react("off").click();
+  assert.deepEqual(p.posts[0].body, { mode: "off" });
+});

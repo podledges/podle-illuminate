@@ -545,6 +545,11 @@ def cmd_monitor(args) -> int:
                     header += f"  ({s.device_name})"
                 if getattr(s, "error", ""):
                     header += f"  ERROR {s.error}"
+                if hasattr(s, "status"):
+                    status = s.status()
+                    header += f"  [{status['state']}]"
+                    if status.get("persona"):
+                        header += f"  {status['persona']}"
                 if hasattr(s, "current"):
                     header += f"  focused: {s.current or '?'}"
                 lines.append(header)

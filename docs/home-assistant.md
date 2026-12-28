@@ -93,7 +93,8 @@ A profile is one action, so any script or scene can carry one:
 ```
 
 The select takes only the names it lists.
-The three old Sakura names (`sakura-frost`, `sakura-music`, `sakura-hydroshift`) still work through `rest_command.podle_illuminate_profile` and the API, but a `select.select_option` that names one must be changed to `sakura`.
+`sakura-frost`, `sakura-music` and `sakura-hydroshift` are now the one `sakura`, and the old names no longer work.
+A saved scene, script or shortcut naming one must be changed to `sakura` and set the mode with `POST /api/react`: `off` for Frost, `music` for Music and HydroShift.
 
 While the PC is off or not serving, the select is unavailable and Home Assistant skips the action without an error, so the rest of the script still runs.
 `continue_on_error` covers the moment between the PC going away and the next poll noticing, when the call itself fails.
@@ -211,4 +212,6 @@ Not tried yet: the iPhone app itself, and the real screens.
 The API has no authentication, except the screens' own endpoints, which need their key; the PIN is planned separately (control-site issue #10).
 `--host 0.0.0.0` therefore means anyone on the home LAN can switch the PC's lighting.
 That is the intended scope: keep the port LAN-only, and never port-forward or tunnel it to the internet.
+Switching what the lights react to (`POST /api/react`) is open to the LAN like any other lighting change.
+What is being listened to is not: from any address but the PC itself, `react` in the state holds only `mode`, `modes` and `delay`, never the sound device or what a voice agent is doing.
 Requests are only trusted when their `Host` is loopback or an IP literal, and any `Origin` they carry names that same host; this blocks DNS-rebinding and cross-site requests even on the LAN.

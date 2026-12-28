@@ -297,7 +297,8 @@ def test_a_hold_outside_the_profile_targets_is_driven_until_released(devices):
 def test_a_hold_on_a_group_the_targets_reach_by_kind_leaves_the_loop_alone(devices):
     """`--targets fans` already reaches every fan group, so holding and releasing never retargets."""
     ctl, _ = make_controller(devices)
-    ctl.switch("sakura-music")
+    ctl.switch("sakura")
+    ctl.set_react("music")
     w = dry_wireless(devices, ctl.theme, ctl.loop_render, ctl.wireless_params(), targets=["fans"])
     ctl.attach_wireless(w, ["fans"])
     paused = []
@@ -305,7 +306,7 @@ def test_a_hold_on_a_group_the_targets_reach_by_kind_leaves_the_loop_alone(devic
     w.pause_for_retarget = lambda: (paused.append(1), pause())[1]
     w.open()
     try:
-        ctl.switch("sakura-music")
+        ctl.switch("sakura")
         paused.clear()
         ctl.hold_fans(["rear-lcd"], "#FF0000", 1.0)
         assert w.targets == ["fans"]
@@ -366,12 +367,14 @@ def test_switch_swaps_signals(devices):
     ctl, preview = make_controller(devices, made)
     preview.open()
     try:
-        ctl.switch("sakura-music")  # clock + audio
+        ctl.switch("sakura")
+        ctl.set_react("music")  # clock + audio
         assert ctl.profile.slug == "sakura" and ctl.react.mode == "music"
         audio = next(s for s in made if s.name == "audio")
         assert audio.started == 1 and audio in ctl.engine.signals
         ctl.engine.tick(0.1)
 
+        ctl.set_react("off")
         ctl.switch("glacier-aurora")  # clock only: audio stops, its keys are zeroed
         assert audio.stopped == 1 and audio not in ctl.engine.signals
         assert ctl.engine.signal_values["beat"] == 0.0
@@ -419,11 +422,11 @@ def test_burst_of_switches_applies_only_the_newest(devices):
     ctl._prepare = lambda slug, *rest: prepared.append(slug) or real(slug, *rest)
     threads = []
     with ctl._lock:  # a switch is "in progress"; queue three more behind it, in order
-        for i, slug in enumerate(["glacier-aurora", "sakura-music", "cyberpunk"]):
+        for i, slug in enumerate(["glacier-aurora", "sakura", "cyberpunk"]):
             th = threading.Thread(target=ctl.switch, args=(slug,))
             th.start()
             threads.append(th)
-            while ctl._switch_gen < 2 + i:
+            while ctl._requests["profile"] < 2 + i:
                 time.sleep(0.001)
     for th in threads:
         th.join(5)
@@ -786,7 +789,7 @@ def test_wireless_pause_failure_stops_prepared_signals(devices, monkeypatch):
     monkeypatch.setattr(w, "pause_for_retarget", fail_pause)
     try:
         with pytest.raises(RuntimeError, match="forced pause failure"):
-            ctl.switch("sakura-music")
+            ctl.set_react("music")
         audio = [s for s in made if s.name == "audio"]
         assert len(audio) == 1
         assert audio[0].started == 1 and audio[0].stopped == 1
@@ -808,7 +811,7 @@ def test_apply_timeout_cancels_install_and_stops_prepared_signals(devices, monke
     ctl._running = True
     try:
         with pytest.raises(RuntimeError, match="didn't apply"):
-            ctl.switch("sakura-music")
+            ctl.set_react("music")
         audio = [s for s in made if s.name == "audio"]
         assert len(audio) == 1
         assert audio[0].started == 1 and audio[0].stopped == 1
@@ -841,7 +844,7 @@ def test_keyboard_interrupt_in_engine_callback_stops_switch_cleanly(devices, mon
     monkeypatch.setattr(ctl, "_install", interrupt)
     ctl._running = True
     error = []
-    thread = threading.Thread(target=lambda: _capture_error(error, ctl.switch, "sakura-music"))
+    thread = threading.Thread(target=lambda: _capture_error(error, ctl.set_react, "music"))
     thread.start()
     try:
         deadline = time.time() + 5

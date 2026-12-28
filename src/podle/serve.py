@@ -7,7 +7,8 @@ the static site from `podle.web` and a small API.
     GET  /site.css         built styles (see web/)
     GET  /api/profiles     every profile with its rendered palette ({name: "#RRGGBB"}), for the tiles
     GET  /api/state        active profile, live colours, power, masters, light switches, fans, wireless status,
-                           read-only cooling replay (docs/cooling.md), selectable profile slugs
+                           read-only cooling replay (docs/cooling.md), selectable profile slugs; "react" says what is
+                           heard ("audio", "voice") to loopback clients only, here and in every POST's answer
     POST /api/profile      {"slug": "sakura"}
     POST /api/react        {"mode": "off"|"music"|"voice"}  what the lights react to, on any profile (docs/reactivity.md)
     POST /api/power        {"on": false}  black out / restore, keeping masters as they are
@@ -352,7 +353,10 @@ class _SiteHandler(RefusingHandler, _Handler):
 
     def _state(self) -> dict:
         state = self.server.controller.state()
-        if state.get("screens") is not None and not self._is_local():
+        local = self._is_local()
+        if not local:
+            state["react"] = {k: state["react"][k] for k in ("mode", "modes", "delay")}
+        if state.get("screens") is not None and not local:
             # Pictures stay on this PC: never advertise the editor to a LAN client, or it would poll 403s.
             state = {**state, "screens": {**state["screens"], "library": False}}
         return state

@@ -45,7 +45,7 @@ If they are swapped, tell me; it is a one-line fix in `devices.toml`.
 Play music with a clear beat, then:
 
 ```bash
-illuminate run sakura-hydroshift -o wireless -o preview --send --no-lcd --open
+illuminate run tests/fixtures/profiles/pump-and-strimers.toml -o wireless -o preview --send --no-lcd --open
 ```
 
 Expected within a few seconds:
@@ -59,7 +59,7 @@ Note what it prints at the end (uploads, last upload ms, bpm, errors).
 
 ## Stage C: add the LCD
 ```bash
-illuminate run sakura-hydroshift -o wireless --send
+illuminate run tests/fixtures/profiles/pump-and-strimers.toml -o wireless --send
 ```
 
 Expected: the pump screen switches to pink labels with warm-white values and cyan units.

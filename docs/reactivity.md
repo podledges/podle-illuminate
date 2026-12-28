@@ -1,7 +1,7 @@
 # Reactivity: off, music or voice
 
 Any profile can react to nothing, to music, or to the voice agents.
-Pick it under **React to** in the control site, with `--react` on `illuminate run` and `serve`, or with `POST /api/react {"mode": "music"}`.
+Pick it under **React to** in the control site, with `--react` on `illuminate run`, `serve` and `illuminate-leddmx run`, or with `POST /api/react {"mode": "music"}`.
 A mode you pick stays when you change profile; until you pick one, each profile starts in its own.
 
 | Mode | What the lights do |
@@ -34,9 +34,10 @@ The lights follow the output device selected in Windows, also when you change it
 THX Spatial is a virtual device: the sound comes out of the output selected inside THX, and that one is listened to, shown as `THX Spatial -> WH-1000XM6`.
 THX keeps that choice in the registry (`HKLM\Software\Razer\THX Spatial\Settings\HP`, `HPVirtAudDeviceId`); we read it twice a second and never write it.
 For any other virtual device, or when the THX value is missing or out of date, the device whose volume meter moves with the selected one is used.
+A device whose meter does not match is never used: the lights stay quiet, and the terminal running them says why, once per search.
 Sound is analysed in memory and never stored.
 
-The site says what is going on: which device is heard, that it is quiet, that its sound can't be found, or why Windows refused.
+On the PC itself, the site says what is going on: which device is heard, that it is quiet, that its sound can't be found, or why Windows refused.
 `illuminate monitor audio` shows the same in a terminal.
 
 ## Podoodle and Liann

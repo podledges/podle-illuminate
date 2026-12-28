@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from podle import leddmx_cli
 from podle.config import Device, Profile
 from podle.outputs.leddmx import LedDmxAdvertisement
+from podle.signals import make_signal
 
 
 def test_scan_prints_leddmx_devices(monkeypatch, capsys):
@@ -69,6 +70,16 @@ def test_dry_run_averages_every_device_when_nothing_is_excluded(monkeypatch, cap
     assert leddmx_cli.main(["run", "test-profile", "--duration", "0"]) == 0
     averaging = next(line for line in capsys.readouterr().out.splitlines() if "averaging ->" in line)
     assert averaging.strip() == "averaging -> a, b"
+
+
+def test_run_reacts_to_what_it_is_told_to(monkeypatch):
+    stub_hardware(monkeypatch)
+    started = []
+    monkeypatch.setattr(leddmx_cli, "make_signal", lambda name: started.append(name) or make_signal("clock"))
+    for mode in ("off", "music", "voice"):
+        started.clear()
+        assert leddmx_cli.main(["run", "test-profile", "--react", mode, "--duration", "0"]) == 0
+        assert started == {"off": [], "music": ["audio"], "voice": ["voice"]}[mode]
 
 
 def test_run_rejects_an_exclude_that_matches_no_device(monkeypatch, capsys):

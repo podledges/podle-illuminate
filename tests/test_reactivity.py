@@ -1,6 +1,10 @@
 """Off, music and voice on every profile, and what of it reaches loops the devices play by themselves."""
 
 import gc
+import json
+import re
+import threading
+import time
 import tracemalloc
 
 import numpy as np
@@ -11,12 +15,14 @@ from test_serve import make_controller, request
 from test_wireless_output import Clock, fake_registry
 
 from podle import reactivity
-from podle.config import OLD_NAMES, list_profiles, load_profile
+from podle.config import list_profiles, load_profile
 from podle.loop import LoopBuffer, fit_to_loop
 from podle.outputs import wireless
 from podle.outputs.wireless import MIN_GAP_S, WirelessOutput
 from podle.reactions import compose, make_reaction
+from podle import serve
 from podle.serve import SiteServer
+from podle.signals.voice import VoiceFeed
 from podle.themes import build_params, load_theme
 from podle.wireless.transport import DryRunTransport
 
@@ -126,12 +132,13 @@ def test_plan_signals_and_watches(devices):
 
 # --- one Sakura ------------------------------------------------------------------
 
-def test_the_old_sakura_names_are_the_one_sakura(devices):
+def test_there_is_only_one_sakura():
     assert [s for s in list_profiles() if "sakura" in s] == ["sakura"]
-    assert {old: load_profile(old).react for old in OLD_NAMES} == {
-        "sakura-frost": "off", "sakura-music": "music", "sakura-hydroshift": "music"}
-    p = load_profile("sakura-hydroshift")
-    assert p.slug == "sakura" and not p.lcd and "targets" not in p.wireless
+    for old in ("sakura-frost", "sakura-music", "sakura-hydroshift"):
+        with pytest.raises(FileNotFoundError):
+            load_profile(old)
+    p = load_profile("sakura")
+    assert not p.lcd and "targets" not in p.wireless
 
 
 def test_the_one_sakura_looks_like_the_old_two(devices):
@@ -157,18 +164,6 @@ def test_the_one_sakura_looks_like_the_old_two(devices):
             assert np.abs(f.astype(int) - before[name]).max() <= 3, name
 
 
-def test_old_names_switch_and_recolour(devices):
-    ctl, _ = make_controller(devices)
-    try:
-        for old, (new, mode) in OLD_NAMES.items():
-            ctl.switch(old)
-            assert (ctl.profile.slug, ctl.react.mode) == (new, mode)
-        ctl.set_palette("sakura-music", {"cyan": "#112233"})
-        assert ctl.state()["colors"]["cyan"] == "#112233"
-    finally:
-        ctl.close()
-
-
 # --- control ---------------------------------------------------------------------
 
 def test_the_choice_stays_across_profiles_and_keeps_unsaved_colours(devices):
@@ -190,9 +185,131 @@ def test_the_choice_stays_across_profiles_and_keeps_unsaved_colours(devices):
         ctl.close()
 
 
-def test_api_react(devices):
-    import json
+def test_a_mode_and_a_profile_queued_together_both_apply(devices):
+    for order in (("profile", "react"), ("react", "profile")):
+        ctl, _ = make_controller(devices)
+        try:
+            ctl.switch("sakura")
+            calls = {"profile": (ctl.switch, "pink-nebula"), "react": (ctl.set_react, "voice")}
+            threads = []
+            with ctl._lock:
+                for kind in order:
+                    before = ctl._requests[kind]
+                    threads.append(threading.Thread(target=calls[kind][0], args=(calls[kind][1],)))
+                    threads[-1].start()
+                    while ctl._requests[kind] == before:
+                        time.sleep(0.001)
+            for th in threads:
+                th.join(5)
+            assert (ctl.profile.slug, ctl.react.mode) == ("pink-nebula", "voice"), order
+        finally:
+            ctl.close()
 
+
+@pytest.mark.parametrize("block, mode, source, needs", [
+    ("reaction", "music", "voice.speaking", "voice"),
+    ("voice", "voice", "level", "audio"),
+])
+def test_a_source_the_mode_does_not_run_is_refused(devices, tmp_path, block, mode, source, needs):
+    path = tmp_path / "dead.toml"
+    path.write_text(f'theme = "sakura_frost"\nreact = "{mode}"\n[[{block}]]\ntype = "intensity"\nsource = "{source}"\n')
+    p = load_profile(path)
+    with pytest.raises(ValueError, match=f"needs the {needs} signal"):
+        reactivity.plan(p, load_theme(p.theme)).render(devices)
+
+
+def test_a_reaction_without_a_type_says_so(devices, tmp_path):
+    path = tmp_path / "untyped.toml"
+    path.write_text('theme = "sakura_frost"\n[[reaction]]\nsource = "level"\n')
+    p = load_profile(path)
+    with pytest.raises(ValueError, match="unknown reaction type None"):
+        reactivity.plan(p, load_theme(p.theme)).render(devices)
+
+
+@pytest.mark.parametrize("mode", ["music", "voice"])
+def test_only_this_pc_is_told_what_is_being_heard(devices, monkeypatch, mode):
+    ctl, preview = make_controller(devices)
+    ctl.switch("pink-nebula")
+    ctl.set_react(mode)
+    signal = next(s for s in ctl.engine.signals if s.name != "clock")
+    signal.status = lambda: {"state": "private"}
+    preview.open()
+    srv = SiteServer(ctl, preview, port=0)
+    srv.open()
+    try:
+        assert b"private" in request(srv, "GET", "/api/state")[1]
+        monkeypatch.setattr(serve._SiteHandler, "_is_local", lambda self: False)
+        for method, path, body in (("GET", "/api/state", None), ("POST", "/api/react", {"mode": mode}),
+                                   ("POST", "/api/power", {"on": True})):
+            status, answer = request(srv, method, path, body)
+            assert status == 200 and b"private" not in answer
+            assert set(json.loads(answer)["react"]) == {"mode", "modes", "delay"}
+    finally:
+        srv.close()
+        preview.close()
+        ctl.close()
+
+
+def test_a_switch_renders_from_the_beat_as_it_is_after_waiting(devices, monkeypatch):
+    ctl, _ = make_controller(devices)
+    ctl.switch("cyberpunk")
+    out, _, _ = output("cyberpunk", devices, "music", {})
+    ctl.attach_wireless(out)
+    out.settle_s = 0.0
+    out.open()
+    seen = []
+    render = out.render_retarget
+
+    def waited(plan):
+        ctl.engine.signal_values["beat_phase"] = 0.75
+
+    monkeypatch.setattr(out, "wait_for_retarget_upload", waited)
+    monkeypatch.setattr(out, "render_retarget",
+                        lambda plan, signals: seen.append(signals["beat_phase"]) or render(plan, signals))
+    try:
+        ctl.engine.signal_values["beat_phase"] = 0.25
+        ctl.switch("audio-pulse")
+        assert seen == [0.75]
+    finally:
+        out.close()
+        ctl.close()
+
+
+def test_a_change_drops_a_loop_still_compressing_and_resuming_sends_it_again(devices, monkeypatch):
+    out, clock, _ = output("pink-nebula", devices, "off", {})
+    del out._encode_loops
+    compressing, release = threading.Event(), threading.Event()
+
+    def slow(loop):
+        compressing.set()
+        release.wait(10)
+        return b"", 6
+
+    monkeypatch.setattr(wireless, "fit_loop", slow)
+    sent = []
+    out._upload_device = lambda device, rf, eff: sent.append(device.name)
+    out.open()
+    try:
+        out.send({})
+        assert compressing.wait(5)
+        started = time.perf_counter()
+        out.pause_for_retarget()
+        assert time.perf_counter() - started < 2.0
+        assert not sent and not out.stats.errors
+        out.resume()
+        release.set()
+        clock.t += 10.0
+        out.send({})
+        deadline = time.time() + 5
+        while len(sent) < len(devices) and time.time() < deadline:
+            time.sleep(0.01)
+        assert set(sent) == {d.name for d in devices}
+    finally:
+        release.set()
+        out.close()
+
+
+def test_api_react(devices):
     ctl, preview = make_controller(devices)
     ctl.switch("pink-nebula")
     preview.open()
@@ -349,10 +466,37 @@ def test_following_the_sound_does_not_allocate(devices):
     assert sum(s.size_diff for s in stats) < 2048, "\n".join(map(str, stats[:4]))
 
 
-def test_the_delay_we_promise_covers_the_limits_we_set():
-    from podle.signals.voice import HOLD_S
+PASS_S = 0.9 + 0.8  # compressing Pink Nebula's loop, then sending it: both measured on the PC
 
-    one_pass = 0.9 + 0.8  # compressing Pink Nebula's loop, then sending it: both measured on the PC
-    assert MIN_GAP_S + one_pass <= 4.0  # she starts
-    assert max(HOLD_S, MIN_GAP_S) + one_pass <= 5.0  # she stops
-    assert wireless.SMOOTH_S + MIN_GAP_S + one_pass <= 5.0  # louder or quieter
+
+def promised(mode):
+    """The most seconds each "a to b" in the delay text the site shows allows."""
+    return [int(n) for n in re.findall(r"\d+ to (\d+)", reactivity.DELAY[mode])]
+
+
+def test_louder_or_quieter_reaches_the_lights_within_the_promise(devices):
+    sig = dict(SONG)
+    out, clock, _ = output("pink-nebula", devices, "music", sig, refresh_s=1000.0)
+    assert len(uploads(out, clock, 0.1)) == 1  # the worst moment to change: an upload has just gone
+
+    def quieter(t):
+        sig["level"] = 0.5
+
+    most, = promised("music")
+    assert uploads(out, clock, 10, quieter)[0] + PASS_S <= most
+
+
+def test_her_starting_and_stopping_reach_the_lights_within_the_promise(devices):
+    feed = VoiceFeed(clock=lambda: clock.t)
+    out, clock, _ = output("pink-nebula", devices, "voice", feed.values)
+    assert len(uploads(out, clock, 0.1)) == 1
+    starts, stops = promised("voice")
+
+    def talking(t):
+        feed.feed({"type": "voice_level", "level": 0.5})
+        feed.tick()
+
+    started = uploads(out, clock, 2.1, talking)
+    assert len(started) == 1 and started[0] + PASS_S <= starts
+    stopped = uploads(out, clock, 10, lambda t: feed.tick())
+    assert len(stopped) == 1 and stopped[0] + PASS_S <= stops

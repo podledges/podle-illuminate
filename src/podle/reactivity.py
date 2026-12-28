@@ -21,6 +21,7 @@ from typing import Callable
 from podle.config import REACT_MODES as MODES
 from podle.config import Device, Profile
 from podle.reactions import compose, make_reaction
+from podle.signals.analysis import KEYS as AUDIO_KEYS
 
 # Brightness only, so they keep the colours of whatever profile they land on.
 MUSIC = (
@@ -65,7 +66,15 @@ class Reactivity:
                 theme(t, still, params, out)
 
         extra = {"smooth": 0.0} if loop else {}
-        return compose(draw, [make_reaction({**r, **extra}, devices) for r in self.reactions])
+        reactions = [make_reaction({**r, **extra}, devices) for r in self.reactions]
+        for r in reactions:
+            needs = _publishers(r.source)
+            if needs and not set(needs) & set(self.signals):
+                raise ValueError(
+                    f"reaction source {r.source!r} needs the {needs[0]} signal, which {self.mode} mode does not run "
+                    "here (docs/setup.md says which block each source works in)"
+                )
+        return compose(draw, reactions)
 
 
 def plan(profile: Profile, theme: ModuleType, mode: str | None = None) -> Reactivity:
@@ -77,7 +86,7 @@ def plan(profile: Profile, theme: ModuleType, mode: str | None = None) -> Reacti
         sound = [s for s in profile.signals if s in SOUND_SIGNALS and s != "voice"]
         signals += sound or ["audio"]
         reactions = profile.reactions or (() if rest is not None else MUSIC)
-        watch = ["level", *(r.get("source", "level") for r in reactions if r["type"] != "pulse" or "source" in r)]
+        watch = ["level", *(r.get("source", "level") for r in reactions if r.get("type") != "pulse" or "source" in r)]
     elif mode == "voice":
         signals.append("voice")
         reactions = profile.voice or VOICE
@@ -93,6 +102,19 @@ def plan(profile: Profile, theme: ModuleType, mode: str | None = None) -> Reacti
         theme=theme,
         wireless={k: v for k, v in {**profile.wireless, **profile.wireless.get(mode, {})}.items() if k not in MODES},
     )
+
+
+def _publishers(source: str) -> tuple[str, ...]:
+    """The signals that publish `source`, or () for a key none of ours is known to."""
+    if source in ("voice", "voice.speaking"):
+        return ("voice",)
+    if source.startswith("app."):
+        return ("app_audio",)
+    if source.startswith("focus."):
+        return ("focus",)
+    if source in ("t", "dt"):
+        return ("clock",)
+    return ("audio", "fake_audio") if source in AUDIO_KEYS else ()
 
 
 def check(mode) -> str:

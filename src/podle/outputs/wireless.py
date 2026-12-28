@@ -99,6 +99,10 @@ class WirelessPartialUploadError(WirelessUploadError):
     pass
 
 
+class _Superseded(Exception):
+    """A background loop dropped while compressing: a change has suspended uploads and will replace it."""
+
+
 class _DeviceUploadError(RuntimeError):
     def __init__(self, transmission_started: bool, device: str):
         super().__init__(f"{device} upload failed")
@@ -202,7 +206,7 @@ class WirelessOutput:
         self._rendered_at = 0.0
         self._lead: dict[str, float] = {}  # measured seconds from rendering a loop to each device playing it
         self._last_upload = float("-inf")
-        self._failed = False  # the last background loop did not go out: the lights are behind
+        self._failed = False  # a background loop may not have gone out: the lights are behind
         self._new_key: tuple | None = None
         self._new_key_since = 0.0
         self.stats = WirelessStats()
@@ -343,6 +347,8 @@ class WirelessOutput:
         self._suspended.clear()
 
     def resume(self) -> None:
+        """Carry on with the installed plan; whatever the pause discarded is uploaded again."""
+        self._failed = True
         self._suspended.clear()
 
     def prepare_refresh(self, rf_devices: dict | None = None) -> tuple[_Retarget, dict]:
@@ -766,6 +772,8 @@ class WirelessOutput:
                                 self._write_lcd(self.rf, payload)
                         finally:
                             self._busy.clear()
+                except _Superseded:
+                    pass
                 except Exception as e:  # keep running; surface in stats
                     self.stats.errors.append(f"{kind}: {type(e).__name__}: {e}")
 
@@ -857,16 +865,22 @@ class WirelessOutput:
         multi-device commit. Encoding device by device as we upload would therefore let a loop that
         is too big for the last device land only after the earlier ones already switched, leaving
         half the case on the old profile. Encoding everything first makes that a clean refusal with
-        nothing sent. `between` is called now and then while that takes its time.
+        nothing sent. Only a background loop passes `between`: it is called now and then while that takes
+        its time, and the loop is dropped as soon as uploads are suspended.
         """
         effects, bits = {}, {}
-        with ThreadPoolExecutor(ENCODERS, thread_name_prefix="podle-encode") as pool:
+        pool = ThreadPoolExecutor(ENCODERS, thread_name_prefix="podle-encode")
+        try:
             fitted = {d.name: pool.submit(fit_loop, loops[d.name]) for d in devices}
             waiting = set(fitted.values())
             while waiting:
                 waiting = wait(waiting, timeout=LCD_CHECK_S).not_done
                 if between is not None:
+                    if self._suspended.is_set():
+                        raise _Superseded
                     between()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         for d in devices:
             loop = loops[d.name]
             names = ", ".join(item.name for item in devices)

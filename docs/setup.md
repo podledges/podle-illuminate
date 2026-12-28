@@ -71,7 +71,8 @@ A wireless switch is shown as active only after every target upload succeeds.
 The protocol cannot switch devices atomically, so a mid-sequence failure is reported loudly with the devices on each side; the previous profile remains reported active but may be wrong for devices already written.
 Automatic wireless updates then stay suspended until an explicitly selected profile is applied successfully.
 **React to** chooses off, music or voice on any profile, and shows what is being heard (`docs/reactivity.md`).
-The names `sakura-frost`, `sakura-music` and `sakura-hydroshift` still work anywhere a profile is named: all three are now `sakura`, the last two with music on.
+`sakura-frost`, `sakura-music` and `sakura-hydroshift` are now the one `sakura`, and the old names no longer work.
+A saved Home Assistant scene, script or shortcut naming one must be changed to `sakura` and set the mode with `POST /api/react`: `off` for Frost, `music` for Music and HydroShift.
 Brightness, Speed and the per-group sliders apply on top of any profile.
 Each group, and each light on its own (one row per device in `devices.toml`), has an on/off switch beside its brightness; switching one off and on again brings back the brightness it had.
 The **Power** switch blacks out the LEDs without touching the profile or the sliders; Home Assistant toggles the same state (`docs/home-assistant.md`).
@@ -124,8 +125,16 @@ Spec and roadmap: `docs/control-site.md`.
 - **New profile:** copy `profiles/sakura.toml` and change the theme, palette, or reactions.
 - **New reaction:** copy `src/podle/reactions/intensity.py`, rename it, and edit `apply`. Use it with `type = "<file name>"`.
 - **New theme:** see `docs/themes.md`.
-- **Reaction sources** (any signal key): `level bass mid treble beat onset band0..band7` (system audio),
-  `voice` and `voice.speaking` (Podoodle and Liann), `app.<group>` (one app's volume), `focus.<group>` (1 while that app is in front).
+- **Reaction sources** (any signal key), and the block each works in (`docs/reactivity.md`):
+
+  | Source | Block | Needs in `signals` |
+  |---|---|---|
+  | `level bass mid treble beat onset band0..band7` (system audio) | `[[reaction]]` | nothing; `audio` too if it lists `app_audio` |
+  | `voice`, `voice.speaking` (Podoodle and Liann) | `[[voice]]` | nothing |
+  | `app.<group>` (one app's volume) | `[[reaction]]` | `app_audio` |
+  | `focus.<group>` (1 while that app is in front) | either | `focus` |
+
+  A source whose signal the mode does not run is refused when the profile is picked.
 
 ## Control site styles
 The site's CSS is built from `web/src/site.css` (Tailwind v4 + DaisyUI, theme `neon`) into `src/podle/web/site.css`, which is committed.
