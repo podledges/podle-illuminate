@@ -78,8 +78,14 @@ $restore = {
     }
     $problems
 }
+$alive = $null
 try {
     try {
+        $alive = [IO.File]::Open((Join-Path (Split-Path $ReadyPath -Parent) "helper-alive"),
+                                 "Create", "Write", "None")
+        # Consent can arrive after the launcher gave up or is gone, when a later launch may own L-Connect.
+        if ((Test-Path -LiteralPath $DonePath) -or
+            -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { exit 1 }
         if ((Get-Service LConnectServiceWatcher -ErrorAction SilentlyContinue).Status -eq "Running") {
             Stop-Service LConnectServiceWatcher
             $podleWatcher = $true
@@ -137,6 +143,7 @@ try {
     }
 } finally {
     $problems = @(& $restore)
+    if ($alive) { $alive.Dispose() }
     $pending = "$RestoredPath.writing"
     Set-Content -LiteralPath $pending -Value ($problems -join [Environment]::NewLine) `
         -ErrorAction SilentlyContinue

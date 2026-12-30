@@ -19,7 +19,11 @@ $task = Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction S
 if ($task) {
     $actions = @($task.Actions)
     $owner = $task.Principal.UserId
-    if ($task.Description -ne $description -or ($owner -ne $user -and $owner -ne $identity.User.Value) -or
+    if ($task.Description -eq $description -and $owner -notmatch '^S-1-') {
+        if ($owner -notmatch '\\') { $owner = "$env:COMPUTERNAME\$owner" }
+        $owner = ([Security.Principal.NTAccount]$owner).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    if ($task.Description -ne $description -or $owner -ne $identity.User.Value -or
         $actions.Count -ne 1 -or $actions[0].Execute.Trim('"') -ne $powershell -or
         $actions[0].Arguments -notmatch ' -File "[^"\r\n]+[/\\]scripts[/\\]startup\.ps1"(?: |$)') {
         throw "A different task already uses '$taskName'; inspect it locally before replacing or removing it."

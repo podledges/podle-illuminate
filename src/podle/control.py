@@ -483,8 +483,7 @@ class Controller:
                         s.stop()
                 raise
             try:
-                if gen == self._requests[kind]:
-                    done()
+                done()
             finally:
                 for s in stale:
                     s.stop()

@@ -328,7 +328,7 @@ class ScreenLibrary:
             raise Refused("picks.json is damaged; back it up and repair it locally")
         return data
 
-    def intents(self, *, preview: bool) -> dict:
+    def intents(self) -> dict:
         """Serial -> (mode, legacy record). Invalid modes are not legacy picks."""
         with self._lock:
             records = self._picks()
@@ -336,14 +336,14 @@ class ScreenLibrary:
         for serial, entry in records.items():
             if not isinstance(entry, dict):
                 continue
-            mode = entry.get("preview_mode", entry.get("mode")) if preview else entry.get("mode")
-            legacy = mode is None and "mode" not in entry and not entry.get("preview_pick") and valid_id(entry.get("image"))
+            mode = entry.get("mode")
+            legacy = "mode" not in entry and valid_id(entry.get("image"))
             if (mode == "photo" or legacy) and entry.get("placement") is not None:
                 try:
                     Placement.parse(entry["placement"])
                 except (TypeError, ValueError):
                     mode, legacy = "invalid", False
-            if mode is None and ("mode" in entry or (preview and "preview_mode" in entry)):
+            if mode is None and "mode" in entry:
                 mode = "invalid"
             result[serial.upper()] = mode, entry if legacy else None
         return result
@@ -367,9 +367,11 @@ class ScreenLibrary:
     def save_pick(self, serial: str, pid: str | None, placement: Placement) -> None:
         self.update({}, pick=(serial.upper(), pid, placement))
 
-    def update(self, modes: dict, *, preview: bool = False, pick=None, legacy=None) -> None:
-        """Atomically update modes, one pick, or a batch of validated legacy modes."""
-        key = "preview_mode" if preview else "mode"
+    def update(self, modes: dict, *, pick=None, idle: str | None = None, legacy=None) -> None:
+        """Atomically update modes, one pick, or a batch of validated legacy modes.
+
+        `idle` is the mode recorded with a screen's first picture; a saved mode or picture keeps what it has.
+        """
         try:
             with self._lock, _metadata_lock(self.root):
                 data = self._picks()
@@ -387,16 +389,16 @@ class ScreenLibrary:
                         self.path(pid)
                         self._frame_count(pid)
                     entry = record(serial)
+                    if idle is not None and not entry.get("image"):
+                        entry.setdefault("mode", idle)
                     if pid is not None or not entry.get("image"):
-                        if preview and "mode" not in entry and entry.get("image") != pid:
-                            entry["preview_pick"] = True  # new dry/preview choices are not pre-upgrade live picks
                         entry.update(image=pid, placement=placement.as_dict())
                 for serial, mode in modes.items():
-                    record(serial)[key] = mode
+                    record(serial)["mode"] = mode
                 for serial, validated in (legacy or {}).items():
                     entry = next((value for s, value in data.items() if s.upper() == serial), None)
                     if entry == validated:
-                        record(serial)[key] = "photo"
+                        record(serial)["mode"] = "photo"
                 if data != before:
                     _write_atomic(self.root / "picks.json", json.dumps(data, indent=1, sort_keys=True).encode())
         except FileNotFoundError:

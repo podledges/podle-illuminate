@@ -611,7 +611,7 @@ def test_serve_runs_the_phone_page_over_its_own_screens(monkeypatch, capsys):
 
     monkeypatch.setattr(phone, "PhoneServer", Page)
     monkeypatch.setattr(phone, "tailscale_ipv4", lambda: "127.0.0.1")
-    base = ["serve", "--preview-only", "--duration", "0.01", "--port", "0"]
+    base = ["serve", "sakura", "--preview-only", "--duration", "0.01", "--port", "0"]
     assert main([*base, "--screens", "--phone"]) == 0
     out = capsys.readouterr().out
     assert re.search(r"edit page -> http://127\.0\.0\.1:\d+/edit", out) and "/p/" not in out

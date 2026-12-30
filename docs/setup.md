@@ -64,8 +64,8 @@ Commands and flags: `docs/leddmx.md`.
 `illuminate serve` runs one engine and the control site at `http://127.0.0.1:8877/`.
 Click a profile to switch live; the **Active** label follows the confirmed running profile.
 The list refreshes from `profiles/*.toml` every three seconds, including newly added files.
-`illuminate serve` resumes the last confirmed profile; on the first real launch, or if that profile is missing, pass an installed profile slug explicitly.
-Preview and dry-run remember their own choice without changing the live default.
+`illuminate serve` resumes the last confirmed profile; on the first launch, or if that profile is missing, pass an installed profile slug explicitly.
+Preview and dry-run start from that same profile and never change it.
 While the site is running, broken profiles remain in the list with an error; a failed selection leaves the running profile unchanged.
 While wireless is active, a profile that would drop currently driven devices is refused so no device remains on the previous loop.
 A wireless switch is shown as active only after every target upload succeeds.

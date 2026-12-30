@@ -154,7 +154,7 @@ def cmd_check_launch(args) -> int:
         if args.profile is None:
             raise
         saved = None  # an explicit manual choice can still run without overwriting damaged state
-    slug = resolve(args.profile, saved, preview=False)
+    slug = resolve(args.profile, saved)
     load_theme(load_profile(catalog_profile_path(slug)).theme)
     if args.registry is not None and not registry.select(args.registry).load():
         raise ValueError("the selected registry has no bindings; check the L-Connect inventory")
@@ -459,22 +459,21 @@ def cmd_serve(args) -> int:
         except (OSError, ValueError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
-    store = LaunchStore(preview=not send)
+    store = LaunchStore()
     try:
         saved = store.read()
     except ValueError as e:
         print(f"launch settings: {e}", file=sys.stderr)
         saved = None
-    slug = resolve(args.profile, saved, preview=not send)
+    slug = resolve(args.profile, saved)
     library = ScreenLibrary()
-    remembered_screens = bool(saved and saved.screens_enabled) or library.has_state()
-    screens_enabled = remembered_screens if args.screens is None else args.screens
+    screens_enabled = args.screens or bool(saved and saved.screens_enabled) or library.has_state()
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
-    if args.image is not None and args.screens is not True:
+    if args.image is not None and not args.screens:
         print("error: --image only applies with --screens", file=sys.stderr)
         return 2
-    if args.phone and args.screens is not True:
+    if args.phone and not args.screens:
         print("error: --phone only applies with --screens", file=sys.stderr)
         return 2
     phone = None
@@ -512,7 +511,7 @@ def cmd_serve(args) -> int:
                 )
             except RuntimeError as e:
                 print(f"screens unavailable: {e}", file=sys.stderr)
-        if ctl.screens is None and args.screens is True:
+        if ctl.screens is None and args.screens:
             return 1
     if args.cooling_replay is not None:
         from podle.cooling.replay import ReplayView, demo_trace, load_trace
@@ -570,7 +569,8 @@ def cmd_serve(args) -> int:
                     print("screen settings: some screens could not be restored; see the control site", file=sys.stderr)
 
             def save_profile(profile):
-                store.save(profile, bool(saved and saved.screens_enabled) or ctl.screens is not None)
+                if send:
+                    store.save(profile, bool(saved and saved.screens_enabled) or ctl.screens is not None)
 
             try:
                 save_profile(slug)
@@ -781,13 +781,10 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--registry", choices=registry.SOURCES, default="lconnect",
                    help="wireless: where the device bindings come from: lconnect (L-Connect's live file, default) "
                         "or snapshot (`illuminate inventory import`); Refresh re-reads the same one")
-    screen_mode = v.add_mutually_exclusive_group()
-    screen_mode.add_argument("--screens", dest="screens", action="store_true", default=None,
+    v.add_argument("--screens", action="store_true",
                    help="also drive the screens (devices.toml [[screen]] and configured cooler) from the site; "
                         "they send only when the lights do, and the cooler also needs [h2s] serial in "
                         "state/screens.toml and no --no-lcd")
-    screen_mode.add_argument("--no-screens", dest="screens", action="store_false",
-                             help="disable screen control for this run without clearing picks")
     v.add_argument("--image", help="with --screens: the picture Photo shows on every screen (default: each screen's pick in the "
                         "site, else image in state/screens.toml)")
     v.add_argument("--phone", action="store_true",

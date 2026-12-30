@@ -24,7 +24,6 @@ param(
     [switch]$NoBrowser,
     # Also drive the screens, with the phone page the Home Assistant card's Edit / crop opens.
     [switch]$Screens,
-    [switch]$NoScreens,
     # Used only by startup.ps1 for its local diagnostics and stop channel.
     [switch]$Scheduled,
     # Where the bindings come from: L-Connect's live file, or our snapshot (`illuminate inventory
@@ -39,8 +38,6 @@ $handoffTimeoutS = 120
 $restoreTimeoutS = 60
 $serveExitTimeoutS = 30
 
-if ($Screens -and $NoScreens) { throw "Choose -Screens or -NoScreens, not both." }
-
 function Write-Lifecycle([string]$Message) {
     if ($Scheduled) { Write-StartupLog $Message }
 }
@@ -49,11 +46,24 @@ function Write-Failure([string]$Message) {
     Write-Host $Message -ForegroundColor Red
 }
 
+# The helper holds `helper-alive` open for as long as it may still touch L-Connect. Windows drops
+# that hold when the process ends for any reason, a shutdown included.
+function Test-HelperRunning([string]$Handoff) {
+    $alive = Join-Path $Handoff "helper-alive"
+    if (-not (Test-Path -LiteralPath $alive)) { return $false }
+    try {
+        [IO.File]::Open($alive, "Open", "Read", "Read").Dispose()
+        return $false
+    } catch [IO.IOException] {
+        return $true
+    }
+}
+
 # Every run owns `podle-handoff-<pid>` under the temp directory, and a run whose restore was
 # never confirmed leaves its own behind on purpose, so its helper still has somewhere to report.
 # Clearing those is this run's job. A directory is only safe to take once its owner is gone and
-# its helper has written `restored`, which is the last thing a helper ever does: either of them
-# still alive could still be writing there.
+# its helper has either written `restored`, which is the last thing a helper ever does, or ended
+# without doing so: either of them still alive could still be writing there.
 # This is unprivileged housekeeping of our own leftovers, so it happens whatever this window goes
 # on to do - a run that stops at one of the refusals below still tidies them.
 function Clear-StaleHandoffs {
@@ -64,7 +74,9 @@ function Clear-StaleHandoffs {
         $suffix = $dir.Name.Substring("podle-handoff-".Length)
         if (-not [int]::TryParse($suffix, [ref]$ownerPid)) { continue }
         if (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue) { continue }
-        if (-not (Test-Path -LiteralPath (Join-Path $dir.FullName "restored"))) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $dir.FullName "restored")) -and
+            (-not (Test-Path -LiteralPath (Join-Path $dir.FullName "helper-alive")) -or
+             (Test-HelperRunning $dir.FullName))) { continue }
         Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
@@ -90,7 +102,6 @@ function Start-Serve {
     if ($DryRun) { $serveArgs += "--dry-run" }
     if (-not $NoBrowser) { $serveArgs += "--open" }
     if ($Screens) { $serveArgs += @("--screens", "--phone") }
-    if ($NoScreens) { $serveArgs += "--no-screens" }
     if ($Scheduled) { $serveArgs += @("--stop-file", "`"$stopRequest`"") }
     return Start-Process -FilePath $illuminate -ArgumentList $serveArgs -NoNewWindow -PassThru
 }
@@ -138,11 +149,8 @@ try {
     }
     # A killed owner releases its mutex before its helper can confirm handback. Do not start over it.
     $pendingHandoff = Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'podle-handoff-*' |
-        Where-Object {
-            $_.Name -match '^podle-handoff-\d+$' -and
-            (Test-Path -LiteralPath (Join-Path $_.FullName 'helper-requested')) -and
-            -not (Test-Path -LiteralPath (Join-Path $_.FullName 'restored'))
-        } | Select-Object -First 1
+        Where-Object { $_.Name -match '^podle-handoff-\d+$' -and (Test-HelperRunning $_.FullName) } |
+        Select-Object -First 1
     if ($pendingHandoff) {
         Write-Lifecycle "An earlier handoff has not confirmed restoration; skipped."
         Write-Failure "An earlier handoff has not confirmed restoration. Check L-Connect before restarting."
@@ -185,7 +193,6 @@ try {
         $restored = Join-Path $handoff "restored"
         $stopRequest = Join-Path $handoff "stop-request"
         Write-Host "Closing L-Connect..." -ForegroundColor Cyan
-        New-Item -ItemType File -Path (Join-Path $handoff "helper-requested") | Out-Null
         try {
             Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList @(
                 "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "`"$helper`"",

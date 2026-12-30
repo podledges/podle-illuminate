@@ -561,10 +561,13 @@ class ScreenManager:
                 elif mode == "stats":
                     readings = self._readings()
                     frames = {w.status.serial: self._card(w).stats(readings) for w in targets}
-                if save and self.library is not None:
-                    self.library.update(dict.fromkeys(pending, mode), preview=not self.send_for_real)
                 for w in targets:
                     self._publish(w, mode, frames.get(w.status.serial))
+                if save:
+                    try:
+                        self._save(dict.fromkeys(pending, mode))
+                    except Refused as e:
+                        raise Refused(f"{mode} applied but not saved: {e}") from None
                 return
             picks = {s: (self._images[s], self._image_ids[s], self._placements[s]) for s in pending}
         frames = {w.status.serial: self._prepare_photo(w, pending[w.status.serial], *picks[w.status.serial])
@@ -572,10 +575,10 @@ class ScreenManager:
         with self._lock:
             if not all(self._requested(s, gen) for s, gen in pending.items()):
                 raise Refused("screen choice was superseded")
-            if save and self.library is not None:
+            if save:
                 modes = {s: mode for s in pending if not (self._temporary_image and picks[s][1] is None)}
                 if modes:
-                    self.library.update(modes, preview=not self.send_for_real)
+                    self._save(modes)
             for w in targets:
                 self._publish(w, mode, *frames[w.status.serial])
 
@@ -611,8 +614,7 @@ class ScreenManager:
             if not self._requested(serial, gen):
                 raise Refused("screen choice was superseded")
             if not (self._temporary_image and image_id is None):
-                self.library.update({serial: mode}, preview=not self.send_for_real,
-                                    pick=(serial, image_id, placement))
+                self._save({serial: mode} if show else {}, pick=(serial, image_id, placement), idle=mode)
             self._images[serial], self._image_ids[serial], self._placements[serial] = path, image_id, placement
             w.status.media_error = None
             if mode == "photo":
@@ -621,6 +623,11 @@ class ScreenManager:
     def play(self, serial: str, image_id: str) -> None:
         """Show a library picture on one screen, retaining the crop if unchanged."""
         self.set_pick(serial, image_id, show=True, keep_placement=True)
+
+    def _save(self, modes: dict, **changes) -> None:
+        """Preview and dry-run read the saved choices and never write them."""
+        if self.send_for_real and self.library is not None:
+            self.library.update(modes, **changes)
 
     def _request(self, serial: str) -> int:
         self._pending[serial] += 1
@@ -666,17 +673,7 @@ class ScreenManager:
                     self._validate_target(w, "photo", has_clip=count > 1)
                 if count > 1:
                     card = self._new_card(self._specs[serial])
-                    for delay in (0, 0.15, 0.30):
-                        if self._stop.wait(delay) or not alive():
-                            raise Refused("screen choice was superseded")
-                        try:
-                            loop = clips.render(path.with_suffix(".zip"), card, placement, alive, expected=count)
-                            break
-                        except FileNotFoundError:
-                            raise
-                        except OSError:
-                            if delay == 0.30:
-                                raise
+                    loop = clips.render(path.with_suffix(".zip"), card, placement, alive, expected=count)
                     if not loop:
                         raise Refused("screen choice was superseded")
                     return loop[0][0], loop
@@ -702,7 +699,7 @@ class ScreenManager:
     def restore(self) -> None:
         """Replay saved intent before accepting requests, then migrate validated legacy picks."""
         migrated = {}
-        for serial, (mode, legacy) in self.library.intents(preview=not self.send_for_real).items():
+        for serial, (mode, legacy) in self.library.intents().items():
             w = self.workers.get(serial)
             if w is None:
                 continue
@@ -715,10 +712,10 @@ class ScreenManager:
             except (ValueError, OSError, RuntimeError):
                 w.status.media_error = w.status.media_error or "saved screen mode unavailable; select a mode locally"
             else:
-                if legacy and self.send_for_real:
+                if legacy:
                     migrated[serial] = legacy
         if migrated:
-            self.library.update({}, legacy=migrated)
+            self._save({}, legacy=migrated)
 
     def preview(self, serial: str, image_id: str | None = None, placement: Placement | None = None) -> bytes:
         """The JPEG `serial` would get in Photo mode with this picture and placement. Sends nothing.

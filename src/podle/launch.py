@@ -30,10 +30,8 @@ class Selection:
 
 
 class LaunchStore:
-    def __init__(self, root: Path | None = None, *, preview: bool = False):
-        state = (home() if root is None else root) / 'state'
-        self.live_path = state / 'launch.json'
-        self.path = state / 'launch-preview.json' if preview else self.live_path
+    def __init__(self, root: Path | None = None):
+        self.path = (home() if root is None else root) / 'state' / 'launch.json'
         self._saved = None
 
     @staticmethod
@@ -52,8 +50,6 @@ class LaunchStore:
 
     def read(self) -> Selection | None:
         self._saved = self._read(self.path)
-        if self._saved is None and self.path != self.live_path:
-            return self._read(self.live_path)
         return self._saved
 
     def save(self, profile: str, screens_enabled: bool) -> None:
@@ -69,17 +65,14 @@ class LaunchStore:
         self._saved = value
 
 
-def resolve(explicit: str | None, saved: Selection | None, *, preview: bool) -> str:
+def resolve(explicit: str | None, saved: Selection | None) -> str:
     slug = explicit if explicit is not None else (saved.profile if saved else None)
-    catalog = list_profiles()
-    if explicit is None and preview and slug not in catalog:
-        slug = 'sakura' if 'sakura' in catalog else next(iter(catalog), None)
-    if slug not in catalog:
+    if slug not in list_profiles():
         raise ValueError('choose an installed profile explicitly (illuminate list; lights.ps1 -Name <slug>)')
     try:
         load_profile(catalog_profile_path(slug))
     except (OSError, ValueError):
-        if explicit is None and not preview:
+        if explicit is None:
             raise ValueError("the saved profile could not be loaded; choose an installed profile explicitly "
                              "(illuminate list; lights.ps1 -Name <slug>)") from None
         raise

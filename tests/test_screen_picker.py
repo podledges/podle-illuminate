@@ -344,7 +344,7 @@ def test_a_new_pick_reaches_a_screen_already_showing_photo_and_no_other(tmp_path
     a, b = lib.add(png(color=(250, 0, 0))), lib.add(png(color=(0, 0, 250)))
     screens = chosen(SCREENS, library=lib)
     rec = Recorder()
-    m = ScreenManager(screens, transport_factory=rec, library=lib)
+    m = ScreenManager(screens, send=True, transport_factory=rec, library=lib)
     m.start()
     try:
         m.set_pick(REAR, a["id"])
@@ -368,7 +368,7 @@ def test_a_new_pick_reaches_a_screen_already_showing_photo_and_no_other(tmp_path
 def test_a_pick_that_cannot_be_read_changes_nothing(tmp_path):
     lib = ScreenLibrary(tmp_path)
     good = lib.add(png())
-    m = ScreenManager(SCREENS, transport_factory=Recorder(), library=lib)
+    m = ScreenManager(SCREENS, send=True, transport_factory=Recorder(), library=lib)
     m.set_pick(REAR, good["id"], Placement(zoom=2))
     with pytest.raises(FileNotFoundError):
         m.set_pick(REAR, "0123456789abcdef")
@@ -381,6 +381,26 @@ def test_a_pick_that_cannot_be_read_changes_nothing(tmp_path):
         m2.set_pick(SIDE, None, Placement(zoom=2), keep_image=True)
     m.close()
     m2.close()
+
+
+def test_picking_a_replacement_keeps_the_saved_photo_mode(tmp_path):
+    lib = ScreenLibrary(tmp_path)
+    damaged, good = lib.add(png(color=(250, 0, 0))), lib.add(png(color=(0, 0, 250)))
+    lib.update({REAR: "photo"}, pick=(REAR, damaged["id"], DEFAULT))
+    (tmp_path / f"{damaged['id']}.jpg").write_bytes(b"broken")
+    m = ScreenManager(chosen(SCREENS, library=lib), send=True, transport_factory=Recorder(), library=lib)
+    m.restore()
+    m.set_pick(REAR, good["id"])
+    m.close()
+    rec = Recorder()
+    m = ScreenManager(chosen(SCREENS, library=lib), send=True, transport_factory=rec, library=lib)
+    m.start()
+    try:
+        m.restore()
+        idle(m)
+        assert m.workers[REAR].status.mode == "photo" and len(rec.sent(REAR)) == 1
+    finally:
+        m.close()
 
 
 def test_moving_a_command_line_picture_keeps_the_file(tmp_path):
@@ -834,8 +854,8 @@ def test_legacy_clip_resumes_and_keeps_looping_through_rejected_edits(tmp_path, 
         m.restore()
         a, b, c, d = payloads(first, 4)[:4]
         assert a != b and (a, b) == (c, d)
-        assert lib.intents(preview=False)[REAR] == ("photo", None)
-        assert lib.intents(preview=False)["UNCONFIGURED"][0] is None
+        assert lib.intents()[REAR] == ("photo", None)
+        assert lib.intents()["UNCONFIGURED"][0] is None
         with pytest.raises(ValueError, match="stored clip could not be read"):
             m.play(REAR, broken["id"])
         newer = payloads(first, 7)
@@ -881,7 +901,7 @@ def test_legacy_clip_resumes_and_keeps_looping_through_rejected_edits(tmp_path, 
         assert errors == ["screen choice was superseded"]
         assert m.workers[REAR].wait_idle(5)
         assert m.workers[REAR].status.mode == "off"
-        assert lib.intents(preview=False)[REAR] == ("off", None)
+        assert lib.intents()[REAR] == ("off", None)
         assert lib.picks()[REAR] == (clip["id"], placement)
     finally:
         m.close()

@@ -67,7 +67,7 @@ Playing the picture a screen already has keeps its placement; another one starts
 A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the screen with the picture's centre square, never stretched:
 `x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
 Picks, placements and screen modes are saved in `state/screen-images/picks.json`, by screen serial.
-Preview and dry-run save separate modes but share explicitly edited pictures and placements with real runs.
+Preview and dry-run read these saved choices and never write them, so what they pick lasts only until they stop.
 
 A pick changes what that one screen shows in Photo, and it always names exactly one screen.
 A screen already showing Photo keeps the old clip playing until a new crop or replacement is ready.
@@ -95,13 +95,14 @@ illuminate serve --screens --image <file>                    # the same, with th
 The site holds to the same rule: when it really sends, Photo, Identify and Stats name the one screen picked in its screen list (the API refuses a live write with no serial or with several), and Off reaches every screen.
 `illuminate serve --screens` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
 The CPU cooler has a further gate (below).
-Without `--screens` the site enables screen control if it was previously enabled or the home contains a library or picks; `--no-screens` disables it only for the current run.
+Without `--screens` the site enables screen control if it was previously enabled or the home contains a library or picks.
 Each screen restores its last mode; a first launch can restore validated legacy TL picks in Photo, while new screens and screens explicitly placed in Off stay stopped.
 A temporary `--image` overrides the media for already-saved Photo modes without arming new screens or replacing saved picks.
 Off sends nothing, so a panel can retain the last frame even while stopped.
 Saved GIF and video clips start from the beginning and loop independently of the browser or lighting theme while the host is running and the screen is connected.
 Missing or damaged clip data is reported instead of falling back to a still; re-upload or choose another picture.
 If `picks.json` is damaged, back it up and repair it locally before saving more screen choices; the lights can still run.
+Off, Identify and Stats still apply when the choice cannot be saved, and report that it was not.
 
 ## From a phone
 
@@ -124,7 +125,7 @@ After the redirect the secret is in that browser's address bar and history, as w
 
 The preview on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement: round (400x400) for fan screens and square 1:1 (480x480) for the CPU cooler.
 `/edit?target=h2s` passes the allowlisted `h2s` hint across the owner-checked redirect so Home Assistant's **Edit / crop** button opens straight onto the square CPU cooler target.
-**Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
+With `--send`, **Show on screen** saves that pick and writes it to exactly one named serial.
 The page then waits a few seconds and says the screen is showing it, shows the screen's error, or says there is no confirmation yet.
 A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
 `--send` is still required for a live write.

@@ -30,7 +30,7 @@ def make_home(path):
 
 
 @contextmanager
-def launch(home, *args, abrupt=False):
+def launch(home, *args):
     stop = home / "test-stop"
     stop.unlink(missing_ok=True)
     env = dict(os.environ, PODLE_HOME=str(home), PYTHONPATH=str(ROOT / "src"))
@@ -63,10 +63,7 @@ def launch(home, *args, abrupt=False):
         raise AssertionError("server did not start: " + "".join(seen))
     finally:
         if proc.poll() is None:
-            if abrupt:
-                proc.kill()
-            else:
-                stop.touch()
+            stop.touch()
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -74,7 +71,7 @@ def launch(home, *args, abrupt=False):
                 proc.wait(timeout=5)
         reader.join(timeout=2)
         proc.stdout.close()
-        if not abrupt and seen and any(line.startswith("control site -> ") for line in seen):
+        if seen and any(line.startswith("control site -> ") for line in seen):
             assert proc.returncode == 0
             assert any(line.startswith("stopped after ") for line in list(lines.queue))
 
@@ -98,12 +95,51 @@ def until_frame(url):
         time.sleep(0.02)
 
 
-def test_same_home_replays_picture_and_theme(tmp_path):
+@pytest.fixture
+def real_run(monkeypatch):
+    """`serve` as a real run, in process, with every USB write stood in for."""
+    from podle.outputs import tl_lcd
+    from podle.serve import SiteServer
+    from test_serve import dry_wireless
+
+    monkeypatch.setattr("podle.cli.WirelessOutput", dry_wireless)
+    monkeypatch.setattr(tl_lcd, "UsbScreenTransport", tl_lcd.DryRunScreenTransport)
+    start = SiteServer.start
+    urls = queue.Queue()
+
+    def started(site):
+        start(site)
+        urls.put(site.url.rstrip("/"))
+
+    monkeypatch.setattr(SiteServer, "start", started)
+
+    @contextmanager
+    def run(home, *args):
+        from podle.cli import main
+
+        stop = home / "test-stop"
+        stop.unlink(missing_ok=True)
+        monkeypatch.setenv("PODLE_HOME", str(home))
+        codes = []
+        argv = ["serve", *args, "--port", "0", "--duration", "30", "--stop-file", str(stop)]
+        server = threading.Thread(target=lambda: codes.append(main(argv)), daemon=True)
+        server.start()
+        try:
+            yield urls.get(timeout=12)
+        finally:
+            stop.touch()
+            server.join(10)
+        assert codes == [0]
+
+    return run
+
+
+def test_same_home_replays_picture_and_theme(tmp_path, real_run):
     home = make_home(tmp_path / "original")
     alternate = make_home(tmp_path / "alternate")
     png = io.BytesIO()
     Image.new("RGB", (160, 160), "red").save(png, "PNG")
-    with launch(home, "cyberpunk", "--screens", abrupt=True) as url:
+    with real_run(home, "cyberpunk", "--screens") as url:
         picture = api(url, "screens/upload?name=test.png", png.getvalue(), "image/png")["picture"]["id"]
         api(url, "screens", {"serials": [SIDE], "image": picture,
                             "placement": {"x": 0.1, "zoom": 1.3, "rotate": 90}})
@@ -112,7 +148,7 @@ def test_same_home_replays_picture_and_theme(tmp_path):
         api(url, "react", {"mode": "off"})
         api(url, "masters", {"brightness": 0.4, "speed": 0.7})
         assert until_frame(url)["frames"] >= 1
-    with launch(home) as url:
+    with real_run(home) as url:
         state = api(url, "state")
         assert state["profile"] == "sakura"
         assert state["react"]["mode"] == "off"
@@ -121,53 +157,61 @@ def test_same_home_replays_picture_and_theme(tmp_path):
         assert restored["mode"] == "photo" and restored["frames"] >= 1
         assert restored["image"] == picture
         assert restored["placement"] == {"x": 0.1, "y": 0, "zoom": 1.3, "rotate": 90}
-    with launch(home, "cyberpunk", "--no-screens") as url:
-        state = api(url, "state")
-        assert state["profile"] == "cyberpunk" and state["screens"] is None
-    with launch(home) as url:
-        assert api(url, "state")["profile"] == "cyberpunk"
-        assert until_frame(url)["frames"] >= 1
         api(url, "screens", {"mode": "off"})
-    with launch(home) as url:
+    with real_run(home) as url:
         assert screen(url)["mode"] == "off"
         assert screen(url)["image"] == picture
-    with launch(alternate) as url:
+    with launch(alternate, "sakura") as url:
         assert api(url, "state")["screens"] is None
-    assert not (home / "state/launch.json").exists()
-    picks = json.loads((home / "state/screen-images/picks.json").read_text())
-    assert picks[SIDE]["preview_mode"] == "off" and "mode" not in picks[SIDE]
-    assert picks[SIDE]["preview_pick"] is True
 
 
-def test_corrupt_picks_do_not_stop_launch_or_get_destroyed(tmp_path):
+def test_damaged_picks_never_block_off_or_get_destroyed(tmp_path, real_run):
     from urllib.error import HTTPError
 
     home = make_home(tmp_path / "original")
     picks = home / "state/screen-images/picks.json"
-    picks.parent.mkdir(parents=True)
-    picks.write_text("{broken")
-    with launch(home) as url:
+    png = io.BytesIO()
+    Image.new("RGB", (160, 160), "red").save(png, "PNG")
+    with real_run(home, "sakura", "--screens") as url:
+        picture = api(url, "screens/upload?name=test.png", png.getvalue(), "image/png")["picture"]["id"]
+        api(url, "screens", {"serials": [SIDE], "image": picture})
+        api(url, "screens", {"serials": [SIDE], "mode": "photo"})
+        picks.write_text("{broken")
+        with pytest.raises(HTTPError) as unsaved:
+            api(url, "screens", {"mode": "off"})
+        assert unsaved.value.code == 400 and "applied but not saved" in json.load(unsaved.value)["error"]
+        assert screen(url)["mode"] == "off"
+    with real_run(home) as url:
         assert api(url, "state")["profile"] == "sakura"
         assert screen(url)["mode"] == "off"
-        with pytest.raises(HTTPError) as denied:
-            api(url, "screens", {"mode": "off"})
-        assert denied.value.code == 400
     assert picks.read_text() == "{broken"
 
 
-def test_preview_settings_cannot_replace_a_live_seed(tmp_path):
+def test_preview_cannot_change_what_the_real_launch_restores(tmp_path):
     from podle.launch import LaunchStore
+    from podle.screens.library import ScreenLibrary
 
     home = make_home(tmp_path / "original")
     live = LaunchStore(home)
     live.save("neon-runner", False)
     before = live.path.read_bytes()
-    with launch(home) as url:
+    lib = ScreenLibrary(home / "state/screen-images")
+    png = io.BytesIO()
+    Image.new("RGB", (160, 160), "red").save(png, "PNG")
+    picture = lib.add(png.getvalue())["id"]
+    lib.update({SIDE: "off"})
+    saved = (lib.root / "picks.json").read_bytes()
+    with launch(home, "--screens") as url:
         assert api(url, "state")["profile"] == "neon-runner"
         api(url, "profile", {"slug": "sakura"})
+        api(url, "screens", {"serials": [SIDE], "image": picture})
+        api(url, "screens", {"serials": [SIDE], "mode": "photo"})
+        assert until_frame(url)["mode"] == "photo"
     with launch(home) as url:
-        assert api(url, "state")["profile"] == "sakura"
+        assert api(url, "state")["profile"] == "neon-runner"
+        assert screen(url)["mode"] == "off" and screen(url)["image"] is None
     assert live.path.read_bytes() == before
+    assert (lib.root / "picks.json").read_bytes() == saved
 
 
 def test_launch_record_replace_failure_and_future_schema_are_non_destructive(tmp_path, monkeypatch):

@@ -33,6 +33,8 @@ def startup(tmp_path):
         "install-startup.ps1": {
             "[Security.Principal.WindowsIdentity]::GetCurrent()": "(Fake-Identity)",
             "& $illuminate check-launch --root $root": "Invoke-Illuminate check-launch --root $root",
+            "([Security.Principal.NTAccount]$owner).Translate([Security.Principal.SecurityIdentifier]).Value":
+                "(Resolve-Sid $owner)",
         },
         "lights.ps1": {
             "[Security.Principal.WindowsIdentity]::GetCurrent()": "$null",
@@ -50,7 +52,7 @@ def startup(tmp_path):
             text = text.replace(old, new)
         path.write_text(text)
     env = dict(os.environ, PODLE_TEST_ROOT=str(root), LOCALAPPDATA=str(tmp_path / "local"),
-               TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp))
+               TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp), COMPUTERNAME="desktop")
     if sys.platform != "win32":
         env["SystemRoot"] = str(root / "windows")
     return root, env
@@ -75,12 +77,20 @@ $scripts = Join-Path $root 'scripts'
 $events = Join-Path $root 'test-events'
 function Event([string]$entry) { Add-Content -LiteralPath $events -Value $entry -Encoding utf8 }
 function Fake-Identity { @{Name='desktop\ayden'; User=@{Value='S-1-fake'}} }
+function Resolve-Sid($name) { if ($name -eq 'desktop\ayden') { 'S-1-fake' } else { 'S-1-other' } }
 function Invoke-Illuminate {
     Event ('check: ' + ($args -join ' '))
     $global:LASTEXITCODE = 0
     if ($env:PODLE_TEST_FAIL -eq $args[0]) { $global:LASTEXITCODE = 1 }
 }
-function Get-ScheduledTask { [CmdletBinding()]param($TaskName,$TaskPath) $global:PodleTestTask }
+# Task Scheduler reports a local account without its computer name.
+function Get-ScheduledTask { [CmdletBinding()]param($TaskName,$TaskPath)
+    if ($global:PodleTestTask) {
+        $task = $global:PodleTestTask.Clone()
+        $task.Principal = @{UserId=($task.Principal.UserId -replace '^.*\\', '')}
+        $task
+    }
+}
 function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory)
     @{Execute=$Execute; Arguments=$Argument; WorkingDirectory=$WorkingDirectory}
 }
@@ -163,10 +173,25 @@ def test_install_twice_remove_twice_with_limited_delayed_action(startup):
     assert updated["Actions"][0]["Arguments"].endswith(" -BindAddress 0.0.0.0 -Registry snapshot -Screens")
 
 
-def test_manual_launch_can_override_theme_and_screen_availability(startup):
-    result = invoke(startup, "& (Join-Path $scripts 'lights.ps1') -Name neon-runner -NoBrowser -NoScreens; exit $LASTEXITCODE")
+def test_manual_launch_can_override_theme(startup):
+    result = invoke(startup, "& (Join-Path $scripts 'lights.ps1') -Name neon-runner -NoBrowser; exit $LASTEXITCODE")
     assert result.returncode == 0, result.stderr
-    assert 'serve: serve "neon-runner" --host "127.0.0.1" --registry lconnect --no-screens' in events(startup)
+    assert 'serve: serve "neon-runner" --host "127.0.0.1" --registry lconnect' in events(startup)
+
+
+@pytest.mark.parametrize("helper_running", [True, False])
+def test_only_a_running_helper_blocks_the_next_launch(startup, helper_running):
+    """An unclean shutdown leaves the handoff without `restored`; only a live helper may still be restoring."""
+    old = Path(startup[1]["TEMP"]) / "podle-handoff-999999999"
+    old.mkdir()
+    (old / "helper-alive").touch()
+    hold = ""
+    if helper_running:
+        hold = f"$held = [IO.File]::Open('{old / 'helper-alive'}', 'Open', 'Write', 'None')\n"
+    result = invoke(startup, hold + "& (Join-Path $scripts 'lights.ps1') -Name neon-runner -NoBrowser; exit $LASTEXITCODE")
+    assert result.returncode == helper_running, (result.stdout, result.stderr)
+    assert ("request consent" in events(startup)) != helper_running
+    assert old.exists() == helper_running
 
 
 def test_an_unrelated_task_with_the_same_name_is_not_changed(startup):
@@ -237,3 +262,59 @@ def test_stop_requests_a_clean_scheduled_exit_and_waits_for_restore(startup):
         if proc.poll() is None:
             proc.kill()
             proc.communicate(timeout=8)
+
+
+# Stand-ins for every cmdlet through which the elevated helper could reach L-Connect.
+HELPER_STUBS = r"""
+function Get-Service { [CmdletBinding()]param($Name) @{Status='Running'} }
+function Stop-Service { param($Name) Event "stop $Name" }
+function Start-Service { [CmdletBinding()]param($Name) Event "start $Name" }
+function Stop-Process { [CmdletBinding()]param($Id,[switch]$Force) throw 'Unexpected process stop' }
+function Start-Sleep { [CmdletBinding()]param($Milliseconds,$Seconds)
+    if ($Seconds) { $Milliseconds = 1000 * $Seconds }
+    Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+}
+function Get-Process { [CmdletBinding()]param([Parameter(Position=0)]$Name,$Id)
+    if ($Id) { Microsoft.PowerShell.Management\Get-Process -Id $Id -ErrorAction SilentlyContinue }
+}
+"""
+
+
+def helper(startup, handoff, parent, *, asynchronous=False):
+    paths = " ".join(f"-{name}Path '{handoff / file}'" for name, file in (
+        ("Ready", "ready"), ("Failure", "error.txt"), ("ServePid", "serve-pid"),
+        ("Done", "done"), ("Restored", "restored")))
+    return invoke(startup, HELPER_STUBS + f"& (Join-Path $scripts 'lconnect-handoff.ps1') {paths} -ParentPid {parent}",
+                  asynchronous=asynchronous)
+
+
+def test_a_working_helper_refuses_a_new_launch_until_it_has_restored(startup):
+    handoff = Path(startup[1]["TEMP"]) / "podle-handoff-999999999"
+    handoff.mkdir()
+    launch = "& (Join-Path $scripts 'lights.ps1') -Name neon-runner -NoBrowser; exit $LASTEXITCODE"
+    proc = helper(startup, handoff, "$PID", asynchronous=True)
+    try:
+        deadline = time.monotonic() + 8
+        while not (handoff / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        refused = invoke(startup, launch)
+        assert refused.returncode == 1 and "has not confirmed restoration" in refused.stdout
+        assert "request consent" not in events(startup)
+    finally:
+        (handoff / "done").touch()
+        proc.communicate(timeout=8)
+    assert [e for e in events(startup) if e.startswith("start ")] == [
+        "start LConnectService", "start LConnectServiceWatcher"]
+    accepted = invoke(startup, launch)
+    assert accepted.returncode == 0, (accepted.stdout, accepted.stderr)
+
+
+@pytest.mark.parametrize("gave_up", ["launcher gone", "launcher done"])
+def test_late_consent_leaves_lconnect_alone(startup, gave_up):
+    handoff = Path(startup[1]["TEMP"]) / "podle-handoff-999999999"
+    handoff.mkdir()
+    if gave_up == "launcher done":
+        (handoff / "done").touch()
+    helper(startup, handoff, "999999999" if gave_up == "launcher gone" else "$PID")
+    assert not any(e.startswith(("stop ", "start ")) for e in events(startup))
+    assert (handoff / "restored").is_file()
