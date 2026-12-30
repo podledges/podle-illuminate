@@ -875,7 +875,7 @@ def test_flags_that_contradict_cooling_are_refused(serve, capsys, extra, why):
 
 
 def test_a_profile_that_sets_the_pump_speed_is_refused(serve, capsys):
-    code, _ = serve("--dry-run", *COOL, profile=PUMP_AND_STRIMERS)
+    code, _ = serve("--dry-run", *COOL, profile=Path(PUMP_AND_STRIMERS).stem)
     assert code == 1 and "pump_code 90" in capsys.readouterr().err
 
 

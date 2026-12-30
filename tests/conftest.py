@@ -1,4 +1,5 @@
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -6,6 +7,17 @@ from podle.config import load_devices
 
 # A profile that drives only the pump and the Strimers and sets the pump LCD. No shipped one does.
 PUMP_AND_STRIMERS = str(Path(__file__).parent / "fixtures" / "profiles" / "pump-and-strimers.toml")
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path_factory, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    home = tmp_path_factory.mktemp("podle-home")
+    for name in ("devices.toml", "apps.toml"):
+        shutil.copy(root / name, home)
+    shutil.copytree(root / "profiles", home / "profiles")
+    shutil.copy(PUMP_AND_STRIMERS, home / "profiles")
+    monkeypatch.setenv("PODLE_HOME", str(home))
 
 
 @pytest.fixture

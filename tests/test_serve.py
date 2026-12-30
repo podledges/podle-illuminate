@@ -1412,7 +1412,7 @@ def test_serve_output_modes(extra, expected_send, monkeypatch, capsys):
 
     calls = []
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless(calls))
-    assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 0
+    assert main(["serve", "sakura", "--duration", "0.01", "--port", "0", *extra]) == 0
     assert calls == expected_send
     output = capsys.readouterr().out
     if expected_send == [True]:
@@ -1537,7 +1537,7 @@ def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypat
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
     output = capsys.readouterr()
-    assert "sakura" in output.err
+    assert "choose an installed profile explicitly" in output.err
     assert "Traceback" not in output.err
 
 
@@ -1579,7 +1579,7 @@ def test_empty_catalog_preserves_explicit_and_wireless_validation(tmp_path, monk
 
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 1
-    assert "no profile" in capsys.readouterr().err
+    assert "choose an installed profile explicitly" in capsys.readouterr().err
 
 
 def test_http_switch_renders_in_install_tick_without_restart(devices, monkeypatch):
@@ -1869,7 +1869,7 @@ def test_serve_screens_send_exactly_when_the_lights_do(extra, sending, monkeypat
 
     made = []
 
-    def manager(screens, send, sensors=True, library=None, *, cooler_live=False):
+    def manager(screens, send, sensors=True, library=None, *, cooler_live=False, temporary_image=False):
         from podle.outputs.tl_lcd import DryRunScreenTransport, ScreenManager
 
         made.append(send)
@@ -1882,10 +1882,10 @@ def test_serve_screens_send_exactly_when_the_lights_do(extra, sending, monkeypat
 
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless([]))
     monkeypatch.setattr("podle.cli._screen_manager", manager)
-    assert main(["serve", "--screens", "--duration", "0.01", "--port", "0", *extra]) == 0
+    assert main(["serve", "sakura", "--screens", "--duration", "0.01", "--port", "0", *extra]) == 0
     assert made == [sending]
     out = capsys.readouterr().out
-    assert "screens -> 3 fan screen(s), off until picked in the site" in out
+    assert "screens -> 3 fan screen(s), 0 restored" in out
     assert ("cooler screen -> unavailable: Connect the cooler" if sending else "cooler screen -> dry run") in out
 
 
@@ -1894,7 +1894,7 @@ def test_serve_without_screens_drives_none(monkeypatch):
 
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless([]))
     monkeypatch.setattr("podle.cli._screen_manager", lambda *a, **kw: pytest.fail("screens started unasked"))
-    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 0
+    assert main(["serve", "sakura", "--duration", "0.01", "--port", "0"]) == 0
 
 
 # --- light switches (groups and single devices) -----------------------------------
@@ -2059,4 +2059,46 @@ def test_cyberpunk_lights_and_moves_every_device_including_both_strimers(devices
             assert np.ptp(lum, axis=0).mean() >= 15, f"{name} barely changes over the loop"
     finally:
         w.close()
+        ctl.close()
+
+
+@pytest.mark.parametrize("kind", ["profile", "react"])
+def test_an_installed_choice_is_kept_when_the_next_request_fails(devices, monkeypatch, kind):
+    ctl, _ = make_controller(devices)
+    saved = []
+    ctl.switch("sakura")
+    ctl.set_react("music")
+    ctl.save_profile = saved.append
+    first, second = {"profile": ((ctl.switch, "cyberpunk"), (ctl.switch, "missing")),
+                     "react": ((ctl.set_react, "off"), (ctl.set_react, "voice"))}[kind]
+    errors = []
+    before = ctl._requests[kind]
+    later = threading.Thread(target=_capture_error, args=(errors, *second))
+    install = ctl._install
+
+    def install_with_a_request_waiting(prep):
+        monkeypatch.setattr(ctl, "_install", install)
+
+        def fail(name):
+            raise RuntimeError("no feed")
+
+        ctl._make_signal = fail
+        later.start()
+        deadline = time.monotonic() + 2
+        while ctl._requests[kind] < before + 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return install(prep)
+
+    monkeypatch.setattr(ctl, "_install", install_with_a_request_waiting)
+    try:
+        first[0](first[1])
+        later.join(2)
+        assert len(errors) == 1
+        if kind == "profile":
+            assert saved == ["cyberpunk"]
+        else:
+            ctl._make_signal = stub_signals(None)
+            ctl.switch("pink-nebula")
+            assert ctl.state()["react"]["mode"] == "off"
+    finally:
         ctl.close()

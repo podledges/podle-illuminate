@@ -296,7 +296,8 @@ def test_a_failure_tells_home_assistant_nothing_private(devices, tmp_path, capsy
         (srv.lib.root / "picks.json").write_text("{")
         status, answer = ask(srv, "POST", "/api/ha/screens/play", play)
         assert status == 400 and answer["error"] and str(srv.lib.root) not in answer["error"]
-        assert str(srv.lib.root) in capsys.readouterr().err
+        assert "picks.json" in answer["error"]
+        assert str(srv.lib.root) not in capsys.readouterr().err
     finally:
         srv.close()
         srv.controller.close()
@@ -610,7 +611,7 @@ def test_serve_runs_the_phone_page_over_its_own_screens(monkeypatch, capsys):
 
     monkeypatch.setattr(phone, "PhoneServer", Page)
     monkeypatch.setattr(phone, "tailscale_ipv4", lambda: "127.0.0.1")
-    base = ["serve", "--preview-only", "--duration", "0.01", "--port", "0"]
+    base = ["serve", "sakura", "--preview-only", "--duration", "0.01", "--port", "0"]
     assert main([*base, "--screens", "--phone"]) == 0
     out = capsys.readouterr().out
     assert re.search(r"edit page -> http://127\.0\.0\.1:\d+/edit", out) and "/p/" not in out

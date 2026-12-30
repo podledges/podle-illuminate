@@ -23,8 +23,8 @@ the static site from `podle.web` and a small API.
     POST /api/screens      {"mode": "photo"|"identify"|"stats"|"off", "serials": ["69F1BC42741E1666"]}  (serials optional:
                            all screens that have the mode, but a live write names exactly one); answers with the state, whose "screens" says what each one last did
                            and which picture and placement each shows in Photo. With "image" (a library id) and/or
-                           "placement" ({"x", "y", "zoom", "rotate"}, docs/screens.md), picks and saves what one
-                           screen shows in Photo (and refreshes it if already in Photo); needs exactly one serial,
+                           "placement" ({"x", "y", "zoom", "rotate"}, docs/screens.md), picks what one screen shows
+                           in Photo, saved by a real run (and refreshes it if already in Photo); needs exactly one serial,
                            and loopback only (mode changes are separate requests)
     GET  /api/screens/library            the picture library: [{"id", "name", "width", "height"}], newest first (loopback only)
     POST /api/screens/library            {"remove": "<id>"}  take a picture out of the library (loopback only)
@@ -158,21 +158,29 @@ class SiteServer:
         host = "127.0.0.1" if self.host in WILDCARD else self.host
         return f"http://{host}:{port}/"
 
-    def open(self) -> None:
+    def bind(self) -> None:
         self._server = _SiteHTTPServer((self.host, self.port), _SiteHandler)
         self._server.preview = self.preview
         self._server.controller = self.controller
         self._server.lan = _lan_bind(self.host)
         self._server.ha_key = self.ha_key
-        self._thread = threading.Thread(target=self._server.serve_forever, name="podle-site", daemon=True)
-        self._thread.start()
+
+    def start(self) -> None:
+        thread = threading.Thread(target=self._server.serve_forever, name="podle-site", daemon=True)
+        thread.start()
+        self._thread = thread
+
+    def open(self) -> None:
+        self.bind()
+        self.start()
 
     def close(self) -> None:
         server, self._server = self._server, None
-        if server is not None:
-            server.shutdown()
-            server.server_close()
         thread, self._thread = self._thread, None
+        if server is not None:
+            if thread is not None:
+                server.shutdown()
+            server.server_close()
         if thread is not None:
             thread.join(timeout=2.0)
 

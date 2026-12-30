@@ -78,8 +78,11 @@ $restore = {
     }
     $problems
 }
+$alive = $null
 try {
     try {
+        $alive = [IO.File]::Open((Join-Path (Split-Path $ReadyPath -Parent) "helper-alive"),
+                                 "Create", "Write", "None")
         if ((Get-Service LConnectServiceWatcher -ErrorAction SilentlyContinue).Status -eq "Running") {
             Stop-Service LConnectServiceWatcher
             $podleWatcher = $true
@@ -137,6 +140,7 @@ try {
     }
 } finally {
     $problems = @(& $restore)
+    if ($alive) { $alive.Dispose() }
     $pending = "$RestoredPath.writing"
     Set-Content -LiteralPath $pending -Value ($problems -join [Environment]::NewLine) `
         -ErrorAction SilentlyContinue

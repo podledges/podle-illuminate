@@ -33,6 +33,7 @@ In the site, under **screens**, the preview is the screen picked in the list (ro
   An upload is streamed to a temporary file, not held whole in memory.
   Each still is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
   A GIF, MP4 or MOV is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps; whatever is longer than 10 s, past the first 600 source frames, or past 32 MB of sampled JPEGs is dropped; Photo then streams those frames as ordinary `PushJpg` transfers.
+  A clip of several frames that would sample to only one keeps a second, different frame so it still loops, and is refused when there is none within those limits.
   The CPU cooler has its own limit on clips (below).
   The upload's file name is kept only as a label in `index.json`, never as a path, and the site serves library pictures by id alone, never a filesystem path.
 - A thumbnail picks that picture for the screen, at the default fit; **×** on a thumbnail removes it, unless a screen shows it.
@@ -66,10 +67,12 @@ Playing the picture a screen already has keeps its placement; another one starts
 
 A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the screen with the picture's centre square, never stretched:
 `x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
-Picks are saved in `state/screen-images/picks.json`, by screen serial.
+Picks, placements and screen modes are saved in `state/screen-images/picks.json`, by screen serial.
+Preview and dry-run read these saved choices and never write them, so what they pick lasts only until they stop.
 
 A pick changes what that one screen shows in Photo, and it always names exactly one screen.
-A screen already showing Photo gets the new frame at once, through the same latest-only slot as any other card, so a drag sends at most one waiting frame; a screen not in Photo only keeps the choice until Photo is clicked.
+A screen already showing Photo keeps the old clip playing until a new crop or replacement is ready.
+A screen not in Photo keeps its current mode while you edit the pick.
 In a dry run nothing reaches a screen, but the preview is still drawn.
 
 ## Commands
@@ -91,9 +94,16 @@ illuminate serve --screens --image <file>                    # the same, with th
 
 `--send` takes exactly one `--serial`, so a first write reaches one known screen.
 The site holds to the same rule: when it really sends, Photo, Identify and Stats name the one screen picked in its screen list (the API refuses a live write with no serial or with several), and Off reaches every screen.
-`illuminate serve --screens` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
+With screen control on (below), `illuminate serve` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
 The CPU cooler has a further gate (below).
-In the site the screens start **Off** (nothing sent; each keeps whatever it last showed) until **Photo**, **Identify** or **Stats** is clicked.
+Without `--screens` the site enables screen control if the home contains a library or picks.
+Each screen restores its last mode; a first launch can restore validated legacy TL picks in Photo, while new screens and screens explicitly placed in Off stay stopped.
+A temporary `--image` overrides the media for already-saved Photo modes without arming new screens or replacing saved picks.
+Off sends nothing, so a panel can retain the last frame even while stopped.
+Saved GIF and video clips start from the beginning and loop independently of the browser or lighting theme while the host is running and the screen is connected.
+Missing or damaged clip data is reported instead of falling back to a still; re-upload or choose another picture.
+If `picks.json` is damaged, back it up and repair it locally before saving more screen choices; the lights can still run.
+Off, Identify and Stats still apply when the choice cannot be saved, and report that it was not.
 
 ## From a phone
 
@@ -116,9 +126,9 @@ After the redirect the secret is in that browser's address bar and history, as w
 
 The preview on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement: round (400x400) for fan screens and square 1:1 (480x480) for the CPU cooler.
 `/edit?target=h2s` passes the allowlisted `h2s` hint across the owner-checked redirect so Home Assistant's **Edit / crop** button opens straight onto the square CPU cooler target.
-**Show on screen** saves that pick and, with `--send`, writes it to exactly one named serial.
+With `--send`, **Show on screen** saves that pick and writes it to exactly one named serial.
 The page then waits a few seconds and says the screen is showing it, shows the screen's error, or says there is no confirmation yet.
-A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
+A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (the old picture stays until the complete loop is ready); the screens have no on-device animation command on this USB path.
 `--send` is still required for a live write.
 
 ## What they show
@@ -172,7 +182,7 @@ Pinning the measured USB serial in the git-ignored `state/screens.toml` is the o
 serial = "<measured-usb-serial>"
 ```
 
-`illuminate serve --screens` (and so `scripts/lights.ps1 -Screens`) then writes to the cooler whenever it writes to the fan screens, except with `--no-lcd`.
+With screen control on, `illuminate serve` (and so `scripts/lights.ps1`) then writes to the cooler whenever it writes to the fan screens, except with `--no-lcd`.
 
 `illuminate screens list` reports any attached `1cbe:a034` devices in a separate read-only section without claiming them or sending initialization commands.
 Standalone `illuminate screens phone` previews the cooler but never writes to it, even with `--send`.

@@ -202,5 +202,5 @@ def test_serve_refuses_a_malformed_trace_file_cleanly(tmp_path, capsys):
 
     path = tmp_path / "bad.json"
     path.write_text('{"samples": [{"cpu": 40}]}', encoding="utf-8")
-    assert cli.main(["serve", "--preview-only", "--cooling-replay", str(path), "--port", "0"]) == 1
+    assert cli.main(["serve", "sakura", "--preview-only", "--cooling-replay", str(path), "--port", "0"]) == 1
     assert "malformed cooling trace" in capsys.readouterr().err

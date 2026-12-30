@@ -448,6 +448,11 @@ def list_profiles() -> list[str]:
     return sorted(p.stem for p in profiles_dir().glob("*.toml"))
 
 
+def catalog_profile_path(slug: str) -> Path:
+    """A catalog slug always names a file in the active home, even if it ends in .toml."""
+    return profiles_dir() / f"{slug}.toml"
+
+
 def load_profile(name_or_path: str | Path) -> Profile:
     path = Path(name_or_path)
     if path.suffix != ".toml":
