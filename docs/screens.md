@@ -127,7 +127,7 @@ The preview on the phone is `GET …/preview`, drawn by the same `Card.photo` as
 `/edit?target=h2s` passes the allowlisted `h2s` hint across the owner-checked redirect so Home Assistant's **Edit / crop** button opens straight onto the square CPU cooler target.
 With `--send`, **Show on screen** saves that pick and writes it to exactly one named serial.
 The page then waits a few seconds and says the screen is showing it, shows the screen's error, or says there is no confirmation yet.
-A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (its first frame shows at once, the loop starts when rendered); the screens have no on-device animation command on this USB path.
+A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (the old picture stays until the complete loop is ready); the screens have no on-device animation command on this USB path.
 `--send` is still required for a live write.
 
 ## What they show

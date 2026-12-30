@@ -403,6 +403,24 @@ def test_picking_a_replacement_keeps_the_saved_photo_mode(tmp_path):
         m.close()
 
 
+def test_replacing_a_temporary_picture_in_photo_saves_photo_with_the_pick(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    old, new = lib.add(png(color=(250, 0, 0))), lib.add(png(color=(0, 0, 250)))
+    lib.update({REAR: "off"}, pick=(REAR, old["id"], DEFAULT))
+    flag = tmp_path / "flag.png"
+    flag.write_bytes(png())
+    m = ScreenManager(chosen(SCREENS, flag, library=lib), send=True, transport_factory=Recorder(), library=lib,
+                      temporary_image=True)
+    m.set_mode("photo", [REAR])
+    m.set_pick(REAR, new["id"])
+    m.close()
+    m = ScreenManager(chosen(SCREENS, library=lib), send=True, transport_factory=Recorder(), library=lib)
+    m.restore()
+    assert m.workers[REAR].status.mode == "photo"
+    assert m.state()["screens"][[s.serial for s in SCREENS].index(REAR)]["image"] == new["id"]
+    m.close()
+
+
 def test_moving_a_command_line_picture_keeps_the_file(tmp_path):
     path = tmp_path / "flag.png"
     path.write_bytes(png())
@@ -803,7 +821,7 @@ def test_a_single_frame_gif_is_a_still(tmp_path):
     assert not (tmp_path / f"{pic['id']}.zip").exists()
 
 
-def test_a_clip_shows_its_first_frame_now_and_loops_once_rendered(tmp_path):
+def test_a_played_clip_loops_from_its_placed_first_frame(tmp_path):
     lib = ScreenLibrary(tmp_path)
     pic = lib.add(gif(), "pulse.gif")
     rec = Recorder()

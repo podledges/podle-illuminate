@@ -587,8 +587,8 @@ class ScreenManager:
         """Choose the library picture `image_id` and its `placement` for one screen, and save that choice.
 
         `keep_image` keeps the picture the screen has (a file from --image or state/screens.toml too)
-        and changes only where it sits. A screen showing Photo gets the new frame at once, through the
-        same latest-only slot as any other card; any other screen just keeps the choice for its next Photo.
+        and changes only where it sits. A screen showing Photo keeps its old picture until the new frame,
+        or a clip's complete loop, is ready; any other screen just keeps the choice for its next Photo.
         `show` also selects Photo on this one serial, in the same operation as the pick.
         Nothing changes, on screen or on disk, if the picture cannot be read or the choice cannot be saved.
         """
@@ -614,7 +614,7 @@ class ScreenManager:
             if not self._requested(serial, gen):
                 raise Refused("screen choice was superseded")
             if not (self._temporary_image and image_id is None):
-                self._save({serial: mode} if show else {}, pick=(serial, image_id, placement), idle=mode)
+                self._save({serial: mode} if mode == "photo" else {}, pick=(serial, image_id, placement), idle=mode)
             self._images[serial], self._image_ids[serial], self._placements[serial] = path, image_id, placement
             w.status.media_error = None
             if mode == "photo":

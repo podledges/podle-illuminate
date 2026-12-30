@@ -115,7 +115,7 @@ function Start-Process {
         if ($env:PODLE_TEST_FAIL -eq 'pending') {
             while (-not (Test-Path (Join-Path $root 'consent'))) { Start-Sleep -Milliseconds 30 }
         }
-        if ($env:PODLE_TEST_FAIL -in @('decline','pending')) { throw [ComponentModel.Win32Exception]::new(1223) }
+        if ($env:PODLE_TEST_FAIL -in @('decline','pending')) { throw [InvalidOperationException]::new('The operation was canceled by the user.') }
         $ready = $ArgumentList[[Array]::IndexOf($ArgumentList,'-ReadyPath')+1].Trim('"')
         New-Item -ItemType File -Path $ready | Out-Null
     } elseif ($NoNewWindow -and $PassThru -and $FilePath -like '*illuminate.exe') {
@@ -179,19 +179,22 @@ def test_manual_launch_can_override_theme(startup):
     assert 'serve: serve "neon-runner" --host "127.0.0.1" --registry lconnect' in events(startup)
 
 
-@pytest.mark.parametrize("helper_running", [True, False])
-def test_only_a_running_helper_blocks_the_next_launch(startup, helper_running):
-    """An unclean shutdown leaves the handoff without `restored`; only a live helper may still be restoring."""
-    old = Path(startup[1]["TEMP"]) / "podle-handoff-999999999"
+@pytest.mark.parametrize("artifact", ["active helper", "dead helper", "reused pid", "before consent"])
+def test_only_a_running_helper_blocks_the_next_launch(startup, artifact):
+    """An unclean end leaves the handoff without `restored`; only a live helper may still be restoring."""
+    owner = os.getpid() if artifact == "reused pid" else 999999999
+    old = Path(startup[1]["TEMP"]) / f"podle-handoff-{owner}"
     old.mkdir()
-    (old / "helper-alive").touch()
+    if artifact != "before consent":
+        (old / "helper-alive").touch()
     hold = ""
-    if helper_running:
+    if artifact == "active helper":
         hold = f"$held = [IO.File]::Open('{old / 'helper-alive'}', 'Open', 'Write', 'None')\n"
     result = invoke(startup, hold + "& (Join-Path $scripts 'lights.ps1') -Name neon-runner -NoBrowser; exit $LASTEXITCODE")
-    assert result.returncode == helper_running, (result.stdout, result.stderr)
-    assert ("request consent" in events(startup)) != helper_running
-    assert old.exists() == helper_running
+    blocked = artifact == "active helper"
+    assert result.returncode == blocked, (result.stdout, result.stderr)
+    assert ("request consent" in events(startup)) != blocked
+    assert old.exists() == (artifact in ("active helper", "reused pid"))
 
 
 def test_an_unrelated_task_with_the_same_name_is_not_changed(startup):
@@ -213,7 +216,7 @@ def test_hidden_launch_never_opens_browser_and_waits_for_handback(startup, failu
         assert "request consent" not in history
     elif failure == "decline":
         assert history.count("request consent") == 1
-        assert "Elevation declined" in log
+        assert "Elevation was declined or failed; L-Connect untouched" in log
         assert not any(line.startswith("serve:") for line in history)
     else:
         [serve] = [line for line in history if line.startswith("serve:")]
@@ -309,12 +312,11 @@ def test_a_working_helper_refuses_a_new_launch_until_it_has_restored(startup):
     assert accepted.returncode == 0, (accepted.stdout, accepted.stderr)
 
 
-@pytest.mark.parametrize("gave_up", ["launcher gone", "launcher done"])
-def test_late_consent_leaves_lconnect_alone(startup, gave_up):
+def test_late_consent_after_a_later_launch_leaves_lconnect_alone(startup):
+    """A launcher killed during the consent prompt must not have its helper act after a newer launch."""
     handoff = Path(startup[1]["TEMP"]) / "podle-handoff-999999999"
     handoff.mkdir()
-    if gave_up == "launcher done":
-        (handoff / "done").touch()
-    helper(startup, handoff, "999999999" if gave_up == "launcher gone" else "$PID")
+    launched = invoke(startup, "& (Join-Path $scripts 'lights.ps1') -Name neon-runner -NoBrowser; exit $LASTEXITCODE")
+    assert launched.returncode == 0, (launched.stdout, launched.stderr)
+    helper(startup, handoff, "999999999")
     assert not any(e.startswith(("stop ", "start ")) for e in events(startup))
-    assert (handoff / "restored").is_file()

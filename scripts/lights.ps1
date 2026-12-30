@@ -63,7 +63,8 @@ function Test-HelperRunning([string]$Handoff) {
 # never confirmed leaves its own behind on purpose, so its helper still has somewhere to report.
 # Clearing those is this run's job. A directory is only safe to take once its owner is gone and
 # its helper has either written `restored`, which is the last thing a helper ever does, or ended
-# without doing so: either of them still alive could still be writing there.
+# without doing so: either of them still alive could still be writing there. An empty one was left
+# before consent, and taking it stops a late helper, which needs the directory to start.
 # This is unprivileged housekeeping of our own leftovers, so it happens whatever this window goes
 # on to do - a run that stops at one of the refusals below still tidies them.
 function Clear-StaleHandoffs {
@@ -75,8 +76,9 @@ function Clear-StaleHandoffs {
         if (-not [int]::TryParse($suffix, [ref]$ownerPid)) { continue }
         if (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue) { continue }
         if (-not (Test-Path -LiteralPath (Join-Path $dir.FullName "restored")) -and
-            (-not (Test-Path -LiteralPath (Join-Path $dir.FullName "helper-alive")) -or
-             (Test-HelperRunning $dir.FullName))) { continue }
+            ((Test-HelperRunning $dir.FullName) -or
+             (-not (Test-Path -LiteralPath (Join-Path $dir.FullName "helper-alive")) -and
+              (Get-ChildItem -LiteralPath $dir.FullName)))) { continue }
         Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
@@ -201,13 +203,7 @@ try {
                 "-RestoredPath", "`"$restored`"", "-ParentPid", $PID)
             $helperStarted = $true
         } catch {
-            $reason = $_.Exception
-            while ($reason -and $reason -isnot [ComponentModel.Win32Exception]) { $reason = $reason.InnerException }
-            if ($reason -and $reason.NativeErrorCode -eq 1223) {
-                Write-Lifecycle "Elevation declined; L-Connect untouched."
-            } else {
-                Write-Lifecycle "L-Connect helper did not start."
-            }
+            Write-Lifecycle "Elevation was declined or failed; L-Connect untouched."
             Write-Failure "Couldn't stop L-Connect: $_"
             exit 1
         }
