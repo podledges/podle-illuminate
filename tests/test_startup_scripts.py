@@ -75,7 +75,8 @@ STUBS = r"""
 $root = $env:PODLE_TEST_ROOT
 $scripts = Join-Path $root 'scripts'
 $events = Join-Path $root 'test-events'
-function Event([string]$entry) { Add-Content -LiteralPath $events -Value $entry -Encoding utf8 }
+# The log records what ran, including under -WhatIf, which would otherwise suppress Add-Content.
+function Event([string]$entry) { Add-Content -LiteralPath $events -Value $entry -Encoding utf8 -WhatIf:$false }
 function Fake-Identity { @{Name='desktop\ayden'; User=@{Value='S-1-fake'}} }
 function Resolve-Sid($name) { if ($name -eq 'desktop\ayden') { 'S-1-fake' } else { 'S-1-other' } }
 function Invoke-Illuminate {

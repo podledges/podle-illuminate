@@ -33,6 +33,7 @@ In the site, under **screens**, the preview is the screen picked in the list (ro
   An upload is streamed to a temporary file, not held whole in memory.
   Each still is turned upright by its EXIF rotation, stripped of all other metadata, scaled so its shorter side is at most 1600 px, and stored as `state/screen-images/<id>.jpg`, where `<id>` is 16 hex digits of the upload's SHA-256; a 400 px `<id>.thumb.jpg` feeds the gallery.
   A GIF, MP4 or MOV is sampled into a bounded JPEG loop (`<id>.zip`) at 8 fps; whatever is longer than 10 s, past the first 600 source frames, or past 32 MB of sampled JPEGs is dropped; Photo then streams those frames as ordinary `PushJpg` transfers.
+  A clip of several frames that would sample to only one keeps a second, different frame so it still loops, and is refused when there is none within those limits.
   The CPU cooler has its own limit on clips (below).
   The upload's file name is kept only as a label in `index.json`, never as a path, and the site serves library pictures by id alone, never a filesystem path.
 - A thumbnail picks that picture for the screen, at the default fit; **×** on a thumbnail removes it, unless a screen shows it.
@@ -93,7 +94,7 @@ illuminate serve --screens --image <file>                    # the same, with th
 
 `--send` takes exactly one `--serial`, so a first write reaches one known screen.
 The site holds to the same rule: when it really sends, Photo, Identify and Stats name the one screen picked in its screen list (the API refuses a live write with no serial or with several), and Off reaches every screen.
-`illuminate serve --screens` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
+With screen control on (below), `illuminate serve` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
 The CPU cooler has a further gate (below).
 Without `--screens` the site enables screen control if the home contains a library or picks.
 Each screen restores its last mode; a first launch can restore validated legacy TL picks in Photo, while new screens and screens explicitly placed in Off stay stopped.
@@ -181,7 +182,7 @@ Pinning the measured USB serial in the git-ignored `state/screens.toml` is the o
 serial = "<measured-usb-serial>"
 ```
 
-`illuminate serve --screens` (and so `scripts/lights.ps1 -Screens`) then writes to the cooler whenever it writes to the fan screens, except with `--no-lcd`.
+With screen control on, `illuminate serve` (and so `scripts/lights.ps1`) then writes to the cooler whenever it writes to the fan screens, except with `--no-lcd`.
 
 `illuminate screens list` reports any attached `1cbe:a034` devices in a separate read-only section without claiming them or sending initialization commands.
 Standalone `illuminate screens phone` previews the cooler but never writes to it, even with `--send`.

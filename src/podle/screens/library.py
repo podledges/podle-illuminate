@@ -7,7 +7,7 @@
   is at most `STORE_SIDE`, and stored as `<id>.jpg`, where `<id>` is 16 hex digits of the upload's
   SHA-256. A small `<id>.thumb.jpg` feeds the site's gallery. The upload's file name is kept only
   as a label in `index.json`; it never becomes a path. Clips also keep a bounded JPEG loop in `<id>.zip`.
-* `picks.json` says which picture each screen shows and where it sits on it (`Placement`).
+* `picks.json` says which picture each screen shows, where it sits on it (`Placement`) and the screen's mode.
 
 Precedence when a screen shows Photo (`chosen`): `--image` on the command line, for every screen
 and at the default fit; else that screen's pick; else `image` in `state/screens.toml`.

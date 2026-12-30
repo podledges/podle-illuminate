@@ -23,8 +23,8 @@ the static site from `podle.web` and a small API.
     POST /api/screens      {"mode": "photo"|"identify"|"stats"|"off", "serials": ["69F1BC42741E1666"]}  (serials optional:
                            all screens that have the mode, but a live write names exactly one); answers with the state, whose "screens" says what each one last did
                            and which picture and placement each shows in Photo. With "image" (a library id) and/or
-                           "placement" ({"x", "y", "zoom", "rotate"}, docs/screens.md), picks and saves what one
-                           screen shows in Photo (and refreshes it if already in Photo); needs exactly one serial,
+                           "placement" ({"x", "y", "zoom", "rotate"}, docs/screens.md), picks what one screen shows
+                           in Photo, saved by a real run (and refreshes it if already in Photo); needs exactly one serial,
                            and loopback only (mode changes are separate requests)
     GET  /api/screens/library            the picture library: [{"id", "name", "width", "height"}], newest first (loopback only)
     POST /api/screens/library            {"remove": "<id>"}  take a picture out of the library (loopback only)
