@@ -90,6 +90,8 @@ def _as_image(frame, flatten, is_gif: bool):
 def normalise(fp, gif, flatten, jpeg) -> Loop:
     """Sample the clip in `fp` on its source timeline, discarding audio, metadata and unsampled frames."""
     frames = []
+    extra = None
+    source_count = 0
     ticks = total = 0
     is_gif = gif is not None
     for count, (end, frame) in enumerate(_gif_timeline(gif) if is_gif else _mp4_timeline(fp), 1):
@@ -97,8 +99,15 @@ def normalise(fp, gif, flatten, jpeg) -> Loop:
             raise Refused("the clip has unusable timestamps")
         if count > MAX_INPUT_FRAMES:
             break
+        source_count = count
         until = min(MAX_SECONDS * FPS, math.ceil(end * FPS - 1e-6))
         if until <= ticks:
+            if ticks == MAX_SECONDS * FPS and end > MAX_SECONDS:
+                break
+            if len(frames) == 1 and extra is None and end <= MAX_SECONDS:
+                candidate = jpeg(_as_image(frame, flatten, is_gif), 90)
+                if candidate != frames[0][0] and total + len(candidate) <= MAX_BYTES:
+                    extra = candidate
             continue
         encoded = jpeg(_as_image(frame, flatten, is_gif), 90)
         if total + len(encoded) > MAX_BYTES:
@@ -108,10 +117,15 @@ def normalise(fp, gif, flatten, jpeg) -> Loop:
         total += len(encoded)
         frames.append((encoded, until - ticks))
         ticks = until
-        if ticks >= MAX_SECONDS * FPS:
+        if ticks >= MAX_SECONDS * FPS and len(frames) > 1:
             break
     if not frames:
         raise Refused("no readable frames in this clip")
+    if len(frames) == 1 and source_count > 1:
+        if extra is None:
+            raise Refused("this clip has no second distinct sample within the playback limits; choose a still or a longer clip")
+        frames[0] = frames[0][0], min(frames[0][1], MAX_SECONDS * FPS - 1)
+        frames.append((extra, 1))
     return tuple(frames)
 
 
@@ -123,7 +137,7 @@ def pack(frames: Loop) -> bytes:
     return out.getvalue()
 
 
-def render(path, card, placement, alive=None) -> Loop:
+def render(path, card, placement, alive=None, *, expected: int | None = None) -> Loop:
     """Place the entire loop, never extracting files to disk.
 
     `alive` is polled between frames: once it is false the render stops and returns an empty loop.
@@ -131,22 +145,28 @@ def render(path, card, placement, alive=None) -> Loop:
     from PIL import Image
 
     frames = []
+    if path.stat().st_size > MAX_BYTES + 64 * 1024:
+        raise ValueError("oversized stored clip")
     with ZipFile(path) as archive:
         files = archive.infolist()
-        if any(not _NAME.match(f.filename) or f.file_size > MAX_BYTES for f in files):
+        if expected is not None and len(files) != expected:
+            raise ValueError("the stored clip is incomplete")
+        if any(len(f.filename) > 16 or not _NAME.match(f.filename) or f.file_size > MAX_BYTES for f in files):
             raise ValueError("the stored clip is damaged")
         files.sort(key=lambda f: int(f.filename.split("-")[0]))
         if [int(f.filename.split("-")[0]) for f in files] != list(range(len(files))):
             raise ValueError("the stored clip is damaged")
         if len(files) > MAX_SECONDS * FPS or sum(f.file_size for f in files) > MAX_BYTES:
             raise ValueError("oversized stored clip")
-        for entry in files:
+        holds = [int(entry.filename.split("-")[1].removesuffix(".jpg")) for entry in files]
+        if sum(holds) > MAX_SECONDS * FPS:
+            raise ValueError("the stored clip exceeds its playback duration")
+        for entry, ticks in zip(files, holds):
             if alive is not None and not alive():
                 return ()
-            ticks = int(entry.filename.split("-")[1].removesuffix(".jpg"))
             with Image.open(io.BytesIO(archive.read(entry)), formats=["JPEG"]) as image:
                 _size(*image.size)
-                frames.append((card.photo(image, placement), max(1, ticks)))
+                frames.append((card.photo(image, placement), ticks))
     if not frames:
         raise ValueError("the stored clip is empty")
     return tuple(frames)

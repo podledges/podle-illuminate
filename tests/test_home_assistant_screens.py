@@ -296,7 +296,8 @@ def test_a_failure_tells_home_assistant_nothing_private(devices, tmp_path, capsy
         (srv.lib.root / "picks.json").write_text("{")
         status, answer = ask(srv, "POST", "/api/ha/screens/play", play)
         assert status == 400 and answer["error"] and str(srv.lib.root) not in answer["error"]
-        assert str(srv.lib.root) in capsys.readouterr().err
+        assert "picks.json" in answer["error"]
+        assert str(srv.lib.root) not in capsys.readouterr().err
     finally:
         srv.close()
         srv.controller.close()

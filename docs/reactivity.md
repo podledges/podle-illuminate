@@ -2,7 +2,9 @@
 
 Any profile can react to nothing, to music, or to the voice agents.
 Pick it under **React to** in the control site, with `--react` on `illuminate run`, `serve` and `illuminate-leddmx run`, or with `POST /api/react {"mode": "music"}`.
-A mode you pick stays when you change profile; until you pick one, each profile starts in its own.
+The control site starts in Off before starting any signals, unless launched with an explicit `--react` override.
+A mode you pick stays when you change profile but is not saved for next launch.
+The standalone `run` commands still use the profile default unless overridden.
 
 | Mode | What the lights do |
 |---|---|

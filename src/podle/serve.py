@@ -158,21 +158,29 @@ class SiteServer:
         host = "127.0.0.1" if self.host in WILDCARD else self.host
         return f"http://{host}:{port}/"
 
-    def open(self) -> None:
+    def bind(self) -> None:
         self._server = _SiteHTTPServer((self.host, self.port), _SiteHandler)
         self._server.preview = self.preview
         self._server.controller = self.controller
         self._server.lan = _lan_bind(self.host)
         self._server.ha_key = self.ha_key
-        self._thread = threading.Thread(target=self._server.serve_forever, name="podle-site", daemon=True)
-        self._thread.start()
+
+    def start(self) -> None:
+        thread = threading.Thread(target=self._server.serve_forever, name="podle-site", daemon=True)
+        thread.start()
+        self._thread = thread
+
+    def open(self) -> None:
+        self.bind()
+        self.start()
 
     def close(self) -> None:
         server, self._server = self._server, None
-        if server is not None:
-            server.shutdown()
-            server.server_close()
         thread, self._thread = self._thread, None
+        if server is not None:
+            if thread is not None:
+                server.shutdown()
+            server.server_close()
         if thread is not None:
             thread.join(timeout=2.0)
 

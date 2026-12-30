@@ -64,7 +64,8 @@ Commands and flags: `docs/leddmx.md`.
 `illuminate serve` runs one engine and the control site at `http://127.0.0.1:8877/`.
 Click a profile to switch live; the **Active** label follows the confirmed running profile.
 The list refreshes from `profiles/*.toml` every three seconds, including newly added files.
-`illuminate serve` starts `sakura` by default; pass a profile name to start another one.
+`illuminate serve` resumes the last confirmed profile; on the first real launch, or if that profile is missing, pass an installed profile slug explicitly.
+Preview and dry-run remember their own choice without changing the live default.
 While the site is running, broken profiles remain in the list with an error; a failed selection leaves the running profile unchanged.
 While wireless is active, a profile that would drop currently driven devices is refused so no device remains on the previous loop.
 A wireless switch is shown as active only after every target upload succeeds.
@@ -110,9 +111,11 @@ The shortcut is what takes the lights over from L-Connect, in one command: it as
 Ctrl+C is enough; killing the server or the window outright still brings L-Connect back.
 Only its L-Connect helper is elevated, and that helper never runs the server: the site and its API stay unprivileged in the window you started, whatever `-Host` you pass.
 Start it from an elevated window and it refuses rather than serving the site as administrator.
-It selects Cyberpunk by default and opens the site; `-NoBrowser` leaves the browser alone, and `-DryRun` skips the handoff entirely.
+It resumes the last confirmed profile and opens the site; `-NoBrowser` leaves the browser alone, and `-DryRun` skips the handoff entirely.
+L-Connect fan and pump curves are paused throughout a real session; Illuminate does not replace them.
+For delayed sign-in launch, safe stop and rollback, see [Windows startup](startup.md).
 ```powershell
-.\scripts\lights.ps1                                             # Cyberpunk
+.\scripts\lights.ps1                                             # last confirmed profile
 .\scripts\lights.ps1 sakura                                      # any profile
 .\scripts\lights.ps1 -Name pink-nebula -Host 0.0.0.0 -NoBrowser  # real lights, reachable from the LAN
 .\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser -Screens           # and the screens, for the Home Assistant card

@@ -12,7 +12,8 @@ Status: the web scaffold, `illuminate serve`, profile switching (#3–#5), palet
 ## Scope
 
 ### v1
-- **Profile switcher**: lists `profiles/*.toml` and swaps the running profile instantly, with no restart.
+- **Profile switcher**: lists `profiles/*.toml` and swaps the running profile with no restart and saves the confirmed choice for the next launch.
+  Brightness, speed, power, per-light controls, fan holds and unsaved swatches stay session-only.
 - **Colour tweaks**: the active profile's `[palette]` entries show as clickable swatches; a colour
   picker edits one live.
   Nothing is saved until **Save**, which overwrites only the `[palette]` section of that profile's file.

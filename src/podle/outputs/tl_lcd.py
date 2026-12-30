@@ -185,6 +185,7 @@ class ScreenStatus:
     last_ms: float = 0.0
     last_sent_at: float | None = None
     error: str | None = None
+    media_error: str | None = None
     kind: str = "tl"
     shape: str = "circle"
     size: int = 400
@@ -209,7 +210,7 @@ class ScreenStatus:
             "frames": self.frames,
             "last_ms": round(self.last_ms),
             "age_s": None if self.last_sent_at is None else round(now - self.last_sent_at, 1),
-            "error": self.error,
+            "error": self.media_error or self.error,
         }
 
 
@@ -255,15 +256,15 @@ class ScreenWorker:
             self._thread = threading.Thread(target=self._run, name=f"podle-screen-{self.status.serial[-4:]}", daemon=True)
             self._thread.start()
 
-    def submit(self, jpeg: bytes, *, clear_error: bool = True) -> int:
-        """Replace the pending card and any playback with this JPEG. Returns its generation.
+    def submit(self, jpeg: bytes, *, clear_error: bool = True, loop: clips.Loop = ()) -> int:
+        """Atomically replace the queued card and any playback. Returns its generation.
 
         A requested card starts with no error, so what shows next is its own outcome; a periodic refresh keeps it.
         """
         with self._lock:
             if clear_error:
                 self.status.error = None
-            self._loop = ()
+            self._loop = loop
             self._next = 0
             self._job = jpeg
             self._close_requested = False
@@ -272,23 +273,6 @@ class ScreenWorker:
             self._idle.clear()
         self._wake.set()
         return gen
-
-    def current(self, gen: int) -> bool:
-        with self._lock:
-            return self._gen == gen
-
-    def adopt(self, gen: int, loop: clips.Loop, error: str | None = None) -> None:
-        """Play `loop` behind the frame submitted as `gen`, or show `error`, unless something newer has arrived."""
-        with self._lock:
-            if self._gen != gen:
-                return
-            if error is not None:
-                self.status.error = error
-                return
-            self._loop = loop
-            self._next = 0
-            self._due = 0.0
-        self._wake.set()
 
     def cancel(self) -> None:
         """Drop whatever this screen has waiting, including a frame held for a retry."""
@@ -423,6 +407,7 @@ class ScreenManager:
         photo_loader: Callable | None = None,
         library=None,  # podle.screens.library.ScreenLibrary: the site's pictures and each screen's pick
         clock: Callable[[], float] = time.monotonic,
+        temporary_image: bool = False,
     ):
         if stats_interval < MIN_STATS_INTERVAL:
             raise ValueError(f"stats refresh is at most once every {MIN_STATS_INTERVAL:g} s")
@@ -446,6 +431,7 @@ class ScreenManager:
         self._card_factory = card_factory
         self._photo_loader = photo_loader
         self.library = library
+        self._temporary_image = temporary_image
         self._photos: OrderedDict = OrderedDict()  # path -> decoded image, shared by every screen showing it
         self._images = {s.serial: s.image for s in screens}
         self._image_ids = {s.serial: s.image_id for s in screens}  # library picture, or None for a file
@@ -501,6 +487,9 @@ class ScreenManager:
                 )
                 self.workers[s.serial] = ScreenWorker(status, transport_factory, clock)
         self._lock = threading.Lock()
+        self._pending = dict.fromkeys(self.workers, 0)
+        self._render_ready = threading.Condition(self._lock)
+        self._rendering: set[str] = set()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -533,7 +522,9 @@ class ScreenManager:
             self._thread.start()
 
     def close(self) -> None:
-        self._stop.set()
+        with self._render_ready:
+            self._stop.set()
+            self._render_ready.notify_all()
         if self._thread is not None:
             self._thread.join(timeout=3.0)
             self._thread = None
@@ -543,7 +534,7 @@ class ScreenManager:
             self.sensors.stop()
 
     # -- control ---------------------------------------------------------------------
-    def set_mode(self, mode: str, serials: list[str] | None = None) -> None:
+    def set_mode(self, mode: str, serials: list[str] | None = None, *, save: bool = True) -> None:
         """Show `mode` on the named screens (when None, all that support it). `off` (an empty list is all screens) drops what is waiting, clears the shown error and stops sending; the screen keeps its last picture.
 
         A real send names exactly one screen, so nothing is written to a screen that was not picked.
@@ -556,50 +547,40 @@ class ScreenManager:
             raise ValueError("a live screen write names exactly one screen (serials: [one serial])")
         elif serials is not None and not serials:
             raise ValueError("name at least one screen, or none for all")
-        targets = self._pick(serials)
+        targets = self._pick(list(dict.fromkeys(serials)) if serials is not None else None)
         if serials is None and mode != "off":
             targets = [w for w in targets if mode in w.status.modes]
         for w in targets:
             self._validate_target(w, mode)
-        with self._lock:  # one renderer at a time: the stats thread draws on the same canvases
-            readings = self._readings() if mode == "stats" else None
-            if mode == "photo":
-                missing = [w.status.label for w in targets if self._images.get(w.status.serial) is None]
-                if missing:
-                    raise ValueError(
-                        f"no image set for {', '.join(missing)}: pick one in the control site, pass --image, "
-                        "or set image in state/screens.toml"
-                    )
+        with self._lock:
+            pending = {w.status.serial: self._request(w.status.serial) for w in targets}
+            if mode != "photo":
+                frames = {}
+                if mode == "identify":
+                    frames = {w.status.serial: self._card(w).identify(w.status.label, w.status.serial, w.status.index) for w in targets}
+                elif mode == "stats":
+                    readings = self._readings()
+                    frames = {w.status.serial: self._card(w).stats(readings) for w in targets}
+                if save and self.library is not None:
+                    self.library.update(dict.fromkeys(pending, mode), preview=not self.send_for_real)
                 for w in targets:
-                    serial = w.status.serial
-                    path = self._images[serial]
-                    has_clip = bool(self._image_ids[serial] and path.with_suffix(".zip").is_file())
-                    self._validate_target(w, mode, has_clip=has_clip)
-                # Decode every picture before changing anything, so a bad file changes no screen.
-                pictures = {w.status.serial: self._photo(self._images[w.status.serial]) for w in targets}
-            frames = {}
-            clips_to_play = {}
-            if mode == "photo":
-                for w in targets:
-                    serial = w.status.serial
-                    frames[serial], clips_to_play[serial] = self._placed(
-                        w, pictures[serial], self._images[serial], self._image_ids[serial], self._placements[serial]
-                    )
-            elif mode == "identify":
-                frames = {w.status.serial: self._card(w).identify(w.status.label, w.status.serial, w.status.index) for w in targets}
-            elif mode == "stats":
-                frames = {w.status.serial: self._card(w).stats(readings) for w in targets}
+                    self._publish(w, mode, frames.get(w.status.serial))
+                return
+            picks = {s: (self._images[s], self._image_ids[s], self._placements[s]) for s in pending}
+        frames = {w.status.serial: self._prepare_photo(w, pending[w.status.serial], *picks[w.status.serial])
+                  for w in targets}
+        with self._lock:
+            if not all(self._requested(s, gen) for s, gen in pending.items()):
+                raise Refused("screen choice was superseded")
+            if save and self.library is not None:
+                modes = {s: mode for s in pending if not (self._temporary_image and picks[s][1] is None)}
+                if modes:
+                    self.library.update(modes, preview=not self.send_for_real)
             for w in targets:
-                w.status.mode = mode
-                if mode == "off":
-                    w.cancel()
-                else:
-                    gen = w.submit(frames[w.status.serial])
-                    if clips_to_play.get(w.status.serial):
-                        self._play(w, gen, clips_to_play[w.status.serial], self._placements[w.status.serial])
+                self._publish(w, mode, *frames[w.status.serial])
 
     def set_pick(self, serial: str, image_id: str | None = None, placement: Placement | None = None, *,
-                 keep_image: bool = False, show: bool = False) -> None:
+                 keep_image: bool = False, show: bool = False, keep_placement: bool = False) -> None:
         """Choose the library picture `image_id` and its `placement` for one screen, and save that choice.
 
         `keep_image` keeps the picture the screen has (a file from --image or state/screens.toml too)
@@ -621,51 +602,123 @@ class ScreenManager:
                 if image_id is None:
                     raise ValueError("name a library picture (image), or keep the screen's own")
                 path = self.library.path(image_id)
-            playing = show or w.status.mode == "photo"
-            if playing:
-                has_clip = bool(image_id and path.with_suffix(".zip").is_file())
-                self._validate_target(w, "photo", has_clip=has_clip)
-            picture = self._photo(path)
-            if playing:
-                frame, clip = self._placed(w, picture, path, image_id, placement)
-            self.library.save_pick(serial, image_id, placement)
+            if keep_placement and self._image_ids[serial] == image_id:
+                placement = self._placements[serial]
+            mode = "photo" if show else w.status.mode
+            gen = self._request(serial)
+        frame = self._prepare_photo(w, gen, path, image_id, placement, showing=mode == "photo")
+        with self._lock:
+            if not self._requested(serial, gen):
+                raise Refused("screen choice was superseded")
+            if not (self._temporary_image and image_id is None):
+                self.library.update({serial: mode}, preview=not self.send_for_real,
+                                    pick=(serial, image_id, placement))
             self._images[serial], self._image_ids[serial], self._placements[serial] = path, image_id, placement
-            if playing:
-                w.status.mode = "photo"
-                gen = w.submit(frame)
-                if clip:
-                    self._play(w, gen, clip, placement)
+            w.status.media_error = None
+            if mode == "photo":
+                self._publish(w, mode, *frame)
 
     def play(self, serial: str, image_id: str) -> None:
-        """Show a library picture on one screen. The one it already has keeps its crop; another starts at the default fit."""
-        self._pick([serial])
-        kept = self._placements[serial] if self._image_ids[serial] == image_id else None
-        self.set_pick(serial, image_id, kept, show=True)
+        """Show a library picture on one screen, retaining the crop if unchanged."""
+        self.set_pick(serial, image_id, show=True, keep_placement=True)
 
-    def _placed(self, worker, picture, path, image_id, placement):
-        """The frame to show now, and the clip file to loop behind it (None for a still)."""
-        clip = path.with_suffix(".zip")
-        return self._card(worker).photo(picture, placement), clip if image_id and clip.is_file() else None
+    def _request(self, serial: str) -> int:
+        self._pending[serial] += 1
+        self._render_ready.notify_all()
+        return self._pending[serial]
 
-    def _play(self, worker, gen: int, clip, placement) -> None:
-        """Render the whole loop off the caller's thread and manager lock, then start it behind the shown frame."""
-        threading.Thread(
-            target=self._render_loop, args=(worker, gen, clip, placement),
-            name=f"podle-clip-{worker.status.serial[-4:]}", daemon=True,
-        ).start()
+    def _requested(self, serial: str, gen: int) -> bool:
+        return not self._stop.is_set() and self._pending[serial] == gen
 
-    def _render_loop(self, worker, gen: int, clip, placement) -> None:
+    @staticmethod
+    def _publish(w, mode, frame=None, loop=()):
+        w.status.media_error = None
+        w.status.mode = mode
+        if mode == "off":
+            w.cancel()
+        else:
+            w.submit(frame, loop=loop)
+
+    def _prepare_photo(self, w, gen, path, image_id, placement, *, showing=True):
+        """One active preparation per serial; the old USB generation keeps playing."""
+        serial = w.status.serial
+
+        def alive():
+            with self._lock:
+                return self._requested(serial, gen)
+
+        with self._render_ready:
+            self._render_ready.wait_for(lambda: serial not in self._rendering or not self._requested(serial, gen))
+            if not self._requested(serial, gen):
+                raise Refused("screen choice was superseded")
+            self._rendering.add(serial)
         try:
-            spec = self._specs[worker.status.serial]
-            loop = clips.render(
-                clip, self._new_card(spec), placement,
-                alive=lambda: not self._stop.is_set() and worker.current(gen),
-            )
-        except Exception as e:
-            worker.adopt(gen, (), error=f"clip: {type(e).__name__}: {e}")
-            return
-        if loop:
-            worker.adopt(gen, loop)
+            count = 1
+            try:
+                if not alive():
+                    raise Refused("screen choice was superseded")
+                if path is None:
+                    raise Refused(f"no image set for {w.status.label}; pick one in the control site")
+                if image_id and self.library is not None:
+                    count = self.library.frame_count(image_id)
+                    self.library.path(image_id)
+                if showing:
+                    self._validate_target(w, "photo", has_clip=count > 1)
+                if count > 1:
+                    card = self._new_card(self._specs[serial])
+                    for delay in (0, 0.15, 0.30):
+                        if self._stop.wait(delay) or not alive():
+                            raise Refused("screen choice was superseded")
+                        try:
+                            loop = clips.render(path.with_suffix(".zip"), card, placement, alive, expected=count)
+                            break
+                        except FileNotFoundError:
+                            raise
+                        except OSError:
+                            if delay == 0.30:
+                                raise
+                    if not loop:
+                        raise Refused("screen choice was superseded")
+                    return loop[0][0], loop
+                with self._lock:
+                    if not self._requested(serial, gen):
+                        raise Refused("screen choice was superseded")
+                    picture = self._photo(path)
+                    return (self._card(w).photo(picture, placement) if showing else None), ()
+            except Exception as error:
+                item = "stored clip" if count > 1 else "picture"
+                message = str(error) if isinstance(error, Refused) else (
+                    f"{item} could not be read; re-upload or select another picture"
+                )
+                with self._lock:
+                    if self._requested(serial, gen):
+                        w.status.media_error = message
+                raise Refused(message) from None
+        finally:
+            with self._render_ready:
+                self._rendering.remove(serial)
+                self._render_ready.notify_all()
+
+    def restore(self) -> None:
+        """Replay saved intent before accepting requests, then migrate validated legacy picks."""
+        migrated = {}
+        for serial, (mode, legacy) in self.library.intents(preview=not self.send_for_real).items():
+            w = self.workers.get(serial)
+            if w is None:
+                continue
+            if legacy and w.status.kind == "tl" and self._image_ids[serial] == legacy.get("image"):
+                mode = "photo"
+            if mode in (None, "off"):
+                continue
+            try:
+                self.set_mode(mode, [serial], save=False)
+            except (ValueError, OSError, RuntimeError):
+                w.status.media_error = w.status.media_error or "saved screen mode unavailable; select a mode locally"
+            else:
+                if legacy and self.send_for_real:
+                    migrated[serial] = legacy
+        if migrated:
+            self.library.update({}, legacy=migrated)
 
     def preview(self, serial: str, image_id: str | None = None, placement: Placement | None = None) -> bytes:
         """The JPEG `serial` would get in Photo mode with this picture and placement. Sends nothing.

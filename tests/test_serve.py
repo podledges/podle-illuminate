@@ -1412,7 +1412,7 @@ def test_serve_output_modes(extra, expected_send, monkeypatch, capsys):
 
     calls = []
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless(calls))
-    assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 0
+    assert main(["serve", "sakura", "--duration", "0.01", "--port", "0", *extra]) == 0
     assert calls == expected_send
     output = capsys.readouterr().out
     if expected_send == [True]:
@@ -1537,7 +1537,7 @@ def test_default_startup_does_not_substitute_another_profile(tmp_path, monkeypat
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     assert main(["serve", "--duration", "0.01", "--port", "0"]) == 1
     output = capsys.readouterr()
-    assert "sakura" in output.err
+    assert "choose an installed profile explicitly" in output.err
     assert "Traceback" not in output.err
 
 
@@ -1579,7 +1579,7 @@ def test_empty_catalog_preserves_explicit_and_wireless_validation(tmp_path, monk
 
     monkeypatch.setattr("podle.config.profiles_dir", lambda: tmp_path)
     assert main(["serve", "--duration", "0.01", "--port", "0", *extra]) == 1
-    assert "no profile" in capsys.readouterr().err
+    assert "choose an installed profile explicitly" in capsys.readouterr().err
 
 
 def test_http_switch_renders_in_install_tick_without_restart(devices, monkeypatch):
@@ -1869,7 +1869,7 @@ def test_serve_screens_send_exactly_when_the_lights_do(extra, sending, monkeypat
 
     made = []
 
-    def manager(screens, send, sensors=True, library=None, *, cooler_live=False):
+    def manager(screens, send, sensors=True, library=None, *, cooler_live=False, temporary_image=False):
         from podle.outputs.tl_lcd import DryRunScreenTransport, ScreenManager
 
         made.append(send)
@@ -1882,10 +1882,10 @@ def test_serve_screens_send_exactly_when_the_lights_do(extra, sending, monkeypat
 
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless([]))
     monkeypatch.setattr("podle.cli._screen_manager", manager)
-    assert main(["serve", "--screens", "--duration", "0.01", "--port", "0", *extra]) == 0
+    assert main(["serve", "sakura", "--screens", "--duration", "0.01", "--port", "0", *extra]) == 0
     assert made == [sending]
     out = capsys.readouterr().out
-    assert "screens -> 3 fan screen(s), off until picked in the site" in out
+    assert "screens -> 3 fan screen(s), 0 restored" in out
     assert ("cooler screen -> unavailable: Connect the cooler" if sending else "cooler screen -> dry run") in out
 
 
@@ -1894,7 +1894,7 @@ def test_serve_without_screens_drives_none(monkeypatch):
 
     monkeypatch.setattr("podle.cli.WirelessOutput", recording_wireless([]))
     monkeypatch.setattr("podle.cli._screen_manager", lambda *a, **kw: pytest.fail("screens started unasked"))
-    assert main(["serve", "--duration", "0.01", "--port", "0"]) == 0
+    assert main(["serve", "sakura", "--duration", "0.01", "--port", "0"]) == 0
 
 
 # --- light switches (groups and single devices) -----------------------------------

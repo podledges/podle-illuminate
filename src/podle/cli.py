@@ -8,7 +8,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from podle.config import list_profiles, load_devices, load_profile
+from podle.config import catalog_profile_path, list_profiles, load_devices, load_profile
 from podle.engine import Engine
 from podle.outputs import OUTPUTS, PLANNED, PreviewOutput, WirelessOutput
 from podle import reactivity
@@ -136,7 +136,42 @@ def cmd_check_dongle(args) -> int:
     return 0
 
 
-def _screen_manager(screens, send: bool, sensors: bool = True, library=None, *, cooler_live: bool = False):
+def cmd_check_launch(args) -> int:
+    """Validate the very same checkout, profile and registry before requesting elevation."""
+    import socket
+
+    from podle.config import home
+    from podle.launch import LaunchStore, resolve
+
+    if args.root is not None:
+        root = Path(args.root).resolve()
+        if home().resolve() != root or Path(__file__).resolve().parents[2] != root:
+            raise ValueError("the venv does not import PodleIlluminate from this checkout; reinstall it here")
+    store = LaunchStore()
+    try:
+        saved = store.read()
+    except ValueError:
+        if args.profile is None:
+            raise
+        saved = None  # an explicit manual choice can still run without overwriting damaged state
+    slug = resolve(args.profile, saved, preview=False)
+    load_theme(load_profile(catalog_profile_path(slug)).theme)
+    if args.registry is not None and not registry.select(args.registry).load():
+        raise ValueError("the selected registry has no bindings; check the L-Connect inventory")
+    if args.host is not None:
+        with socket.socket() as probe:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            try:
+                probe.bind((args.host, args.port))
+            except OSError:
+                raise ValueError("control address is unavailable or already in use; stop the other site first") from None
+    print(f"launch profile -> {slug}")
+    return 0
+
+
+def _screen_manager(screens, send: bool, sensors: bool = True, library=None, *, cooler_live: bool = False,
+                    temporary_image: bool = False):
     """A ScreenManager for these screens, or an error naming what is missing (Pillow)."""
     from podle.outputs.tl_lcd import ScreenManager
     from podle.screens.render import pillow_available
@@ -150,10 +185,11 @@ def _screen_manager(screens, send: bool, sensors: bool = True, library=None, *, 
         cooler_live=cooler_live,
         sensors=Sensors() if sensors else None,
         library=library,
+        temporary_image=temporary_image,
     )
 
 
-def _chosen_screens(image: str | None, *, include_h2s: bool = False) -> list:
+def _chosen_screens(image: str | None, *, include_h2s: bool = False, library=None) -> list:
     """devices.toml's screens with the picture and placement each shows in Photo.
 
     `--image` wins for every screen, at the default fit; else each screen's pick from the site's
@@ -165,7 +201,7 @@ def _chosen_screens(image: str | None, *, include_h2s: bool = False) -> list:
     loader = media_screens if include_h2s else load_screens
     if image is not None:
         return chosen(loader(), screen_image(image))
-    return chosen(loader(image=screen_image()))
+    return chosen(loader(image=screen_image()), library=library)
 
 
 def _pick_screens(args) -> list:
@@ -405,7 +441,9 @@ def cmd_serve(args) -> int:
     L-Connect to have been handed over already - `scripts/lights.ps1` is what does that.
     """
     from podle.control import Controller
+    from podle.launch import LaunchStore, resolve
     from podle.screens import home_assistant
+    from podle.screens.library import ScreenLibrary
     from podle.serve import SiteServer
 
     use_wireless = not args.preview_only
@@ -421,33 +459,60 @@ def cmd_serve(args) -> int:
         except (OSError, ValueError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
+    store = LaunchStore(preview=not send)
+    try:
+        saved = store.read()
+    except ValueError as e:
+        print(f"launch settings: {e}", file=sys.stderr)
+        saved = None
+    slug = resolve(args.profile, saved, preview=not send)
+    library = ScreenLibrary()
+    remembered_screens = bool(saved and saved.screens_enabled) or library.has_state()
+    screens_enabled = remembered_screens if args.screens is None else args.screens
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
-    if args.image is not None and not args.screens:
+    if args.image is not None and args.screens is not True:
         print("error: --image only applies with --screens", file=sys.stderr)
         return 2
-    if args.phone and not args.screens:
+    if args.phone and args.screens is not True:
         print("error: --phone only applies with --screens", file=sys.stderr)
         return 2
     phone = None
+    stop_watcher = None
+    stop_finished = None
     try:
         ha_key = home_assistant.load_key(home_assistant.key_path())
     except ValueError as e:  # no access for Home Assistant, but the lights still run
         print(f"home assistant screens -> off: {e}", file=sys.stderr)
         ha_key = None
-    if args.screens:
-        from podle.screens.library import ScreenLibrary
+    if screens_enabled:
+        from podle.config import media_screens
 
-        # Screens send whenever the lights do; --no-lcd also keeps the cooler's LCD untouched.
         try:
-            ctl.screens = _screen_manager(
-                _chosen_screens(args.image, include_h2s=True),
-                send=send,
-                library=ScreenLibrary(),
-                cooler_live=not args.no_lcd,
-            )
-        except RuntimeError as e:
-            print(f"error: {e}", file=sys.stderr)
+            screens = _chosen_screens(args.image, include_h2s=True, library=library)
+        except (ValueError, OSError) as e:
+            if args.image is not None:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+            print("screen picks unavailable; check picks.json and screens.toml locally", file=sys.stderr)
+            try:
+                screens = media_screens()
+            except (ValueError, OSError):
+                from podle.config import load_screens
+
+                try:
+                    screens = load_screens()  # malformed cooler pin: do not arm the cooler
+                except (ValueError, OSError):
+                    screens = None
+        if screens is not None:
+            try:
+                ctl.screens = _screen_manager(
+                    screens, send=send, library=library, cooler_live=not args.no_lcd,
+                    temporary_image=args.image is not None,
+                )
+            except RuntimeError as e:
+                print(f"screens unavailable: {e}", file=sys.stderr)
+        if ctl.screens is None and args.screens is True:
             return 1
     if args.cooling_replay is not None:
         from podle.cooling.replay import ReplayView, demo_trace, load_trace
@@ -459,9 +524,8 @@ def cmd_serve(args) -> int:
     target_override = args.targets.split(",") if args.targets else None
 
     try:
-        ctl.switch(args.profile)
-        if args.react:
-            ctl.set_react(args.react)
+        ctl.prepare_launch(slug, args.react or "off")
+        site.bind()  # reserve the port, but accept no edits or persist anything yet
         if use_wireless:
             w = ctl.react.wireless
             targets = target_override if target_override is not None else w.get("targets")
@@ -493,12 +557,42 @@ def cmd_serve(args) -> int:
                 ctl.engine.outputs.append(ctl.cooling)  # after the wireless output: opened last, closed first
 
         def ready():
-            nonlocal phone
+            nonlocal phone, stop_watcher, stop_finished
             if ctl.wireless is not None:
                 ctl.wireless.upload_current()
             if ctl.screens is not None:
                 ctl.screens.start()
-            site.open()
+                try:
+                    ctl.screens.restore()
+                except (ValueError, OSError) as e:
+                    print(f"screen settings: {e}", file=sys.stderr)
+                if any(w.status.media_error for w in ctl.screens.workers.values()):
+                    print("screen settings: some screens could not be restored; see the control site", file=sys.stderr)
+
+            def save_profile(profile):
+                store.save(profile, bool(saved and saved.screens_enabled) or ctl.screens is not None)
+
+            try:
+                save_profile(slug)
+            except ValueError as e:
+                print(f"launch settings: {e}", file=sys.stderr)
+            ctl.save_profile = save_profile
+            if args.phone and ctl.screens is not None:
+                phone = _start_phone(ctl.screens)
+            site.start()
+            if args.stop_file is not None:
+                import threading
+
+                stop_finished = threading.Event()
+
+                def observe_stop():
+                    while not stop_finished.wait(0.2):
+                        if args.stop_file.is_file():
+                            ctl.engine.stop()
+                            return
+
+                stop_watcher = threading.Thread(target=observe_stop, name="podle-stop-request", daemon=True)
+                stop_watcher.start()
             print(f"control site -> {site.url}   ({ctl.profile.name}, {args.fps:g} fps)   Ctrl+C to stop")
             if ctl.wireless is not None:
                 mode = "SENDING to hardware" if send else "dry run (packets validated, nothing sent)"
@@ -507,13 +601,12 @@ def cmd_serve(args) -> int:
                     print(f"  not driven -> {_unavailable_line(ctl.wireless.unavailable)}")
             if ctl.screens is not None:
                 fans = sum(1 for w in ctl.screens.workers.values() if w.status.kind == "tl")
-                print(f"  screens -> {fans} fan screen(s), off until picked in the site   "
+                restored = sum(w.status.mode != "off" for w in ctl.screens.workers.values())
+                print(f"  screens -> {fans} fan screen(s), {restored} restored   "
                       f"{'SENDING' if send else 'dry run'}")
                 _print_cooler_state(ctl.screens)
                 if ha_key is not None:
                     print("  home assistant -> can list, play, stop and add screen media with its key")
-                if args.phone:
-                    phone = _start_phone(ctl.screens)
             if cooling is not None:
                 print("  cooling  -> fixed-full, dry run against a simulated receiver; nothing reaches the fans or pump")
             elif ctl.cooling is not None:
@@ -529,6 +622,9 @@ def cmd_serve(args) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     finally:
+        if stop_watcher is not None:
+            stop_finished.set()
+            stop_watcher.join()
         site.close()
         if phone is not None:
             phone.close()
@@ -645,6 +741,13 @@ def main(argv: list[str] | None = None) -> int:
         "check-dongle",
         help="exit 0 if an RF sender dongle is attached (safe while L-Connect is running)",
     ).set_defaults(fn=cmd_check_dongle)
+    check = sub.add_parser("check-launch", help="read-only profile, checkout and optional registry/port preflight")
+    check.add_argument("profile", nargs="?")
+    check.add_argument("--root")
+    check.add_argument("--registry", choices=registry.SOURCES)
+    check.add_argument("--host")
+    check.add_argument("--port", type=int, default=8877)
+    check.set_defaults(fn=cmd_check_launch)
     r = sub.add_parser("run", help="run a profile")
     r.add_argument("profile")
     r.add_argument("--output", "-o", action="append", choices=[*OUTPUTS, *PLANNED],
@@ -668,7 +771,7 @@ def main(argv: list[str] | None = None) -> int:
         help="run the control site and drive the real lights by default",
         description="Run the control site and drive the real lights by default.",
     )
-    v.add_argument("profile", nargs="?", default="sakura", help="profile to start with (default sakura)")
+    v.add_argument("profile", nargs="?", help="installed profile (default: last confirmed choice)")
     mode = v.add_mutually_exclusive_group()
     mode.add_argument("--preview-only", action="store_true",
                       help="run the site without wireless validation or output")
@@ -678,10 +781,13 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--registry", choices=registry.SOURCES, default="lconnect",
                    help="wireless: where the device bindings come from: lconnect (L-Connect's live file, default) "
                         "or snapshot (`illuminate inventory import`); Refresh re-reads the same one")
-    v.add_argument("--screens", action="store_true",
+    screen_mode = v.add_mutually_exclusive_group()
+    screen_mode.add_argument("--screens", dest="screens", action="store_true", default=None,
                    help="also drive the screens (devices.toml [[screen]] and configured cooler) from the site; "
                         "they send only when the lights do, and the cooler also needs [h2s] serial in "
                         "state/screens.toml and no --no-lcd")
+    screen_mode.add_argument("--no-screens", dest="screens", action="store_false",
+                             help="disable screen control for this run without clearing picks")
     v.add_argument("--image", help="with --screens: the picture Photo shows on every screen (default: each screen's pick in the "
                         "site, else image in state/screens.toml)")
     v.add_argument("--phone", action="store_true",
@@ -689,7 +795,7 @@ def main(argv: list[str] | None = None) -> int:
                         "Assistant card's Edit / crop button")
     v.add_argument("--react", choices=reactivity.MODES,
                    help="what the lights react to: off, music (the selected output device) or voice "
-                        "(Podoodle and Liann); default: as the profile starts")
+                        "(Podoodle and Liann); default: off")
     v.add_argument("--fps", type=float, default=30.0, help="frame rate (default 30)")
     v.add_argument("--host", default="127.0.0.1",
                    help="bind address; 0.0.0.0 exposes the site and API to the LAN, with no "
@@ -697,6 +803,7 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--port", type=int, default=8877, help="site port (default 8877)")
     v.add_argument("--duration", type=float, help="stop after this many seconds")
     v.add_argument("--open", action="store_true", help="open the site in the default browser")
+    v.add_argument("--stop-file", type=Path, help=argparse.SUPPRESS)
     v.add_argument("--cooling-replay", metavar="TRACE",
                    help="show the cooling policy replaying a JSON trace file, or 'demo' for a built-in"
                         " one; display only - it never sends anything to fans or pump")

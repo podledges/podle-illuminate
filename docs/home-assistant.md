@@ -15,8 +15,10 @@ Run the shortcut bound to the LAN instead of only this PC:
 .\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser
 ```
 
-That one command takes the lights over from L-Connect and serves them (Cyberpunk unless `-Name` picks another profile), so there is never a second `illuminate serve` competing for the dongle.
-`-NoBrowser` keeps it from opening a browser window on the PC, which an unattended Home Assistant machine does not want.
+That one command takes the lights over from L-Connect and serves them (last confirmed profile unless `-Name` picks another profile), so there is never a second `illuminate serve` competing for the dongle.
+`-NoBrowser` keeps it from opening a browser window on the PC.
+For sign-in launch with the same explicit LAN and optional screen settings, see [Windows startup](startup.md).
+Profile selections and screen Play/Stop are remembered after a successful change; HA dropdown and crop drafts are not.
 `illuminate serve` - the control site and its HTTP API - runs unelevated in the window you started, whatever `-Host` you pass, so an unauthenticated LAN client never reaches an elevated endpoint.
 The rest of the shortcut's contract - what it elevates, what it stops and restores, and its fail-closed wireless startup - is in `docs/setup.md`; when it refuses to serve, these entities stay unavailable.
 To bring the entities up without driving wireless hardware, add `-DryRun` to the same command - `.\scripts\lights.ps1 -Host 0.0.0.0 -NoBrowser -DryRun` - which needs no admin and leaves L-Connect alone.

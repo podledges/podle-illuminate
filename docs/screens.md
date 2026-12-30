@@ -66,10 +66,12 @@ Playing the picture a screen already has keeps its placement; another one starts
 
 A placement (`src/podle/screens/placement.py`) is relative to the default fit, which fills the screen with the picture's centre square, never stretched:
 `x` and `y` move the picture's centre by a share of the screen's width (-1 to 1), `zoom` multiplies the fit (0.25 to 4; under 1 leaves a border of the card background), and `rotate` turns it clockwise (0, 90, 180, 270).
-Picks are saved in `state/screen-images/picks.json`, by screen serial.
+Picks, placements and screen modes are saved in `state/screen-images/picks.json`, by screen serial.
+Preview and dry-run save separate modes but share explicitly edited pictures and placements with real runs.
 
 A pick changes what that one screen shows in Photo, and it always names exactly one screen.
-A screen already showing Photo gets the new frame at once, through the same latest-only slot as any other card, so a drag sends at most one waiting frame; a screen not in Photo only keeps the choice until Photo is clicked.
+A screen already showing Photo keeps the old clip playing until a new crop or replacement is ready.
+A screen not in Photo keeps its current mode while you edit the pick.
 In a dry run nothing reaches a screen, but the preview is still drawn.
 
 ## Commands
@@ -93,7 +95,13 @@ illuminate serve --screens --image <file>                    # the same, with th
 The site holds to the same rule: when it really sends, Photo, Identify and Stats name the one screen picked in its screen list (the API refuses a live write with no serial or with several), and Off reaches every screen.
 `illuminate serve --screens` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
 The CPU cooler has a further gate (below).
-In the site the screens start **Off** (nothing sent; each keeps whatever it last showed) until **Photo**, **Identify** or **Stats** is clicked.
+Without `--screens` the site enables screen control if it was previously enabled or the home contains a library or picks; `--no-screens` disables it only for the current run.
+Each screen restores its last mode; a first launch can restore validated legacy TL picks in Photo, while new screens and screens explicitly placed in Off stay stopped.
+A temporary `--image` overrides the media for already-saved Photo modes without arming new screens or replacing saved picks.
+Off sends nothing, so a panel can retain the last frame even while stopped.
+Saved GIF and video clips start from the beginning and loop independently of the browser or lighting theme while the host is running and the screen is connected.
+Missing or damaged clip data is reported instead of falling back to a still; re-upload or choose another picture.
+If `picks.json` is damaged, back it up and repair it locally before saving more screen choices; the lights can still run.
 
 ## From a phone
 

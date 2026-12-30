@@ -24,9 +24,11 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
+from podle.launch import write_atomic as _write_atomic
 from podle.screens import Refused, clips
 from podle.screens.placement import DEFAULT, Placement
 
@@ -92,10 +94,21 @@ def _label(filename: str | None) -> str:
     return stem or "picture"
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+@contextmanager
+def _metadata_lock(root: Path):
+    """Serialize read-modify-replace across serve and standalone phone processes."""
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".metadata.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield  # close releases the lock, including after a crash
 
 
 def check_upload(fp):
@@ -160,6 +173,20 @@ class ScreenLibrary:
     def __init__(self, root: Path | None = None):
         self.root = Path(root) if root is not None else library_root()
         self._lock = threading.Lock()
+
+    def has_state(self) -> bool:
+        return any((self.root / name).exists() for name in ("index.json", "picks.json"))
+
+    def frame_count(self, pid: str) -> int:
+        with self._lock:
+            return self._frame_count(pid)
+
+    def _frame_count(self, pid: str) -> int:
+        meta = self._index().get(pid) if valid_id(pid) else None
+        count = meta.get("frames", 1) if meta is not None else None
+        if type(count) is not int or not 1 <= count <= clips.FPS * clips.MAX_SECONDS:
+            raise Refused("picture metadata is missing or damaged; re-upload or select another picture")
+        return count
 
     # -- pictures --------------------------------------------------------------------
     def _index(self) -> dict:
@@ -235,7 +262,7 @@ class ScreenLibrary:
         except Exception as e:  # a decoder's own text can name this PC's temporary file
             print(f"screen library: {type(e).__name__}: {e}", file=sys.stderr)
             raise Refused("the picture or clip could not be read") from None
-        with self._lock:
+        with self._lock, _metadata_lock(self.root):
             index = self._index()
             if pid not in index and len(index) >= MAX_PICTURES:
                 raise Refused(f"the library holds at most {MAX_PICTURES} pictures; remove one first")
@@ -260,7 +287,7 @@ class ScreenLibrary:
     def remove(self, pid: str) -> None:
         if not valid_id(pid):
             raise ValueError("not a library picture id")
-        with self._lock:
+        with self._lock, _metadata_lock(self.root):
             index = self._index()
             if pid not in index:
                 raise ValueError(f"no picture {pid} in the library")
@@ -291,15 +318,35 @@ class ScreenLibrary:
     # -- picks -----------------------------------------------------------------------
     def _picks(self) -> dict:
         path = self.root / "picks.json"
-        if not path.is_file():
-            return {}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError as e:
-            raise ValueError(f"{path} is damaged ({e}); fix or delete it to start the picks afresh") from None
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            raise Refused("picks.json is unreadable or damaged; back it up and repair it locally") from None
         if not isinstance(data, dict):
-            raise ValueError(f"{path}: expected an object of screen serial to pick")
+            raise Refused("picks.json is damaged; back it up and repair it locally")
         return data
+
+    def intents(self, *, preview: bool) -> dict:
+        """Serial -> (mode, legacy record). Invalid modes are not legacy picks."""
+        with self._lock:
+            records = self._picks()
+        result = {}
+        for serial, entry in records.items():
+            if not isinstance(entry, dict):
+                continue
+            mode = entry.get("preview_mode", entry.get("mode")) if preview else entry.get("mode")
+            legacy = mode is None and "mode" not in entry and not entry.get("preview_pick") and valid_id(entry.get("image"))
+            if (mode == "photo" or legacy) and entry.get("placement") is not None:
+                try:
+                    Placement.parse(entry["placement"])
+                except (TypeError, ValueError):
+                    mode, legacy = "invalid", False
+            if mode is None and ("mode" in entry or (preview and "preview_mode" in entry)):
+                mode = "invalid"
+            result[serial.upper()] = mode, entry if legacy else None
+        return result
 
     def picks(self) -> dict[str, tuple[str | None, Placement]]:
         """Each screen's saved pick: serial -> (library picture id or None, placement)."""
@@ -318,16 +365,44 @@ class ScreenLibrary:
         return out
 
     def save_pick(self, serial: str, pid: str | None, placement: Placement) -> None:
-        with self._lock:
-            if pid is not None and (pid not in self._index() or not (self.root / f"{pid}.jpg").is_file()):
-                raise FileNotFoundError(f"no picture {pid} in the library")
-            data = self._picks()
-            kept = data.get(serial)
-            if pid is None and isinstance(kept, dict) and kept.get("image"):
-                return  # a file picture (--image) never replaces a library pick
-            data[serial] = {"image": pid, "placement": placement.as_dict()}
-            self.root.mkdir(parents=True, exist_ok=True)
-            _write_atomic(self.root / "picks.json", json.dumps(data, indent=1, sort_keys=True).encode())
+        self.update({}, pick=(serial.upper(), pid, placement))
+
+    def update(self, modes: dict, *, preview: bool = False, pick=None, legacy=None) -> None:
+        """Atomically update modes, one pick, or a batch of validated legacy modes."""
+        key = "preview_mode" if preview else "mode"
+        try:
+            with self._lock, _metadata_lock(self.root):
+                data = self._picks()
+                before = dict(data)
+
+                def record(serial):
+                    previous = next((s for s in data if s.upper() == serial), serial)
+                    old = data.pop(previous, None)
+                    data[serial] = dict(old) if isinstance(old, dict) else {}
+                    return data[serial]
+
+                if pick is not None:
+                    serial, pid, placement = pick
+                    if pid is not None:
+                        self.path(pid)
+                        self._frame_count(pid)
+                    entry = record(serial)
+                    if pid is not None or not entry.get("image"):
+                        if preview and "mode" not in entry and entry.get("image") != pid:
+                            entry["preview_pick"] = True  # new dry/preview choices are not pre-upgrade live picks
+                        entry.update(image=pid, placement=placement.as_dict())
+                for serial, mode in modes.items():
+                    record(serial)[key] = mode
+                for serial, validated in (legacy or {}).items():
+                    entry = next((value for s, value in data.items() if s.upper() == serial), None)
+                    if entry == validated:
+                        record(serial)[key] = "photo"
+                if data != before:
+                    _write_atomic(self.root / "picks.json", json.dumps(data, indent=1, sort_keys=True).encode())
+        except FileNotFoundError:
+            raise FileNotFoundError("picture is no longer in the library; re-upload or select another picture") from None
+        except OSError:
+            raise Refused("screen choice could not be saved; check the local screen library and retry") from None
 
 
 def chosen(screens: list, override: Path | None = None, library: ScreenLibrary | None = None) -> list:

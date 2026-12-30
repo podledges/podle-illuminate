@@ -22,6 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from types import ModuleType
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -33,6 +34,8 @@ from podle.config import (
     device_id,
     fan_id,
     hex_to_rgb,
+    catalog_profile_path,
+    list_profiles,
     load_profile,
     rgb_to_hex,
     save_profile_palette,
@@ -337,6 +340,7 @@ class Controller:
         self.params: dict = {}
         self.react: reactivity.Reactivity | None = None  # what the lights react to now
         self._react_choice: str | None = None  # picked by hand; None lets each profile start in its own mode
+        self.save_profile: Callable[[str], None] | None = None
         self._make_signal = make_signal
         self._signals: dict[str, Signal] = {}
         self._signal_keys: dict[str, tuple[str, ...]] = {}
@@ -383,9 +387,26 @@ class Controller:
                 out[key] = out[key] * self.masters.speed
         return out
 
+    def prepare_launch(self, slug: str, react: str = "off") -> None:
+        """Choose reactivity before preparing or starting any signals."""
+        reactivity.check(react)
+        self._react_choice = react
+        self._switch("profile", lambda: self._prepare(catalog_profile_path(slug), react))
+
     def switch(self, slug: str) -> None:
         """Switch profile. A mode picked by hand stays."""
-        self._switch("profile", lambda: self._prepare(slug, self._react_choice))
+        def prepare():
+            if self.save_profile is not None:
+                if slug not in list_profiles():
+                    raise ValueError("choose an installed profile from the catalog")
+                return self._prepare(catalog_profile_path(slug), self._react_choice)
+            return self._prepare(slug, self._react_choice)
+
+        def saved():
+            if self.save_profile is not None:
+                self.save_profile(self.profile.slug)
+
+        self._switch("profile", prepare, saved)
 
     def set_react(self, mode: str) -> None:
         """Off, music or voice, on this profile and the ones picked after it. Colours being tried out stay."""
@@ -394,7 +415,8 @@ class Controller:
         def prepare():
             if self.profile is None:
                 raise ValueError("no profile is active")
-            return self._prepare(self.profile.slug, mode, {k: self.params["palette"][k] for k in self.profile.palette})
+            source = catalog_profile_path(self.profile.slug) if self.save_profile is not None else self.profile.slug
+            return self._prepare(source, mode, {k: self.params["palette"][k] for k in self.profile.palette})
 
         def chosen():
             self._react_choice = mode
@@ -423,6 +445,10 @@ class Controller:
             try:
                 for name, signal in prep.started.items():
                     prep.seeds[name] = signal.read()
+                if gen != self._requests[kind]:
+                    for s in prep.started.values():
+                        s.stop()
+                    return
                 if wireless is not None:
                     wireless.pause_for_retarget()
                     wireless.wait_for_retarget_upload(prep.wireless)
@@ -456,9 +482,12 @@ class Controller:
                     for s in prep.started.values():
                         s.stop()
                 raise
-            done()
-            for s in stale:
-                s.stop()
+            try:
+                if gen == self._requests[kind]:
+                    done()
+            finally:
+                for s in stale:
+                    s.stop()
 
     def refresh_devices(self) -> dict:
         """Re-read the run's registry source: drive whatever is bound now, and say what changed.
@@ -779,7 +808,7 @@ class Controller:
             raise RuntimeError("engine stopped while applying the change")
         return result[0]
 
-    def _prepare(self, slug: str, mode: str | None = None, palette: dict | None = None) -> _Prepared:
+    def _prepare(self, slug: str | Path, mode: str | None = None, palette: dict | None = None) -> _Prepared:
         p = load_profile(slug)
         theme = load_theme(p.theme)
         params = build_params(theme, self.devices, {**p.palette, **(palette or {})}, p.params)

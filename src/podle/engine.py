@@ -78,12 +78,12 @@ class Engine:
             for o in self.outputs:
                 stack.callback(o.close)
                 o.open()
-            if on_ready:
-                on_ready()
             self._running = True
-            start = next_at = time.perf_counter()
-            end = None if duration is None else start + duration
             try:
+                if on_ready:
+                    on_ready()
+                start = next_at = time.perf_counter()
+                end = None if duration is None else start + duration
                 while self._running:
                     now = time.perf_counter()
                     if end is not None and now >= end:

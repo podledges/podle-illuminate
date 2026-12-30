@@ -65,7 +65,7 @@ Seven fans at three positions. All six rows are bound in L-Connect.
 - CLI: `illuminate list | run <profile> --output <name> | serve [profile] | monitor [signals] | check-dongle | doctor | inventory import | screens list|photo|identify|stats|phone|home-assistant`, plus `illuminate-leddmx scan | run <profile>`. Setup and commands: `docs/setup.md`, `docs/inventory.md`, `docs/screens.md` and `docs/leddmx.md`.
 - `illuminate serve`: control site (`src/podle/serve.py`) over a live `Controller` (`src/podle/control.py`) that swaps profiles on the engine thread via `Engine.call_soon`.
   The same controller holds single fans at a colour (`FanHolds`, named per fan in `devices.toml`), painted over the render before the masters.
-- Mode switching (decided): a bare `illuminate serve` drives the real lights and expects L-Connect already handed over; `scripts/lights.ps1` owns that handoff.
+- Mode switching (decided): a bare `illuminate serve` resumes the last confirmed profile, drives the real lights and expects L-Connect already handed over; `scripts/lights.ps1` owns that handoff.
   Rules, based on the focused app, are not built yet.
 
 ## Rules
