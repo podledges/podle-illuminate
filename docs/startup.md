@@ -9,7 +9,7 @@ If this is your first real launch after upgrading, choose an installed theme onc
 ```
 
 After the control site comes up, stop it with Ctrl+C and wait for the launcher to confirm L-Connect is back.
-The installer requires a saved profile but never sets one itself.
+The installer requires a saved profile and bindings in the registry the task will use, but never sets either itself.
 
 ```powershell
 ./scripts/install-startup.ps1 -WhatIf

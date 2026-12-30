@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import math
 import re
+from contextlib import contextmanager
 from zipfile import ZIP_STORED, ZipFile
 
 from podle.screens import Refused
@@ -137,14 +138,9 @@ def pack(frames: Loop) -> bytes:
     return out.getvalue()
 
 
-def render(path, card, placement, alive=None, *, expected: int | None = None) -> Loop:
-    """Place the entire loop, never extracting files to disk.
-
-    `alive` is polled between frames: once it is false the render stops and returns an empty loop.
-    """
-    from PIL import Image
-
-    frames = []
+@contextmanager
+def _stored(path, expected: int | None):
+    """The archive with its entries in play order and their holds, once its directory is well formed."""
     if path.stat().st_size > MAX_BYTES + 64 * 1024:
         raise ValueError("oversized stored clip")
     with ZipFile(path) as archive:
@@ -161,12 +157,30 @@ def render(path, card, placement, alive=None, *, expected: int | None = None) ->
         holds = [int(entry.filename.split("-")[1].removesuffix(".jpg")) for entry in files]
         if sum(holds) > MAX_SECONDS * FPS:
             raise ValueError("the stored clip exceeds its playback duration")
-        for entry, ticks in zip(files, holds):
+        if not files:
+            raise ValueError("the stored clip is empty")
+        yield archive, list(zip(files, holds))
+
+
+def check(path, *, expected: int | None = None) -> None:
+    """Refuse a missing or malformed stored clip without decoding its frames."""
+    with _stored(path, expected):
+        pass
+
+
+def render(path, card, placement, alive=None, *, expected: int | None = None) -> Loop:
+    """Place the entire loop, never extracting files to disk.
+
+    `alive` is polled between frames: once it is false the render stops and returns an empty loop.
+    """
+    from PIL import Image
+
+    frames = []
+    with _stored(path, expected) as (archive, entries):
+        for entry, ticks in entries:
             if alive is not None and not alive():
                 return ()
             with Image.open(io.BytesIO(archive.read(entry)), formats=["JPEG"]) as image:
                 _size(*image.size)
                 frames.append((card.photo(image, placement), ticks))
-    if not frames:
-        raise ValueError("the stored clip is empty")
     return tuple(frames)

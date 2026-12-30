@@ -51,8 +51,11 @@ if (-not (Test-Path -LiteralPath (Join-Path $root 'profiles') -PathType Containe
 $previous = $env:PODLE_HOME
 try {
     $env:PODLE_HOME = $root
-    & $illuminate check-launch --root $root
-    if ($LASTEXITCODE -ne 0) { throw 'Choose a profile once with scripts/lights.ps1 -Name <slug> before installing.' }
+    & $illuminate check-launch --root $root --registry $Registry
+    if ($LASTEXITCODE -ne 0) {
+        throw ('Launch preflight failed. Choose a profile once with scripts/lights.ps1 -Name <slug>, ' +
+               "and check that the '$Registry' registry has bindings, before installing.")
+    }
 } finally {
     $env:PODLE_HOME = $previous
 }

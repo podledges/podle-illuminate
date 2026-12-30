@@ -105,7 +105,9 @@ function Start-Serve {
     if (-not $NoBrowser) { $serveArgs += "--open" }
     if ($Screens) { $serveArgs += @("--screens", "--phone") }
     if ($Scheduled) { $serveArgs += @("--stop-file", "`"$stopRequest`"") }
-    return Start-Process -FilePath $illuminate -ArgumentList $serveArgs -NoNewWindow -PassThru
+    $process = Start-Process -FilePath $illuminate -ArgumentList $serveArgs -NoNewWindow -PassThru
+    $null = $process.Handle
+    return $process
 }
 
 $helper = Join-Path $PSScriptRoot "lconnect-handoff.ps1"

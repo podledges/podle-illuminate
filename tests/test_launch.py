@@ -161,7 +161,9 @@ def test_same_home_replays_picture_and_theme(tmp_path, real_run):
     with real_run(home) as url:
         assert screen(url)["mode"] == "off"
         assert screen(url)["image"] == picture
-    with launch(alternate, "sakura") as url:
+    with real_run(alternate, "sakura", "--screens") as url:
+        assert api(url, "state")["screens"]
+    with real_run(alternate) as url:
         assert api(url, "state")["screens"] is None
 
 
@@ -193,7 +195,7 @@ def test_preview_cannot_change_what_the_real_launch_restores(tmp_path):
 
     home = make_home(tmp_path / "original")
     live = LaunchStore(home)
-    live.save("neon-runner", False)
+    live.save("neon-runner")
     before = live.path.read_bytes()
     lib = ScreenLibrary(home / "state/screen-images")
     png = io.BytesIO()
@@ -218,7 +220,7 @@ def test_launch_record_replace_failure_and_future_schema_are_non_destructive(tmp
     from podle.launch import LaunchStore
 
     store = LaunchStore(tmp_path)
-    store.save("neon-runner", True)
+    store.save("neon-runner")
     good = store.path.read_bytes()
 
     def no_replace(*args):
@@ -226,7 +228,7 @@ def test_launch_record_replace_failure_and_future_schema_are_non_destructive(tmp
 
     monkeypatch.setattr("podle.launch.os.replace", no_replace)
     with pytest.raises(ValueError, match="applied live but launch settings could not be saved") as failed:
-        store.save("sakura", False)
+        store.save("sakura")
     assert "private path" not in str(failed.value)
     assert store.path.read_bytes() == good
     assert list(store.path.parent.iterdir()) == [store.path]
@@ -235,7 +237,7 @@ def test_launch_record_replace_failure_and_future_schema_are_non_destructive(tmp
     with pytest.raises(ValueError, match="unsupported schema"):
         fresh.read()
     with pytest.raises(ValueError, match="could not be saved"):
-        fresh.save("sakura", False)
+        fresh.save("sakura")
     assert store.path.read_text() == '{"version":2}'
 
 
@@ -247,7 +249,7 @@ def test_startup_failure_cannot_replace_a_live_seed(monkeypatch):
     from test_serve import dry_wireless
 
     store = LaunchStore()
-    store.save("neon-runner", True)
+    store.save("neon-runner")
     before = store.path.read_bytes()
 
     def fails(*args, **kwargs):
@@ -279,7 +281,7 @@ def test_first_wireless_loop_uses_saved_palette_and_never_starts_audio(monkeypat
     from test_serve import dry_wireless, stub_signals
 
     store = LaunchStore()
-    store.save("cyberpunk", False)
+    store.save("cyberpunk")
     profile = profiles_dir() / "cyberpunk.toml"
     profile.write_text(profile.read_text().replace("[palette]", '[palette]\ntest_resume = "#123456"'))
     signals, first = [], []

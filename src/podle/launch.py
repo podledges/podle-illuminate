@@ -1,6 +1,5 @@
-"""Only the last confirmed profile and screen availability belong to launch state."""
+"""Only the last confirmed profile belongs to launch state."""
 
-from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -23,19 +22,13 @@ def write_atomic(path: Path, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
-@dataclass(frozen=True)
-class Selection:
-    profile: str
-    screens_enabled: bool
-
-
 class LaunchStore:
     def __init__(self, root: Path | None = None):
         self.path = (home() if root is None else root) / 'state' / 'launch.json'
         self._saved = None
 
     @staticmethod
-    def _read(path: Path) -> Selection | None:
+    def _read(path: Path) -> str | None:
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
         except FileNotFoundError:
@@ -44,29 +37,28 @@ class LaunchStore:
             raise ValueError(f'{path.name} is unreadable or damaged; back it up and repair it locally') from None
         if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != 1:
             raise ValueError(f'{path.name} has an unsupported schema; update Illuminate or repair it locally')
-        if not isinstance(value.get('profile'), str) or type(value.get('screens_enabled')) is not bool:
+        if not isinstance(value.get('profile'), str):
             raise ValueError(f'{path.name} has invalid launch settings; back it up and repair it locally')
-        return Selection(value['profile'], value['screens_enabled'])
+        return value['profile']
 
-    def read(self) -> Selection | None:
+    def read(self) -> str | None:
         self._saved = self._read(self.path)
         return self._saved
 
-    def save(self, profile: str, screens_enabled: bool) -> None:
-        value = Selection(profile, screens_enabled)
-        if self._saved == value:
+    def save(self, profile: str) -> None:
+        if self._saved == profile:
             return
         try:
             # Never overwrite an unreadable or newer record, including one placed here after startup.
-            if self._read(self.path) != value:
-                write_atomic(self.path, json.dumps({'version': 1, **vars(value)}).encode())
+            if self._read(self.path) != profile:
+                write_atomic(self.path, json.dumps({'version': 1, 'profile': profile}).encode())
         except (OSError, ValueError):
             raise ValueError('profile applied live but launch settings could not be saved; check the local state folder and retry') from None
-        self._saved = value
+        self._saved = profile
 
 
-def resolve(explicit: str | None, saved: Selection | None) -> str:
-    slug = explicit if explicit is not None else (saved.profile if saved else None)
+def resolve(explicit: str | None, saved: str | None) -> str:
+    slug = explicit if explicit is not None else saved
     if slug not in list_profiles():
         raise ValueError('choose an installed profile explicitly (illuminate list; lights.ps1 -Name <slug>)')
     try:

@@ -95,7 +95,7 @@ illuminate serve --screens --image <file>                    # the same, with th
 The site holds to the same rule: when it really sends, Photo, Identify and Stats name the one screen picked in its screen list (the API refuses a live write with no serial or with several), and Off reaches every screen.
 `illuminate serve --screens` sends to the screens exactly when it sends to the lights: never with `--dry-run` or `--preview-only`.
 The CPU cooler has a further gate (below).
-Without `--screens` the site enables screen control if it was previously enabled or the home contains a library or picks.
+Without `--screens` the site enables screen control if the home contains a library or picks.
 Each screen restores its last mode; a first launch can restore validated legacy TL picks in Photo, while new screens and screens explicitly placed in Off stay stopped.
 A temporary `--image` overrides the media for already-saved Photo modes without arming new screens or replacing saved picks.
 Off sends nothing, so a panel can retain the last frame even while stopped.

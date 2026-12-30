@@ -672,6 +672,9 @@ class ScreenManager:
                 if showing:
                     self._validate_target(w, "photo", has_clip=count > 1)
                 if count > 1:
+                    if not showing:
+                        clips.check(path.with_suffix(".zip"), expected=count)
+                        return None, ()
                     card = self._new_card(self._specs[serial])
                     loop = clips.render(path.with_suffix(".zip"), card, placement, alive, expected=count)
                     if not loop:

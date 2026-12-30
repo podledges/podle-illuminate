@@ -445,10 +445,6 @@ class Controller:
             try:
                 for name, signal in prep.started.items():
                     prep.seeds[name] = signal.read()
-                if gen != self._requests[kind]:
-                    for s in prep.started.values():
-                        s.stop()
-                    return
                 if wireless is not None:
                     wireless.pause_for_retarget()
                     wireless.wait_for_retarget_upload(prep.wireless)

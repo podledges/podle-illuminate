@@ -840,6 +840,25 @@ def test_a_played_clip_loops_from_its_placed_first_frame(tmp_path):
         m.close()
 
 
+def test_moving_a_clip_on_a_stopped_screen_draws_nothing_but_still_refuses_a_damaged_one(tmp_path, monkeypatch):
+    lib = ScreenLibrary(tmp_path)
+    clip = lib.add(gif(duration=125))
+    m = ScreenManager(chosen(SCREENS, library=lib), send=True, transport_factory=Recorder(), library=lib)
+    drawn = []
+    photo = Card.photo
+    monkeypatch.setattr(Card, "photo", lambda *args: drawn.append(1) or photo(*args))
+    try:
+        m.set_pick(REAR, clip["id"], Placement(zoom=2))
+        assert not drawn
+        assert lib.picks()[REAR] == (clip["id"], Placement(zoom=2))
+        (tmp_path / f"{clip['id']}.zip").write_bytes(b"truncated")
+        with pytest.raises(ValueError, match="stored clip could not be read"):
+            m.set_pick(REAR, clip["id"], Placement(zoom=3))
+        assert lib.picks()[REAR] == (clip["id"], Placement(zoom=2))
+    finally:
+        m.close()
+
+
 @pytest.mark.parametrize("media", ["gif", "mp4"])
 def test_legacy_clip_resumes_and_keeps_looping_through_rejected_edits(tmp_path, monkeypatch, media):
     from podle.screens import clips

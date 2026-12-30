@@ -32,7 +32,7 @@ def startup(tmp_path):
     edits = {
         "install-startup.ps1": {
             "[Security.Principal.WindowsIdentity]::GetCurrent()": "(Fake-Identity)",
-            "& $illuminate check-launch --root $root": "Invoke-Illuminate check-launch --root $root",
+            "& $illuminate check-launch": "Invoke-Illuminate check-launch",
             "([Security.Principal.NTAccount]$owner).Translate([Security.Principal.SecurityIdentifier]).Value":
                 "(Resolve-Sid $owner)",
         },
@@ -122,7 +122,12 @@ function Start-Process {
         Event ('serve: ' + ($ArgumentList -join ' '))
         if ($env:PODLE_TEST_FAIL -eq 'serve') { throw 'fake server could not start' }
         $stopFile = if ($ArgumentList -contains '--stop-file') { $ArgumentList[-1].Trim('"') } else { $null }
-        $process = [pscustomobject]@{Id=123; HasExited=$true; ExitCode=0; StopFile=$stopFile}
+        # Windows PowerShell 5.1 loses ExitCode unless Handle was read while the process was alive.
+        $process = [pscustomobject]@{Id=123; HasExited=$true; Cached=$false; StopFile=$stopFile}
+        $process | Add-Member -MemberType ScriptProperty -Name Handle -Value { $this.Cached = $true; 1 }
+        $process | Add-Member -MemberType ScriptProperty -Name ExitCode -Value {
+            if ($this.Cached) { [int]($env:PODLE_TEST_FAIL -eq 'exit') }
+        }
         $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
             if ($env:PODLE_TEST_FAIL -eq 'await-stop') {
                 while (-not (Test-Path -LiteralPath $this.StopFile)) { Start-Sleep -Milliseconds 30 }
@@ -161,6 +166,8 @@ def test_install_twice_remove_twice_with_limited_delayed_action(startup):
     assert result.returncode == 0, result.stderr
     first, updated = [json.loads(event[6:]) for event in events(startup) if event.startswith("task: ")]
     assert events(startup).count("removed") == 1
+    checked = [event.rsplit("--registry ", 1)[-1] for event in events(startup) if event.startswith("check: ")]
+    assert checked == ["lconnect", "lconnect", "snapshot"]
     assert first["Name"] == updated["Name"] == "PodleIlluminate Startup"
     assert first["Trigger"] == {"Logon": True, "User": "desktop\\ayden", "Delay": "PT60S"}
     assert first["Principal"] == {"UserId": "desktop\\ayden", "RunLevel": "Limited", "LogonType": "Interactive"}
@@ -206,7 +213,7 @@ $global:PodleTestTask = @{Description='unrelated'; Principal=@{UserId='desktop\a
     assert events(startup) == []
 
 
-@pytest.mark.parametrize("failure", ["", "check-launch", "check-dongle", "decline", "serve"])
+@pytest.mark.parametrize("failure", ["", "check-launch", "check-dongle", "decline", "serve", "exit"])
 def test_hidden_launch_never_opens_browser_and_waits_for_handback(startup, failure):
     result = invoke(startup, f"$env:PODLE_TEST_FAIL='{failure}'; & (Join-Path $scripts 'startup.ps1'); exit $LASTEXITCODE")
     assert result.returncode == bool(failure), (result.stdout, result.stderr, events(startup))
@@ -224,6 +231,8 @@ def test_hidden_launch_never_opens_browser_and_waits_for_handback(startup, failu
         assert "--open" not in serve and "--phone" not in serve and "--screens" not in serve
         assert history[-1] == "restored"
         assert "L-Connect restoration confirmed" in log
+        if failure != "serve":
+            assert f"Control site exited (code {int(failure == 'exit')})" in log
 
 
 def test_pending_consent_does_not_block_other_work_or_allow_a_manual_takeover(startup):

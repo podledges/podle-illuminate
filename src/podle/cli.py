@@ -467,7 +467,6 @@ def cmd_serve(args) -> int:
         saved = None
     slug = resolve(args.profile, saved)
     library = ScreenLibrary()
-    screens_enabled = args.screens or bool(saved and saved.screens_enabled) or library.has_state()
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     if args.image is not None and not args.screens:
@@ -484,7 +483,7 @@ def cmd_serve(args) -> int:
     except ValueError as e:  # no access for Home Assistant, but the lights still run
         print(f"home assistant screens -> off: {e}", file=sys.stderr)
         ha_key = None
-    if screens_enabled:
+    if args.screens or library.has_state():
         from podle.config import media_screens
 
         try:
@@ -570,7 +569,7 @@ def cmd_serve(args) -> int:
 
             def save_profile(profile):
                 if send:
-                    store.save(profile, bool(saved and saved.screens_enabled) or ctl.screens is not None)
+                    store.save(profile)
 
             try:
                 save_profile(slug)
