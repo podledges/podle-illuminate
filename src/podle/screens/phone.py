@@ -185,7 +185,8 @@ const fail = failed => e => e instanceof Lost ? lost()
   : say(String(e.message).replace(/^./, c => c.toUpperCase()).replace(/[^.!?]$/, "$&."), failed);
 // In a dry run the PC builds every frame and sends none, so a screen there only "would play".
 const doing = s => !s.available ? "unavailable"
-  : s.error ? "not answering"
+  : s.device_error ? "not answering"
+  : s.error ? "picture problem"
   : s.mode === "photo" ? (s.sending ? "playing" : "would play")
   : s.mode === "off" ? (s.picture ? "stopped" : "no picture")
   : s.mode;

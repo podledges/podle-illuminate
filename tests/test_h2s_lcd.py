@@ -615,6 +615,7 @@ const base = process.argv[1];
 (async () => {
   const html = await (await fetch(base)).text();
   const elements = {};
+  const listeners = [];
   const makeNode = tag => ({
     tag, value: "", textContent: "", className: "", checked: false, dataset: {}, children: [],
     classList: { toggle() {} },
@@ -633,7 +634,7 @@ const base = process.argv[1];
     document: {
       getElementById: element,
       createElement: makeNode,
-      addEventListener() {},
+      addEventListener(ev, fn) { if (ev === "visibilitychange") listeners.push(fn); },
       querySelector: sel => sel === "#screens input:checked"
         ? walk(element("screens"), n => n.tag === "input" && n.checked)[0] || null : null,
       querySelectorAll: sel => sel === "#screens .state"
@@ -646,10 +647,14 @@ const base = process.argv[1];
   };
   vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
   for (let i = 0; i < 200 && element("preview").hidden !== false; i++) await new Promise(r => setTimeout(r, 25));
+  const rows = () => walk(element("screens"), n => n.className === "state");
   const shows = [];
   for (let i = 0; i < 2; i++) {
     await element("show").onclick();
-    shows.push({ note: element("note").textContent, error: element("error").textContent });
+    const before = rows()[0];
+    for (const fn of listeners) fn();
+    for (let j = 0; j < 200 && rows()[0] === before; j++) await new Promise(r => setTimeout(r, 25));
+    shows.push({ note: element("note").textContent, error: element("error").textContent, row: rows()[0].textContent });
   }
   console.log(JSON.stringify(shows));
 })();
@@ -685,7 +690,34 @@ def test_the_phone_page_reports_what_the_cooler_did_with_each_show(tmp_path):
         mgr.close()
     failed, sent = json.loads(done.stdout)
     assert "usb unplugged" in failed["error"] and "Showing" not in failed["note"]
-    assert sent == {"note": "Showing on CPU cooler.", "error": ""}
+    assert failed["row"] == "not answering"
+    assert sent == {"note": "Showing on CPU cooler.", "error": "", "row": "playing"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the phone page's script")
+def test_the_phone_page_calls_a_refused_clip_on_a_live_cooler_a_picture_problem(tmp_path):
+    lib = ScreenLibrary(tmp_path / "lib")
+    frames = [Image.new("RGB", (64, 64), color) for color in ((250, 20, 20), (20, 250, 20))]
+    buf = io.BytesIO()
+    frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], duration=125, loop=0)
+    clip = lib.add(buf.getvalue(), "anim.gif")
+    pinned = Screen("H2S-120EE4E566E1", COOLER_SCREEN_LABEL, index=1, kind="h2s", usb_serial="PIN1")
+    mgr = ScreenManager([pinned], send=True, cooler_live=True, h2s_transport_factory=DryRunH2STransport, library=lib)
+    mgr.set_pick(pinned.serial, clip["id"])
+    mgr.start()
+    srv = PhoneServer(mgr, "secret", "127.0.0.1", port=0)
+    srv.open()
+    try:
+        done = subprocess.run(
+            ["node", "-e", _PHONE_PAGE_RUNNER, srv.url], capture_output=True, text=True, timeout=60, check=True
+        )
+    finally:
+        srv.close()
+        mgr.close()
+    for refused in json.loads(done.stdout):
+        assert refused["error"] == "Not shown."
+        assert refused["note"].startswith("Animated clips on the CPU cooler")
+        assert refused["row"] == "picture problem"
 
 
 _PHONE_RECOVERY_RUNNER = r"""

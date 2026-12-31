@@ -185,6 +185,7 @@ class ScreenStatus:
     last_ms: float = 0.0
     last_sent_at: float | None = None
     error: str | None = None
+    device_error: bool = False
     media_error: str | None = None
     kind: str = "tl"
     shape: str = "circle"
@@ -211,6 +212,7 @@ class ScreenStatus:
             "last_ms": round(self.last_ms),
             "age_s": None if self.last_sent_at is None else round(now - self.last_sent_at, 1),
             "error": self.media_error or self.error,
+            "device_error": self.device_error,
         }
 
 
@@ -264,6 +266,7 @@ class ScreenWorker:
         with self._lock:
             if clear_error:
                 self.status.error = None
+                self.status.device_error = False
             self._loop = loop
             self._next = 0
             self._job = jpeg
@@ -281,6 +284,7 @@ class ScreenWorker:
             self._loop = ()
             self._gen += 1
             self.status.error = None
+            self.status.device_error = False
             if self._close_on_cancel:
                 self._close_requested = True
             self._idle.set()
@@ -311,6 +315,7 @@ class ScreenWorker:
         with self._lock:
             if self._gen == gen:  # a failure after an Off or a newer frame is not this screen's to show
                 self.status.error = message
+                self.status.device_error = True
                 if not self._retry_on_error:
                     self._loop = ()
                     self._gen += 1
@@ -387,6 +392,7 @@ class ScreenWorker:
             if self._gen != gen:  # Stop or a newer play arrived during the USB transfer
                 return False
             self.status.error = None
+            self.status.device_error = False
         return True
 
 
@@ -791,6 +797,7 @@ class ScreenManager:
                     for w in self.workers.values():
                         if w.status.mode == "stats":
                             w.status.error = f"stats: {type(e).__name__}: {e}"
+                            w.status.device_error = False
 
     def state(self) -> dict:
         now = self._clock()
