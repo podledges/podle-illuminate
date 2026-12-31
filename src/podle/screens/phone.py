@@ -251,7 +251,8 @@ function percent() {
   $("zoom").setAttribute("aria-valuetext", $("zoom-out").textContent);
 }
 let previewUrl = null, previewBusy = false, previewDirty = false, previewSeq = 0;
-const recover = () => state.lost ? ask().then(ready).catch(() => {}) : Promise.resolve();
+const refresh = () => state.screens.length ? ask().then(ready) : load();
+const recover = () => state.lost ? refresh().catch(() => {}) : Promise.resolve();
 async function fetchPreview() {
   ready();
   const seq = ++previewSeq;
@@ -433,7 +434,7 @@ face.addEventListener("keydown", ev => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || state.picking) return;
-  (state.screens.length ? ask().then(ready) : load()).catch(fail("The PC refused."));
+  refresh().catch(fail("The PC refused."));
 });
 load().catch(fail("The PC refused."));
 </script>

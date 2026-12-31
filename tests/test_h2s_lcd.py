@@ -747,7 +747,7 @@ const mode = process.argv[2];
   const wait = async pred => {
     for (let i = 0; i < 200 && !pred(); i++) await new Promise(r => setTimeout(r, 20));
   };
-  let offline = mode === "initial-offline" || mode === "cancel-then-reconnect";
+  let offline = ["initial-offline", "cancel-then-reconnect", "refused-upload"].includes(mode);
   const doc = {
     hidden: false,
     getElementById: element,
@@ -795,10 +795,15 @@ const mode = process.argv[2];
     }));
   } else {
     await wait(() => element("mode").textContent === "not connected");
-    if (mode === "cancel-then-reconnect") element("file").onclick();
+    if (mode === "cancel-then-reconnect" || mode === "refused-upload") element("file").onclick();
     const dropped = { mode: element("mode").textContent, picked: picked(), error: element("error").textContent };
     offline = false;
-    for (const fn of listeners.visibilitychange || []) fn();
+    if (mode === "refused-upload") {
+      element("file").files = [{ name: "notes.txt", type: "text/plain" }];
+      await element("file").onchange();
+    } else {
+      for (const fn of listeners.visibilitychange || []) fn();
+    }
     if (mode === "cancel-then-reconnect") {
       for (let i = 0; i < 25; i++) await new Promise(r => setTimeout(r, 20));
       element("file").oncancel();
@@ -841,6 +846,10 @@ def test_the_phone_page_recovers_from_network_loss_on_preview_and_visibility(tmp
             ["node", "-e", _PHONE_RECOVERY_RUNNER, srv.url, "cancel-then-reconnect"],
             capture_output=True, text=True, timeout=60, check=True,
         )
+        refused_out = subprocess.run(
+            ["node", "-e", _PHONE_RECOVERY_RUNNER, srv.url, "refused-upload"],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
         keep_fan_out = subprocess.run(
             ["node", "-e", _PHONE_RECOVERY_RUNNER, srv.url, "cancel-keeps-fan"],
             capture_output=True, text=True, timeout=60, check=True,
@@ -874,6 +883,7 @@ def test_the_phone_page_recovers_from_network_loss_on_preview_and_visibility(tmp
     }
     assert initial_res["recovered"] == recovered
     assert json.loads(cancel_out.stdout)["recovered"] == recovered
+    assert json.loads(refused_out.stdout)["recovered"] == {**recovered, "error": "File not added."}
 
     keep_fan = json.loads(keep_fan_out.stdout)
     assert keep_fan["picked"] == fan.serial
