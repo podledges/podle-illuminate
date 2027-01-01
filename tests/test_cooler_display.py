@@ -18,7 +18,7 @@ from podle.signals import SIGNALS
 from podle.themes import build_params, load_theme
 from podle.wireless import aio
 from podle.wireless.aio import pump_code_of
-from podle.wireless.cooler import MIN_CONTRAST, contrast_on_black, default_display, readable, text_colors
+from podle.wireless.cooler import contrast_on_black, default_display, readable, text_colors
 from podle.wireless.transport import DryRunTransport
 
 from conftest import PUMP_AND_STRIMERS, stub_encode
@@ -26,6 +26,7 @@ from test_serve import StubSignal
 from test_wireless_output import Clock, fake_registry
 
 ALL = {"cpu_temp": None, "cpu_load": 37.0, "gpu_temp": 61.0, "gpu_load": 82.0}
+WCAG_AA = 4.5
 PARAM = 18  # aio_param starts at this RF byte
 PUMP_PAGE, CPU_TEMP, CPU_LOAD, GPU_TEMP, GPU_LOAD, FAN = range(7, 13)  # its page switches
 
@@ -205,11 +206,17 @@ def palette_of(slug) -> dict:
     return build_params(theme, load_devices(), p.palette, p.params)["palette"]
 
 
+@pytest.mark.parametrize("color, ratio", [("#000000", 1.0), ("#FFFFFF", 21.0), ("#FF0000", 5.25), ("#0000FF", 2.44),
+                                          ("#808080", 5.32)])
+def test_contrast_matches_published_wcag_ratios_on_black(color, ratio):
+    assert contrast_on_black(hex_to_rgb(color)) == pytest.approx(ratio, abs=0.005)
+
+
 @pytest.mark.parametrize("slug", list_profiles())
 def test_every_shipped_profile_is_readable_on_black(slug):
     display = default_display(palette_of(slug))
     shown = (display.label_rgb, display.value_rgb, display.unit_rgb)
-    assert all(contrast_on_black(c) >= MIN_CONTRAST for c in shown), [rgb_to_hex(c) for c in shown]
+    assert all(contrast_on_black(c) >= WCAG_AA for c in shown), [rgb_to_hex(c) for c in shown]
     assert display.pump_code is None  # the composer's default, so a managed pump can use it too
     assert len(set(shown)) == 3
 
@@ -221,15 +228,15 @@ def test_neon_runner_uses_its_own_colours():
 @pytest.mark.parametrize("color", ["#000000", "#000001", "#0000FF", "#290215", "#1A0B4E", "#FF0000", "#808080", "#FFFFFF"])
 def test_any_colour_ends_up_readable(color):
     out = readable(hex_to_rgb(color))
-    assert contrast_on_black(out) >= MIN_CONTRAST and all(0 <= c <= 255 for c in out)
-    if contrast_on_black(hex_to_rgb(color)) >= MIN_CONTRAST:
+    assert contrast_on_black(out) >= WCAG_AA and all(0 <= c <= 255 for c in out)
+    if contrast_on_black(hex_to_rgb(color)) >= WCAG_AA:
         assert rgb_to_hex(out) == color  # left alone
 
 
 @pytest.mark.parametrize("names", [[], ["#FF9ED8"], ["#FF9ED8", "#FFFFFF"]])
 def test_short_palettes_still_give_three_colours(names):
     shown = text_colors([hex_to_rgb(c) for c in names])
-    assert len(shown) == 3 and all(contrast_on_black(c) >= MIN_CONTRAST for c in shown)
+    assert len(shown) == 3 and all(contrast_on_black(c) >= WCAG_AA for c in shown)
 
 
 def test_a_profile_switch_recolours_the_screen(rig):
@@ -237,7 +244,8 @@ def test_a_profile_switch_recolours_the_screen(rig):
     before = colors(r.periodic())
     r.ctl.switch("sakura")
     switched = blocks(r.transport)[-1]  # sent with the switch itself
-    assert colors(switched) == text_colors(palette_of("sakura").values()) != before
+    sakura = ((0xFF, 0x9E, 0xD8), (0xFF, 0xF1, 0xE6), (0x5C, 0xE1, 0xE6))
+    assert colors(switched) == sakura != before
     assert colors(r.periodic()) == colors(switched)
     assert codes(r.transport) == {90}
 
@@ -351,14 +359,19 @@ SERVE = ("serve", "neon-runner", "--dry-run", "--duration", "0.3")
 RUN = ("run", "neon-runner", "-o", "wireless", "--duration", "0.3")
 
 
-@pytest.mark.parametrize("argv", [SERVE, RUN])
-def test_a_plain_run_shows_the_screen_and_says_it_holds_the_pump(command, argv, capsys):
+SENDING = [("serve", "neon-runner", "--duration", "0.3"), (*RUN, "--send")]
+
+
+@pytest.mark.parametrize("argv, sending", [(SERVE, False), (RUN, False), *((argv, True) for argv in SENDING)])
+def test_a_plain_run_shows_the_screen_and_says_what_happens_to_the_pump(command, argv, sending, capsys):
     transport, sensors = command(*argv)
     assert blocks(transport) and codes(transport) == {90}
     assert all(b[:4] == bytes([0, 37, 61, 82]) for b in blocks(transport))
     assert sensors.started == 1 and sensors.stopped >= 1
     said = capsys.readouterr().out
-    assert "pump held at about 3000 rpm" in said and "page left out: CPU temperature unavailable" in said
+    assert ("pump held at about 3000 rpm" in said) == sending
+    assert ("a real run would show live readings" in said and "hold the pump at about 3000 rpm" in said) != sending
+    assert "page left out: CPU temperature unavailable" in said
 
 
 @pytest.mark.parametrize("argv", [SERVE, RUN])
@@ -366,7 +379,7 @@ def test_no_lcd_reads_nothing_and_sends_nothing(command, argv, capsys):
     transport, sensors = command(*argv, "--no-lcd")
     assert blocks(transport) == []
     assert sensors is None or sensors.started == 0
-    assert "pump held" not in capsys.readouterr().out
+    assert "pump screen" not in capsys.readouterr().out
 
 
 def test_the_usb_screens_share_the_one_reader(command, monkeypatch):

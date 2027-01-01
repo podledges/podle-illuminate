@@ -174,6 +174,8 @@ Rendering and framing reuse one canvas, one JPEG buffer and one transfer buffer 
 While a real run drives the pump, the CPU cooler's screen shows its built-in design with live readings, one page every 2 seconds: CPU load, GPU load, GPU temperature, and the water temperature the pump measures itself.
 It goes over the RF dongle with the lights, so it needs no USB cable and no `--screens`.
 Code: `src/podle/wireless/cooler.py`.
+Neither this display nor the 3000 rpm pump hold that comes with it has been verified on the real cooler yet.
+A USB Photo (below) and these live readings on the cooler at the same time are untested, and which one shows is unknown.
 
 - The label, number and unit take their colours from the running profile's palette, and follow a profile switch or a live colour change.
   The number gets the brightest colour; a colour too dark to read on black is brightened in its own hue.

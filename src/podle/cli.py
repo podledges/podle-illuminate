@@ -42,7 +42,9 @@ def _pump_screen_lines(wireless, sensors) -> list[str]:
         return []
     speed = "about 3000 rpm" if code == DEFAULT_PUMP_CODE else f"code {code}"
     shows = "the profile's [lcd]" if wireless.lcd_cfg else "live readings in the profile's colours"
-    lines = [f"  pump screen -> {shows}; pump held at {speed} (--no-lcd leaves both alone)"]
+    does = (f"{shows}; pump held at {speed}" if wireless.send_for_real
+            else f"dry run, nothing sent; a real run would show {shows} and hold the pump at {speed}")
+    lines = [f"  pump screen -> {does} (--no-lcd leaves both alone)"]
     if not wireless.lcd_cfg and sensors is not None:
         lines += [f"  pump screen -> page left out: {note}" for note in sensors.notes]
     return lines
