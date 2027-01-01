@@ -191,6 +191,10 @@ public partial class Shell : Window
         else if (session.Has("running"))
         {
             navigating = true;
+            // Give the native child a visible layout before navigation. An initially
+            // hidden WebView2 may complete navigation without ever painting a frame.
+            Site.Visibility = Visibility.Visible;
+            Site.UpdateLayout();
             Site.Source = new Uri(session.Url);
         }
         else if (session.Has("starting")) State("Starting the lights…", "Applying your saved profile before opening the controls.");
