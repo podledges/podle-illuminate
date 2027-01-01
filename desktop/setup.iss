@@ -21,10 +21,16 @@ RestartApplications=no
 
 [Files]
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
-; New users only. Never overwrite, merge into or remove a checkout or an existing data folder.
-Source: "..\devices.toml"; DestDir: "{code:DataHome}"; Flags: onlyifdoesntexist uninsneveruninstall; Check: SeedData
-Source: "..\apps.toml"; DestDir: "{code:DataHome}"; Flags: onlyifdoesntexist uninsneveruninstall; Check: SeedData
-Source: "..\profiles\*.toml"; DestDir: "{code:DataHome}\profiles"; Flags: onlyifdoesntexist uninsneveruninstall; Check: SeedData
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\src"
+Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\scripts"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\src"
+Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\scripts"
 
 [Registry]
 Root: HKCU; Subkey: "Software\PodleIlluminate"; ValueType: string; ValueName: "DataHome"; ValueData: "{code:DataHome}"
@@ -35,29 +41,22 @@ Name: "{userprograms}\PodleIlluminate"; Filename: "{app}\PodleIlluminate.exe"; A
 [Code]
 var
   Home: String;
-  Seed: Boolean;
 
 function DataHome(Param: String): String;
 begin
   Result := Home;
 end;
 
-function SeedData(): Boolean;
-begin
-  Result := Seed;
-end;
-
 function InitializeSetup(): Boolean;
 begin
-  Result := True;
   if not RegQueryStringValue(HKCU, 'Software\PodleIlluminate', 'DataHome', Home) then begin
     Home := ExpandConstant('{userdocs}\projects\PodleIlluminate');
     if not DirExists(Home) then Home := ExpandConstant('{%USERPROFILE}\Documents\projects\PodleIlluminate');
-    if not DirExists(Home) then begin
-      Home := ExpandConstant('{localappdata}\PodleIlluminate\data');
-      Seed := not DirExists(Home);
-    end;
   end;
+  Result := DirExists(Home);
+  if not Result then
+    SuppressibleMsgBox('Setup could not find your PodleIlluminate folder at ' + Home + '. Put it there and run setup again. Nothing changed.',
+      mbCriticalError, MB_OK, IDOK);
 end;
 
 function AppClosed(): Boolean;

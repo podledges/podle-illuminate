@@ -125,7 +125,8 @@ class DryRunTransport:
 
 
 def running_lconnect_processes() -> list[str]:
-    out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, check=False).stdout
+    out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, check=False,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     names = {line.split('","')[0].strip('"').removesuffix(".exe") for line in out.splitlines() if line}
     return sorted(n for n in names if n in LCONNECT_PROCESSES)
 

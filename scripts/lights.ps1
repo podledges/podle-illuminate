@@ -29,7 +29,6 @@ param(
     # Private per-run channel from the Windows app. Its runtime ships next to these scripts.
     [string]$DesktopChannel,
     [int]$DesktopPid,
-    [ValidateRange(1, 65535)][int]$Port = 8877,
     # Where the bindings come from: L-Connect's live file, or our snapshot (`illuminate inventory
     # import`), which keeps working when L-Connect deletes its file (docs/inventory.md).
     [ValidateSet("lconnect", "snapshot")]
@@ -44,9 +43,6 @@ if ($DesktopChannel) {
     $illuminate = Join-Path $root 'runtime\illuminate.exe'
     $NoBrowser = $true
     $stopRequest = Join-Path $DesktopChannel 'stop'
-    if (-not $Name -and -not (Test-Path -LiteralPath (Join-Path $env:PODLE_HOME 'state\launch.json'))) {
-        $Name = 'sakura'
-    }
 }
 $handoffTimeoutS = 120
 $restoreTimeoutS = 60
@@ -139,8 +135,8 @@ function Start-Serve {
     if ($DryRun) { $serveArgs += "--dry-run" }
     if (-not $NoBrowser) { $serveArgs += "--open" }
     if ($Screens) { $serveArgs += @("--screens", "--phone") }
-    if ($Port -ne 8877) { $serveArgs += @('--port', $Port) }
     if ($DesktopChannel) {
+        if ($DryRun) { $serveArgs += @('--port', 18877) }
         $siteReady = Join-Path $DesktopChannel 'running'
         $serveArgs += @('--ready-file', "`"$siteReady`"", '--stop-file', "`"$stopRequest`"")
         return Start-DesktopProcess $serveArgs
@@ -223,7 +219,6 @@ try {
     # Check exactly the launcher that will own the outputs, without taking the dongle or changing state.
     $check = @("check-launch", "--root", $root, "--host", $BindAddress, "--registry", $Registry)
     if ($Name) { $check += $Name }
-    if ($Port -ne 8877) { $check += @('--port', $Port) }
     if ($DesktopChannel) {
         $check[2] = "`"$root`""
         $check += @('--data-root', "`"$env:PODLE_HOME`"")

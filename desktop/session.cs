@@ -10,10 +10,14 @@ namespace PodleIlluminate;
 
 internal static class Instance
 {
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
     public static EventWaitHandle Acquire(string id)
     {
         var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + id + ".Open", out bool first);
         if (first) return signal;
+        AllowSetForegroundWindow(-1);
         signal.Set();
         signal.Dispose();
         return null;
@@ -96,7 +100,7 @@ internal sealed class Session : IDisposable
             FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
             Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden " +
                 $"-File \"{root}scripts\\lights.ps1\" -NoBrowser -DesktopChannel \"{channel}\" " +
-                $"-DesktopPid {Process.GetCurrentProcess().Id}" + (DryRun ? " -DryRun -Port 18877" : ""),
+                $"-DesktopPid {Process.GetCurrentProcess().Id}" + (DryRun ? " -DryRun" : ""),
             WorkingDirectory = root, CreateNoWindow = true, UseShellExecute = false,
             RedirectStandardOutput = true, RedirectStandardError = true
         };
@@ -125,7 +129,7 @@ internal sealed class Session : IDisposable
         if (Finished) return;
         RequestStop();
         if (!launcher.WaitForExit(1200)) EndServer();
-        if (!launcher.WaitForExit(8000) || !Clean) Log("Session ending without confirmed handback. Check L-Connect.");
+        if (!launcher.WaitForExit(70000) || !Clean) Log("Session ending without confirmed handback. Check L-Connect.");
     }
 
     public void Dispose()

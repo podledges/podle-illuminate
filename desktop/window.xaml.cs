@@ -22,6 +22,10 @@ public partial class Shell : Window
     private static extern int DwmSetWindowAttribute(IntPtr window, int key, ref int value, int size);
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
+    [DllImport("user32.dll")]
+    private static extern bool ShutdownBlockReasonDestroy(IntPtr window);
 
     private readonly Session session;
     private readonly Forms.NotifyIcon tray;
@@ -97,12 +101,16 @@ public partial class Shell : Window
             Site.NavigationStarting += (_, args) => args.Cancel = !args.Uri.StartsWith(session.Url, StringComparison.Ordinal);
             Site.NavigationCompleted += (_, args) => {
                 if (stopping.IsRunning || handingBack || failed || exiting) return;
-                if (!args.IsSuccess) { SiteFailed(); return; }
+                if (!args.IsSuccess)
+                {
+                    if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled) SiteFailed();
+                    return;
+                }
                 if (!notice) Title = tray.Text = "PodleIlluminate - " + (session.DryRun ? "Dry run" : "Running");
             };
             Site.CoreWebView2.ProcessFailed += (_, args) => {
-                if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or
-                    CoreWebView2ProcessFailedKind.RenderProcessExited) SiteFailed();
+                if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) SiteFailed();
+                else if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited) Site.CoreWebView2.Reload();
             };
         }
         catch (Exception error)
@@ -265,7 +273,10 @@ public partial class Shell : Window
     internal void EndSession()
     {
         exiting = true;
-        session.EndSession();
+        var handle = new WindowInteropHelper(this).Handle;
+        ShutdownBlockReasonCreate(handle, "Handing the lights back to L-Connect");
+        try { session.EndSession(); }
+        finally { ShutdownBlockReasonDestroy(handle); }
     }
 
     private void Exit()

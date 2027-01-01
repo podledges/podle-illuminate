@@ -1,5 +1,6 @@
 """Drive the Windows job, packaged interpreter and real handoff scripts with isolated fakes."""
 
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -50,6 +51,7 @@ function Start-Service {
     }
     Add-Content (Join-Path $env:PODLE_HOME 'events') "start $Name"
     if ($env:FAKE_CASE -eq 'unconfirmed') { Write-Error 'fake service failed' }
+    if ($env:FAKE_CASE -eq 'slow-shutdown') { [Threading.Thread]::Sleep(6000) }
 }
 function Get-Process { [CmdletBinding()]param([Parameter(Position=0)]$Name,$Id)
     if ($Id) { Microsoft.PowerShell.Management\Get-Process -Id $Id -ErrorAction SilentlyContinue }
@@ -83,6 +85,11 @@ def unelevated(source):
              '        [Security.Principal.WindowsBuiltInRole]::Administrator)')
     assert source.count(guard) == 1
     return source.replace(guard, '$false')
+
+
+def hosted_runner():
+    return (os.environ.get('GITHUB_ACTIONS') == 'true' and
+            os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted')
 
 
 def wait_for(file, timeout=15):
@@ -132,8 +139,7 @@ def test_packaged_dry_run(package, tmp_path, window):
     from podle.config import home
     from podle.launch import LaunchStore
 
-    if window and not (os.environ.get('GITHUB_ACTIONS') == 'true' and
-                       os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'):
+    if window and not hosted_runner():
         pytest.skip('first paint requires a disposable interactive Windows runner')
     app = Path(os.environ['PODLE_TEST_BUILD']) / 'app'
     sandbox = tmp_path / 'preview'
@@ -147,8 +153,8 @@ def test_packaged_dry_run(package, tmp_path, window):
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
     source = unelevated((app / 'scripts/lights.ps1').read_text())
-    anchor = '$ErrorActionPreference = "Stop"'
-    (sandbox / 'scripts/lights.ps1').write_text(source.replace(anchor, anchor + f'\n$Port = {port}'))
+    assert source.count('18877') == 1
+    (sandbox / 'scripts/lights.ps1').write_text(source.replace('18877', str(port)))
     (sandbox / 'src/podle/wireless/yuz.py').write_text('def encode(raw): return b"fake"\n')
     data = home()
     shutil.copytree(ROOT / 'tests/fixtures/lconnect-2026-12-15', data / 'fixture')
@@ -168,6 +174,9 @@ def test_packaged_dry_run(package, tmp_path, window):
         subprocess.run(['dotnet', 'publish', project / 'illuminate.csproj', '-c', 'Release',
                         '--artifacts-path', tmp_path / 'obj', '-o', sandbox], check=True)
         command = [sandbox / 'PodleIlluminate.exe', '--dry-run', data]
+        # The window refuses this off-site navigation, which WebView2 reports as a failed one.
+        with (sandbox / 'src/podle/web/index.html').open('a', encoding='utf-8') as page:
+            page.write("<script>setTimeout(() => { location.href = 'https://example.invalid/' }, 1000)</script>")
     app_process = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         deadline = time.monotonic() + 25
@@ -182,6 +191,10 @@ def test_packaged_dry_run(package, tmp_path, window):
         if window:
             assert_first_paint(app_process)
             [channel] = (data / 'desktop/runs').iterdir()
+            assert_still_running(app_process, channel)
+            kill_renderers(app_process)
+            assert_still_running(app_process, channel)
+            assert_first_paint(app_process)
             (channel / 'stop').touch()
         else:
             (data / 'quit').touch()
@@ -191,6 +204,67 @@ def test_packaged_dry_run(package, tmp_path, window):
         if app_process.poll() is None:
             app_process.kill()
             app_process.wait(timeout=5)
+
+
+def assert_still_running(process, channel):
+    time.sleep(4)
+    assert process.poll() is None and not (channel / 'stop').exists()
+
+
+def kill_renderers(process):
+    import psutil
+
+    killed = 0
+    for child in psutil.Process(process.pid).children(recursive=True):
+        with contextlib.suppress(psutil.NoSuchProcess):
+            if '--type=renderer' in child.cmdline():
+                child.kill()
+                killed += 1
+    assert killed
+
+
+def test_installer_replaces_code_and_leaves_data_alone(tmp_path):
+    """Installs for real, so only on a disposable hosted runner."""
+    if not (os.environ.get('PODLE_TEST_BUILD') and hosted_runner()):
+        pytest.skip('installing requires a disposable Windows runner')
+    import winreg
+
+    setup = Path(os.environ['PODLE_TEST_BUILD']) / 'podle-illuminate-setup.exe'
+    app, data = tmp_path / 'app', tmp_path / 'data'
+    quiet = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART']
+    install = [setup, *quiet, f'/DIR={app}']
+    key = r'Software\PodleIlluminate'
+
+    assert subprocess.run(install, timeout=120).returncode != 0
+    assert not app.exists()
+    with pytest.raises(FileNotFoundError):
+        winreg.OpenKey(winreg.HKEY_CURRENT_USER, key)
+
+    data.mkdir()
+    (data / 'devices.toml').write_text('mine')
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as handle:
+        winreg.SetValueEx(handle, 'DataHome', 0, winreg.REG_SZ, str(data))
+    try:
+        subprocess.run(install, check=True, timeout=120)
+        stale = [app / 'src/podle/themes/retired.py', app / 'runtime/packages/retired.py', app / 'scripts/retired.ps1']
+        for file in stale:
+            file.write_text('')
+        subprocess.run(install, check=True, timeout=120)
+        assert not any(file.exists() for file in stale)
+        assert (app / 'src/podle/themes').is_dir()
+
+        cache = app / 'src/podle/__pycache__'
+        cache.mkdir()
+        (cache / 'runtime.pyc').write_bytes(b'')
+        subprocess.run([app / 'unins000.exe', *quiet], check=True, timeout=120)
+        deadline = time.monotonic() + 30
+        while app.exists():
+            assert time.monotonic() < deadline
+            time.sleep(.2)
+        assert [file.name for file in data.iterdir()] == ['devices.toml']
+        assert (data / 'devices.toml').read_text() == 'mine'
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
 
 
 def assert_first_paint(process):
@@ -218,7 +292,7 @@ def assert_first_paint(process):
 
 
 @pytest.mark.parametrize('case', ['quit', 'kill-app', 'kill-server', 'declined', 'second', 'owned',
-                                  'unconfirmed', 'shutdown', 'hung', 'dongle', 'port'])
+                                  'unconfirmed', 'shutdown', 'slow-shutdown', 'hung', 'dongle', 'port'])
 def test_desktop_lifecycle(package, tmp_path, case):
     import psutil
 
@@ -252,8 +326,8 @@ def test_desktop_lifecycle(package, tmp_path, case):
         elif case == 'kill-server':
             server.kill()
         else:
-            (home / ('shutdown' if case in {'shutdown', 'hung'} else 'quit')).touch()
-        output = app.communicate(timeout=20)[0]
+            (home / ('shutdown' if case in {'shutdown', 'slow-shutdown', 'hung'} else 'quit')).touch()
+        output = app.communicate(timeout=30)[0]
         server.wait(timeout=8)
         if case != 'kill-app':
             assert ('unconfirmed' if case == 'unconfirmed' else 'restored') in output

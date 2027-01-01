@@ -2,6 +2,7 @@
 
 Download the `podle-illuminate-windows-x64` artifact from the Actions run, extract it and double-click `podle-illuminate-setup.exe`.
 Setup installs for the current user only, without admin or an automatic launch.
+An upgrade replaces the app's own `src`, `runtime` and `scripts` folders; it never touches your data folder.
 Use 64-bit Windows 11 with Microsoft Edge WebView2 Runtime and L-Connect 3 installed.
 The app includes its own Python runtime and the existing control site.
 
@@ -28,8 +29,9 @@ See [cooling](cooling.md).
 
 Setup remembers the existing `Documents/projects/PodleIlluminate` folder in `HKCU/Software/PodleIlluminate` (`DataHome`).
 It reads the profiles, devices and state in place, including pictures and `state/launch.json`; it does not update the checkout or use its Python environment.
-Without a checkout, setup seeds a new `%LOCALAPPDATA%/PodleIlluminate/data` folder once.
-If there is no launch record yet, the first desktop launch chooses Sakura; damaged records and missing saved profiles are not silently replaced.
+If setup cannot find that folder, it stops with a message and changes nothing.
+The app resumes your last confirmed profile and never chooses one for you.
+On a PC with no launch record yet, run `./scripts/lights.ps1 sakura` from the checkout once first.
 The app uses the normal live registry and `127.0.0.1:8877` only, without the optional phone server.
 It does not install or change [sign-in startup](startup.md).
 
@@ -54,11 +56,12 @@ The bundled `illuminate.exe` is the windowless interpreter itself, not a shim wi
 It must join the window’s kill-on-close job before it can import the server.
 The launcher and elevated helper remain outside this job, so even a killed window leaves the helper watching the actual server PID through restoration.
 On sign-out or shutdown the window requests a graceful stop before normal-priority processes exit, closes the job if needed and waits for handback.
+It registers a shutdown block reason while it waits, so Windows does not end an app hidden in the tray after five seconds.
 Power loss or a forced Windows shutdown can interrupt restoration; check L-Connect on the next sign-in.
 
 ### Manual checklist
 
-- Copy `devices.toml`, `apps.toml` and `profiles/` to a new test folder and copy `tests/fixtures/lconnect-2026-12-15/` there as `fixture/`.
+- Copy `devices.toml`, `apps.toml`, `profiles/` and `state/launch.json` to a new test folder and copy `tests/fixtures/lconnect-2026-12-15/` there as `fixture/`.
 - Run `& "$build/app/PodleIlluminate.exe" --dry-run <test-folder>` as a normal user.
   This uses `127.0.0.1:18877`, the fixture registry and the local compression DLL, not the dongle, services or live profile state.
 - Check the taskbar icon and window at 100% and 150%, close to tray, launch again and verify one window, then try **Open log** and **Quit**.
