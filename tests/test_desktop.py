@@ -41,15 +41,17 @@ def test_ready_only_after_successful_launch(tmp_path):
 
 
 HELPER = r'''
+# The test polls this log while it grows, and Add-Content locks readers out. AppendAllText lets them in.
+function Write-FakeEvent($entry) { [IO.File]::AppendAllText((Join-Path $env:PODLE_HOME 'events'), "$entry`n") }
 function Get-Service { [CmdletBinding()]param($Name) @{ Status='Running' } }
-function Stop-Service { param($Name) Add-Content (Join-Path $env:PODLE_HOME 'events') "stop $Name" }
+function Stop-Service { param($Name) Write-FakeEvent "stop $Name" }
 function Start-Service {
     [CmdletBinding()]param($Name)
     $server = Join-Path $env:PODLE_HOME 'server'
     if ((Test-Path $server) -and ([Diagnostics.Process]::GetProcesses().Id -contains [int](Get-Content $server))) {
-        Add-Content (Join-Path $env:PODLE_HOME 'events') 'unsafe overlap'
+        Write-FakeEvent 'unsafe overlap'
     }
-    Add-Content (Join-Path $env:PODLE_HOME 'events') "start $Name"
+    Write-FakeEvent "start $Name"
     if ($env:FAKE_CASE -eq 'unconfirmed') { Write-Error 'fake service failed' }
     if ($env:FAKE_CASE -eq 'slow-shutdown') { [Threading.Thread]::Sleep(6000) }
 }

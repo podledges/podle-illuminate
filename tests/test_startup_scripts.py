@@ -79,8 +79,9 @@ STUBS = r"""
 $root = $env:PODLE_TEST_ROOT
 $scripts = Join-Path $root 'scripts'
 $events = Join-Path $root 'test-events'
-# The log records what ran, including under -WhatIf, which would otherwise suppress Add-Content.
-function Event([string]$entry) { Add-Content -LiteralPath $events -Value $entry -Encoding utf8 -WhatIf:$false }
+# The log records what ran, including under -WhatIf. Tests poll it while it grows, and Windows PowerShell's
+# Add-Content locks readers out. AppendAllText lets them in.
+function Event([string]$entry) { [IO.File]::AppendAllText($events, "$entry`n") }
 function Fake-Identity { @{Name='desktop\ayden'; User=@{Value='S-1-fake'}} }
 function Resolve-Sid($name) { if ($name -eq 'desktop\ayden') { 'S-1-fake' } else { 'S-1-other' } }
 function Invoke-Illuminate {
