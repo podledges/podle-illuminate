@@ -91,7 +91,9 @@ class AioSettings:
             check_pump_code(self.pump_code)
 
 
-DISPLAY_PRESET = AioSettings()  # design 0, white, 100 brightness, 2 s: what a managed pump shows without [lcd]
+# Design 0, white, 100 brightness, 2 s. The default cooler screen (`cooler.py`) recolours it; a managed pump with
+# no display intent at all shows it as it is.
+DISPLAY_PRESET = AioSettings()
 
 
 def aio_param(s: AioSettings, pump_code: int, cpu_temp=0.0, cpu_load=0.0, gpu_temp=0.0, gpu_load=0.0, fan_rpm=0) -> bytes:

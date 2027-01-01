@@ -23,7 +23,7 @@ The independent task may wait for UAC consent for the L-Connect helper only; Win
 Declining ends this run without touching L-Connect or retrying.
 
 **L-Connect fan and pump curves are paused for the duration of a real session.**
-Illuminate does not replace them; see [cooling](cooling.md).
+Illuminate does not replace them: it holds the pump at about 3000 rpm and leaves the fan speeds alone; see [cooling](cooling.md).
 
 ## Optional Home Assistant access
 

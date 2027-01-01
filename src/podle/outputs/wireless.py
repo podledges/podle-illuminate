@@ -17,7 +17,8 @@ every engine frame, this output:
 
 Confirmed profile switches settle on the caller thread, render on the engine thread, then compress and upload on the caller thread before the controller commits the profile.
 LCD blocks, which carry the pump speed, go out between two devices of a loop and never wait for all of it.
-With `lcd` settings it also sends the HydroShift LCD block every `lcd_interval` seconds.
+With `lcd` settings it also sends the HydroShift LCD block every `lcd_interval` seconds. Without any, but with
+`readings` (`podle.screens.sensors.Sensors.read`), it sends the default screen of `podle.wireless.cooler`.
 That block also sets the pump speed, so it is only ever built by the pump's `AioComposer`, at the
 moment it is written: see `podle.wireless.aio` for its single-owner and conflict rules.
 While cooling manages the pump, only `write_cooling` sends that block: startup, profile switches, refreshes and the
@@ -43,7 +44,8 @@ from podle.config import Device
 from podle.loop import LoopBuffer, fit_to_loop
 from podle.reactivity import beat_shape, speech_shape
 from podle.wireless import registry
-from podle.wireless.aio import AioComposer, AioRoute, AioSettings, PumpConflict
+from podle.wireless.aio import DEFAULT_PUMP_CODE, AioComposer, AioRoute, AioSettings, PumpConflict
+from podle.wireless.cooler import READINGS as LCD_SLOTS, default_display, with_readings
 from podle.wireless.dongle_lock import DongleLock
 from podle.wireless.effect import Effect, fit_loop
 from podle.wireless.packets import EffectHeader, new_effect_index, parse_mac, upload_plan
@@ -62,7 +64,6 @@ ENCODERS = 3  # compressing takes longer than sending; the codec runs outside th
 LCD_CHECK_S = 0.1  # how often a waiting LCD block is looked for meanwhile
 
 COOLING = "cooling"  # the pump owner while a run manages cooling
-LCD_SLOTS = ("cpu_temp", "cpu_load", "gpu_temp", "gpu_load")
 
 
 def _lcd_fans(flags: tuple[bool, ...]) -> str:
@@ -125,7 +126,7 @@ class _Retarget:
     buf: LoopBuffer
     pump: Device | None
     lcd: AioSettings | None
-    lcd_slots: dict
+    lcd_slots: dict | None
     lcd_cfg: dict | None
     targets: list[str] | None
     rf_devices: dict
@@ -147,7 +148,7 @@ class _RenderedRetarget:
     interval: float
     loops: dict[str, np.ndarray]
     bpm: float
-    lcd: tuple[Device, AioSettings | None, dict] | None
+    lcd: tuple[Device, AioSettings | None, dict | None] | None
 
 
 class WirelessOutput:
@@ -170,6 +171,7 @@ class WirelessOutput:
         lcd: dict | None = None,
         lcd_interval: float = 1.0,
         leave_pump: bool = False,
+        readings: Callable[[], dict] | None = None,
         watch: tuple[str, ...] = ("level",),
         rf_devices: dict[str, registry.RfDevice] | None = None,
         registry_source: registry.RegistrySource | None = None,
@@ -199,9 +201,10 @@ class WirelessOutput:
         # promise: no block at all, and no managed pump either.
         pump_dev = next((d for d in self._all_devices if d.kind == "pump"), None)
         self.aio = AioComposer(parse_mac(pump_dev.mac), leave_pump=leave_pump) if pump_dev else None
+        self._live_readings = None if leave_pump else readings  # non-blocking; turns the default screen on
         self.lcd_cfg = lcd
-        self.lcd = self._display(lcd, targets, self.pump)
-        self.lcd_slots = {k: (lcd or {}).get(k) for k in LCD_SLOTS}
+        self.lcd = self._display(lcd, params, targets, self.pump)
+        self.lcd_slots = self._slots(lcd)
         self.lcd_interval = lcd_interval
 
         self.signals: dict = {}
@@ -288,7 +291,7 @@ class WirelessOutput:
             raise ValueError("wireless beats and frames_per_beat must be positive")
         pump = next((d for d in devices if d.kind == "pump"), None)
         # A managed pump must keep getting its block; one L-Connect no longer has bound can't anyway.
-        display = self._display(lcd, targets, pump)
+        display = self._display(lcd, params, targets, pump)
         if self.pump_owner is not None and not self._pump_targeted(targets):
             raise PumpConflict(
                 f"wireless retarget would stop sending the pump speed {self.pump_owner!r} manages; keep the pump targeted"
@@ -304,7 +307,7 @@ class WirelessOutput:
             buf=LoopBuffer(devices, frames=next_beats * next_frames, interval=0.1),
             pump=pump,
             lcd=display,
-            lcd_slots={k: (lcd or {}).get(k) for k in LCD_SLOTS},
+            lcd_slots=self._slots(lcd),
             lcd_cfg=lcd,
             targets=list(targets) if targets is not None else None,
             rf_devices=rf_devices,
@@ -486,12 +489,12 @@ class WirelessOutput:
 
     def update_render(self, theme, render: Callable, params: dict, lcd: dict | None = None) -> None:
         """Refresh rendering settings without changing the selected devices or loop buffer."""
-        display = self._display(lcd, self.targets, self.pump)
+        display = self._display(lcd, params, self.targets, self.pump)
         self.theme, self.params = theme, params
         self._looper.render = render
         self.lcd_cfg = lcd
         self.lcd = display
-        self.lcd_slots = {k: (lcd or {}).get(k) for k in LCD_SLOTS}
+        self.lcd_slots = self._slots(lcd)
         self._tempo_key = None
         self._settle_until = self._clock() + self.settle_s
 
@@ -698,6 +701,13 @@ class WirelessOutput:
         """Who manages the pump speed, or None while a profile's [lcd] pump_code decides it."""
         return self.aio.owner if self.aio is not None else None
 
+    @property
+    def display_pump_code(self) -> int | None:
+        """The pump speed the screen updates hold, or None while they send none or cooling owns it."""
+        if self.pump is None or self.lcd is None or self.pump_owner is not None:
+            return None
+        return DEFAULT_PUMP_CODE if self.lcd.pump_code is None else self.lcd.pump_code
+
     def manage_pump(self, owner: str) -> None:
         """Make `owner` the only source of pump speed (full speed until it asks otherwise).
 
@@ -748,15 +758,26 @@ class WirelessOutput:
         wanted = set(targets or ())
         return any(d.kind == "pump" and (not wanted or d.selectors() & wanted) for d in self._all_devices)
 
-    def _display(self, lcd: dict | None, targets: list[str] | None, pump: Device | None) -> AioSettings | None:
-        """The [lcd] intent, checked whenever the pump is targeted, even while it can't be driven now."""
-        if not lcd or not self._pump_targeted(targets):
+    def _display(
+        self, lcd: dict | None, params: dict, targets: list[str] | None, pump: Device | None
+    ) -> AioSettings | None:
+        """The [lcd] intent, or the default screen without one: None when this run sends neither.
+
+        Checked whenever the pump is targeted, even while it can't be driven now.
+        """
+        if not self._pump_targeted(targets) or not (lcd or self._live_readings):
             return None
-        display = self._lcd_settings(lcd)
+        display = self._lcd_settings(lcd) if lcd else default_display(params.get("palette", {}))
         self.aio.check_display(display)
         return display if pump is not None else None
 
-    def _lcd_job(self, pump: Device | None, display: AioSettings | None, slots: dict, signals: dict):
+    def _slots(self, lcd: dict | None) -> dict | None:
+        """Which signal drives each [lcd] number, or None for the default screen's live PC readings."""
+        if not lcd and self._live_readings is not None:
+            return None
+        return {k: (lcd or {}).get(k) for k in LCD_SLOTS}
+
+    def _lcd_job(self, pump: Device | None, display: AioSettings | None, slots: dict | None, signals: dict):
         """What lighting's next LCD block is made of: (pump, display intent, readings), or None for no block.
 
         The block itself is composed only when it is written. A managed pump's block is never lighting's to send.
@@ -766,7 +787,10 @@ class WirelessOutput:
         return pump, display, self._lcd_readings(slots, signals)
 
     @staticmethod
-    def _lcd_readings(slots: dict, signals: dict) -> dict:
+    def _lcd_readings(slots: dict | None, signals: dict) -> dict | None:
+        """The signal-driven numbers. None: the PC's readings, which `_write_lcd` takes at the last moment."""
+        if slots is None:
+            return None
         vals = {}
         for slot, src in slots.items():
             if not src:
@@ -834,7 +858,7 @@ class WirelessOutput:
         interval_s: float,
         loops: dict[str, np.ndarray],
         *,
-        lcd: tuple[Device, AioSettings | None, dict] | None = None,
+        lcd: tuple[Device, AioSettings | None, dict | None] | None = None,
         confirmed_switch: bool = False,
         between: Callable[[], None] | None = None,
     ) -> None:
@@ -882,9 +906,11 @@ class WirelessOutput:
         now = time.perf_counter()
         self.stats.last_upload_ms, self.stats.last_send_ms = (now - start) * 1000.0, (now - sending) * 1000.0
 
-    def _write_lcd(self, rf: dict, job: tuple[Device, AioSettings | None, dict]) -> None:
+    def _write_lcd(self, rf: dict, job: tuple[Device, AioSettings | None, dict | None]) -> None:
         """Compose the pump's block now, from the latest pump request, and write it."""
         pump, display, readings = job
+        if readings is None:
+            display, readings = with_readings(display, self._live_readings())
         r = rf[pump.name]
         route = AioRoute(parse_mac(r.mac), parse_mac(r.master_mac), r.rx_type, r.channel)
         block = self.aio.compose(display, route, **readings)

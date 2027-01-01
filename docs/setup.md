@@ -43,6 +43,7 @@ illuminate run sakura -o wireless                   # dry run: validates packets
 illuminate run sakura -o wireless -o preview --send # real lights + browser preview
 illuminate run sakura -o wireless --send --no-lcd   # never touch the pump screen or pump speed
 ```
+A real run that drives the pump also shows live readings on the cooler screen, which holds the pump at about 3000 rpm (`docs/screens.md`, `docs/cooling.md`).
 
 ## Check the PC and the device inventory
 `illuminate doctor` is a read-only health check, safe while L-Connect is running: which devices L-Connect has bound, the slot and speed-limit evidence, `devices.toml` drift, the DLLs the wireless output needs, and who owns the devices right now.
@@ -89,7 +90,7 @@ Use `--preview-only` for the site without wireless validation or output; it touc
 Use `--dry-run` to validate every wireless packet without sending anything.
 `illuminate check-dongle` answers whether there is an RF sender to drive at all, exit 0 with the count or 1 with the reason; counting claims nothing, so it answers the same while L-Connect still owns the dongle, which is why `.\scripts\lights.ps1` asks it before taking anything down.
 Preview-only switches are instant; with wireless enabled, the preview and active label wait for the confirmed loop upload.
-`--cooling-replay demo` (or a trace file) shows the offline cooling policy replaying a trace in the site's Cooling panel; it is display only and L-Connect still drives the fans and pump (`docs/cooling.md`).
+`--cooling-replay demo` (or a trace file) shows the offline cooling policy replaying a trace in the site's Cooling panel; it is display only and controls no fan or pump (`docs/cooling.md`).
 `--dry-run --cooling fixed-full --fan-reference <captures>` steps the policy live against a simulated receiver and records the commands it would send.
 Nothing is sent, and a real run is refused (`docs/cooling.md`).
 
@@ -112,7 +113,8 @@ Ctrl+C is enough; killing the server or the window outright still brings L-Conne
 Only its L-Connect helper is elevated, and that helper never runs the server: the site and its API stay unprivileged in the window you started, whatever `-Host` you pass.
 Start it from an elevated window and it refuses rather than serving the site as administrator.
 It resumes the last confirmed profile and opens the site; `-NoBrowser` leaves the browser alone, and `-DryRun` skips the handoff entirely.
-L-Connect fan and pump curves are paused throughout a real session; Illuminate does not replace them.
+L-Connect fan and pump curves are paused throughout a real session.
+Illuminate does not replace them: it holds the pump at about 3000 rpm and leaves the fan speeds alone.
 For delayed sign-in launch, safe stop and rollback, see [Windows startup](startup.md).
 ```powershell
 .\scripts\lights.ps1                                             # last confirmed profile

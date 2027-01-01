@@ -8,7 +8,7 @@ Code: `src/podle/outputs/tl_lcd.py` (transport and workers) and `src/podle/scree
 ## Setup
 
 ```bash
-pip install -e ".[screens]"     # Pillow draws the cards, psutil reads CPU load, PyAV decodes MP4 and MOV
+pip install -e ".[screens]"     # Pillow draws the cards, PyAV decodes MP4 and MOV
 ```
 
 Each screen is listed by USB serial in `devices.toml` under `[[screen]]`, with a label saying which fan it sits on.
@@ -144,7 +144,7 @@ A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed a
 - **Stats**: CPU and GPU temperature and load, refreshed at most once a second.
   A reading that is missing, stale (older than 3 s) or impossible shows `n/a`, never a zero or a cached value.
   GPU readings come from NVIDIA's `nvml.dll` and CPU load from psutil.
-  CPU temperature stays `n/a`: there is no standard-user source for the real Tctl/Tdie on this PC yet, and thermal-zone or ACPI values are not substituted for it.
+  CPU temperature stays `n/a`: there is no standard-user source for the real Tctl/Tdie on this PC yet, and thermal-zone, ACPI or integrated-GPU values are not substituted for it.
 
 ## The fan screen protocol
 
@@ -168,6 +168,25 @@ A failed open or write is shown on that screen's line in the site and closes its
 On a fan screen it is retried after 5 s (a photo or identify frame is held for that retry, unless a newer card replaces it or Off drops it); the cooler is never retried (below).
 The other screens, the lights and the engine are not involved.
 Rendering and framing reuse one canvas, one JPEG buffer and one transfer buffer per screen (about 100 KB for a fan screen, 500 KB for the cooler).
+
+## The cooler screen's live readings (wireless)
+
+While a real run drives the pump, the CPU cooler's screen shows its built-in design with live readings, one page every 2 seconds: CPU load, GPU load, GPU temperature, and the water temperature the pump measures itself.
+It goes over the RF dongle with the lights, so it needs no USB cable and no `--screens`.
+Code: `src/podle/wireless/cooler.py`.
+
+- The label, number and unit take their colours from the running profile's palette, and follow a profile switch or a live colour change.
+  The number gets the brightest colour; a colour too dark to read on black is brightened in its own hue.
+- The readings are the ones the fan screens' Stats use (above).
+  One that is missing or stale leaves its page out, so CPU temperature has no page for now and nothing ever shows a made-up 0.
+- Fan speed is hidden.
+- **Each update also sets the pump speed**, to about 3000 rpm by default (`docs/cooling.md`).
+  `--no-lcd` sends none, which leaves both the screen and the pump alone.
+- The LED power switch does not turn this screen off.
+
+A profile's own `[lcd]` table replaces all of this: `design`, `brightness`, `rotation`, `page_seconds`, `label_color`, `value_color`, `unit_color`, `show_*`, `pump_code` (fast speeds only), and the four numbers `cpu_temp`, `cpu_load`, `gpu_temp` and `gpu_load`, each driven by a signal such as `"level*99"`.
+A number such a table names no signal for shows 0, so switch its page off with `show_* = false`.
+`tests/fixtures/profiles/pump-and-strimers.toml` is a full example.
 
 ## HydroShift II LCD-S cooler screen (USB 1cbe:a034)
 

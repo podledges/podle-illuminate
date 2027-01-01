@@ -736,6 +736,7 @@ class Controller:
                 "uploads": w.stats.uploads,
                 "last_upload_ms": round(w.stats.last_upload_ms),
                 "last_bpm": w.stats.last_bpm,
+                "pump_code": w.display_pump_code,
                 "errors": list(w.stats.errors),
             },
         }

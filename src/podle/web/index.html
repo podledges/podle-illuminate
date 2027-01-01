@@ -602,7 +602,7 @@
     $("unavailable").textContent = out.length
       ? `Not driven: ${out.map(([name, why]) => `${name} - ${why}`).join(" · ")}`
       : "";
-    showCooling(state.cooling);
+    showCooling(state.cooling, w);
     $("hw").textContent = !w ? "hardware off" : w.sending ? `hardware · ${w.uploads} uploads` : "hardware dry run";
     $("hw").className = "join-item btn btn-xs pointer-events-none " + (w && w.sending ? "btn-primary" : "btn-outline");
     $("note").textContent = w && w.sending ? "On the PC, changes show after the next loop upload." : "";
@@ -939,13 +939,20 @@
     el.textContent = text;
     parent.append(el);
   }
-  function showCooling(c) {
+  // Without a cooling run nothing here sets the fans, but every pump screen update also sets the pump.
+  function idleCooling(w) {
+    if (!w || !w.sending) return "L-Connect drives fans and pump";
+    if (w.pump_code == null) return "fans and pump are not set from here";
+    const rpm = PUMP_RPM[w.pump_code];
+    return `pump held at ${rpm ? `about ${rpm} rpm` : `code ${w.pump_code}`} · fans are not set from here`;
+  }
+  function showCooling(c, w) {
     c = c || { source: "none", state: "disabled" };
     const shown = c.source === "replay" || c.source === "dry-run";
     $("cooling-source").textContent = c.source === "replay"
       ? `replay of "${c.trace}" · second ${c.index + 1} of ${c.length} · shown only, nothing is sent`
       : c.source === "dry-run" ? `${c.mode} dry run · simulated readings, nothing is sent`
-      : "L-Connect drives fans and pump";
+      : idleCooling(w);
     $("cooling-state").textContent = c.state;
     $("cooling-state").className = "badge badge-sm font-mono " + (COOLING_BADGE[c.state] || "badge-ghost");
     $("cooling-cpu").hidden = !shown || !c.cpu;  // full speed uses no CPU temperature
