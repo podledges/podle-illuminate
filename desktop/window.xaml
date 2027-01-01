@@ -60,7 +60,7 @@
         </Style>
     </Window.Resources>
     <Grid Background="#990A0A0C">
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
+        <ScrollViewer x:Name="StatusPane" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
             <StackPanel VerticalAlignment="Center" MaxWidth="440" Margin="28">
                 <Image x:Name="Mark" Width="56" Height="56" HorizontalAlignment="Left"
                        RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,0,18"/>

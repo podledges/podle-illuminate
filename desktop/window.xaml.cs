@@ -98,8 +98,7 @@ public partial class Shell : Window
             Site.NavigationCompleted += (_, args) => {
                 if (stopping.IsRunning || handingBack || failed || exiting) return;
                 if (!args.IsSuccess) { SiteFailed(); return; }
-                if (!notice) Site.Visibility = Visibility.Visible;
-                Title = tray.Text = "PodleIlluminate - " + (session.DryRun ? "Dry run" : "Running");
+                if (!notice) Title = tray.Text = "PodleIlluminate - " + (session.DryRun ? "Dry run" : "Running");
             };
             Site.CoreWebView2.ProcessFailed += (_, args) => {
                 if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or
@@ -134,8 +133,9 @@ public partial class Shell : Window
 
     private void State(string heading, string detail)
     {
-        if (Heading.Text == heading && Detail.Text == detail) return;
+        if (StatusPane.Visibility == Visibility.Visible && Heading.Text == heading && Detail.Text == detail) return;
         Site.Visibility = Visibility.Hidden;
+        StatusPane.Visibility = Visibility.Visible;
         Heading.Text = heading;
         Detail.Text = detail;
         Title = "PodleIlluminate";
@@ -191,15 +191,21 @@ public partial class Shell : Window
         else if (session.Has("running"))
         {
             navigating = true;
-            // Give the native child a visible layout before navigation. An initially
-            // hidden WebView2 may complete navigation without ever painting a frame.
-            Site.Visibility = Visibility.Visible;
-            Site.UpdateLayout();
+            ShowSite();
             Site.Source = new Uri(session.Url);
         }
         else if (session.Has("starting")) State("Starting the lights…", "Applying your saved profile before opening the controls.");
         else if (session.Has("handoff")) State("Pausing L-Connect…", "Waiting for L-Connect to release the lights.");
         else if (session.Has("consent")) State("Waiting for Windows…", "Choose Yes to let the helper pause L-Connect. Only the helper needs permission.");
+    }
+
+    private void ShowSite()
+    {
+        // Remove the status pane from layout. Otherwise WPF can retain its pixels
+        // over a successfully navigated native WebView until the next resize.
+        Site.Visibility = Visibility.Visible;
+        StatusPane.Visibility = Visibility.Collapsed;
+        Site.UpdateLayout();
     }
 
     private void OpenLog(object sender, RoutedEventArgs e)
@@ -239,7 +245,7 @@ public partial class Shell : Window
         catch (Exception error) { session.Log(error.Message); }
         if (navigating)
         {
-            Site.Visibility = Visibility.Visible;
+            ShowSite();
             Title = tray.Text = "PodleIlluminate - " + (session.DryRun ? "Dry run" : "Running");
         }
         else State("Starting PodleIlluminate…", "Getting the control window ready.");

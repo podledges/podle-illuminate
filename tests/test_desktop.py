@@ -123,14 +123,18 @@ def package(tmp_path_factory):
     return sandbox
 
 
-def test_packaged_dry_run(package, tmp_path):
-    """Real windowless interpreter, site and saved profile. Fake only the vendor codec."""
+@pytest.mark.parametrize('window', [False, True], ids=['headless', 'first-paint'])
+def test_packaged_dry_run(package, tmp_path, window):
+    """Real interpreter and site. Only the disposable hosted desktop may open a window."""
     import json
     import socket
     from urllib.request import urlopen
     from podle.config import home
     from podle.launch import LaunchStore
 
+    if window and not (os.environ.get('GITHUB_ACTIONS') == 'true' and
+                       os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'):
+        pytest.skip('first paint requires a disposable interactive Windows runner')
     app = Path(os.environ['PODLE_TEST_BUILD']) / 'app'
     sandbox = tmp_path / 'preview'
     sandbox.mkdir()
@@ -150,7 +154,21 @@ def test_packaged_dry_run(package, tmp_path):
     shutil.copytree(ROOT / 'tests/fixtures/lconnect-2026-12-15', data / 'fixture')
     LaunchStore().save('neon-runner')
     saved = (data / 'state/launch.json').read_bytes()
-    app_process = subprocess.Popen([sandbox / 'harness.exe', data], creationflags=subprocess.CREATE_NO_WINDOW)
+    command = [sandbox / 'harness.exe', data]
+    if window:
+        # Hosted Windows has an admin token. Rebuild just the shell against the scratch
+        # dry-run package, with no live helper present and a test-specific port.
+        project = tmp_path / 'shell'
+        shutil.copytree(ROOT / 'desktop', project, ignore=shutil.ignore_patterns('bin', 'obj'))
+        entry = project / 'program.cs'
+        entry.write_text(entry.read_text(encoding='utf-8').replace(
+            'if (user.IsInRole(WindowsBuiltInRole.Administrator))', 'if (args.Length != 2)'), encoding='utf-8')
+        session = project / 'session.cs'
+        session.write_text(session.read_text(encoding='utf-8').replace('18877', str(port)), encoding='utf-8')
+        subprocess.run(['dotnet', 'publish', project / 'illuminate.csproj', '-c', 'Release',
+                        '--artifacts-path', tmp_path / 'obj', '-o', sandbox], check=True)
+        command = [sandbox / 'PodleIlluminate.exe', '--dry-run', data]
+    app_process = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         deadline = time.monotonic() + 25
         while not list((data / 'desktop/runs').glob('*/running')):
@@ -161,13 +179,42 @@ def test_packaged_dry_run(package, tmp_path):
             assert json.load(response)['profile'] == 'neon-runner'
         with urlopen(f'http://127.0.0.1:{port}/', timeout=5) as response:
             assert b'profile-status' in response.read()
-        (data / 'quit').touch()
-        assert app_process.wait(timeout=10) == 0
+        if window:
+            assert_first_paint(app_process)
+            [channel] = (data / 'desktop/runs').iterdir()
+            (channel / 'stop').touch()
+        else:
+            (data / 'quit').touch()
+            assert app_process.wait(timeout=10) == 0
         assert (data / 'state/launch.json').read_bytes() == saved
     finally:
         if app_process.poll() is None:
             app_process.kill()
             app_process.wait(timeout=5)
+
+
+def assert_first_paint(process):
+    """NavigationCompleted alone can leave the starting pane covering the native WebView."""
+    import ctypes
+    from ctypes import wintypes
+    from PIL import ImageGrab
+
+    user = ctypes.WinDLL('user32')
+    user.FindWindowW.restype = wintypes.HWND
+    deadline = time.monotonic() + 20
+    while process.poll() is None and time.monotonic() < deadline:
+        hwnd = wintypes.HWND(user.FindWindowW(None, 'PodleIlluminate - Dry run'))
+        bounds = wintypes.RECT()
+        if hwnd and user.GetWindowRect(hwnd, ctypes.byref(bounds)):
+            screen = ImageGrab.grab((bounds.left, bounds.top, bounds.right, bounds.bottom))
+            # The shipped profile strips fill much of the window. The status pane has
+            # just a tiny coloured fan. Inspect actual screen pixels, not the browser DOM.
+            grid = screen.convert('RGB').resize((160, 100))
+            pixels = (grid.getpixel((x, y)) for y in range(100) for x in range(160))
+            if sum(max(p) - min(p) > 55 and max(p) > 135 for p in pixels) > 600:
+                return
+        time.sleep(.25)
+    pytest.fail('The control site did not paint on first launch')
 
 
 @pytest.mark.parametrize('case', ['quit', 'kill-app', 'kill-server', 'declined', 'second', 'owned',
