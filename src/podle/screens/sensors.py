@@ -1,14 +1,15 @@
-"""The PC readings the fan screens show: CPU and GPU temperature and load, each fresh or missing.
+"""The PC readings the fan screens and the default cooler screen show: CPU and GPU temperature and load, each fresh or missing.
 
 Every reading is a float or `None`. `None` means we have no trustworthy value right now and the
-screen says "n/a"; it is never replaced by a zero, a cached settings file, or a guess.
+screen says "n/a" (a fan screen) or leaves that page out (the cooler); it is never replaced by a zero, a cached settings file, or a guess.
 
 * GPU temperature and load: NVIDIA's NVML (`nvml.dll`, shipped with the driver; standard user).
 * CPU load: `psutil`, when it is installed.
 * CPU temperature: no standard-user source on this PC gives the real Tctl/Tdie
   (`data/illuminate-full-control-plan/report.md` in the plan, "CPU temperature without a login
   prompt"), so it stays `None` until a trusted sensor feed exists. Thermal-zone and ACPI values are
-  not substituted for it.
+  not substituted for it. AMD's own driver library (ADL) marks its CPU temperature sensor as unsupported
+  here and reports only the integrated GPU and SoC, which sit on another die.
 
 `Sensors` polls on its own thread at a fixed rate and never blocks a reader; a reading older than
 `STALE_S` reads as `None`.
@@ -73,8 +74,18 @@ def _psutil_cpu_load() -> Callable[[], float | None] | None:
         import psutil
     except ImportError:
         return None
-    psutil.cpu_percent(None)  # primes the counter; the next call measures since now
-    return lambda: float(psutil.cpu_percent(None))
+    primed = False
+
+    def read() -> float | None:
+        # psutil measures since this thread's previous call, so a thread's first call can only say 0.
+        nonlocal primed
+        load = float(psutil.cpu_percent(None))
+        if not primed:
+            primed = True
+            return None
+        return load
+
+    return read
 
 
 def _valid(value, low: float, high: float) -> float | None:

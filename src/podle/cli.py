@@ -13,9 +13,11 @@ from podle.engine import Engine
 from podle.outputs import OUTPUTS, PLANNED, PreviewOutput, WirelessOutput
 from podle import reactivity
 from podle.reactions import list_reactions
+from podle.screens.sensors import Sensors
 from podle.signals import SIGNALS, make_signal
 from podle.themes import build_params, list_themes, load_theme
 from podle.wireless import registry
+from podle.wireless.aio import DEFAULT_PUMP_CODE
 from podle.wireless.effect import QUANTIZE_BITS
 
 
@@ -31,6 +33,21 @@ def _colour_depth_line(colour_bits: dict[str, int]) -> str:
         return ""
     where = ", ".join(f"{name} {bits}-bit" for name, bits in thin.items())
     return f"  colour depth -> {where} (the loop did not fit at {QUANTIZE_BITS}-bit)"
+
+
+def _pump_screen_lines(wireless, sensors) -> list[str]:
+    """What the pump's screen shows and the pump speed that comes with it; empty when this run sends neither."""
+    code = wireless.display_pump_code
+    if code is None:
+        return []
+    speed = "about 3000 rpm" if code == DEFAULT_PUMP_CODE else f"code {code}"
+    shows = "the profile's [lcd]" if wireless.lcd_cfg else "live readings in the profile's colours"
+    does = (f"{shows}; pump held at {speed}" if wireless.send_for_real
+            else f"dry run, nothing sent; a real run would show {shows} and hold the pump at {speed}")
+    lines = [f"  pump screen -> {does} (--no-lcd leaves both alone)"]
+    if not wireless.lcd_cfg and sensors is not None:
+        lines += [f"  pump screen -> page left out: {note}" for note in sensors.notes]
+    return lines
 
 
 def cmd_list(args) -> int:
@@ -62,7 +79,7 @@ def cmd_run(args) -> int:
     signals = [make_signal(n) for n in react.signals]
     render = react.render(devices)
 
-    outputs, preview, wireless = [], None, None
+    outputs, preview, wireless, sensors = [], None, None, None
     if "preview" in wanted:
         preview = PreviewOutput(devices, port=args.port)
         outputs.append(preview)
@@ -70,10 +87,11 @@ def cmd_run(args) -> int:
         loop_render = react.render(devices, loop=True)
         w = react.wireless
         targets = args.targets.split(",") if args.targets else w.get("targets")
+        sensors = None if args.no_lcd else Sensors()
         wireless = WirelessOutput(
             devices, theme, loop_render, params, registry_source=registry.select(args.registry),
             targets=targets, send=args.send, lcd=None if args.no_lcd else (profile.lcd or None),
-            leave_pump=args.no_lcd,
+            leave_pump=args.no_lcd, readings=sensors.read if sensors is not None else None,
             refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
             frames_per_beat=int(w.get("frames_per_beat", 6)), watch=react.watch,
         )
@@ -95,10 +113,14 @@ def cmd_run(args) -> int:
             names = ", ".join(d.name for d in wireless.devices)
             lcd = " + LCD" if wireless.lcd is not None else ""
             print(f"  wireless -> {names}{lcd}   {mode}")
+            for line in _pump_screen_lines(wireless, sensors):
+                print(line)
             if wireless.unavailable:
                 print(f"  not driven -> {_unavailable_line(wireless.unavailable)}")
 
     try:
+        if sensors is not None:
+            sensors.start()
         engine.run(duration=args.duration, on_ready=ready)
     except OSError as e:
         print(f"couldn't start output: {e}", file=sys.stderr)
@@ -106,6 +128,9 @@ def cmd_run(args) -> int:
     except RuntimeError as e:  # e.g. L-Connect still running, dongle not found
         print(f"error: {e}", file=sys.stderr)
         return 1
+    finally:
+        if sensors is not None:
+            sensors.stop()
     print(f"stopped after {engine.ticks} frames")
     if wireless is not None:
         s = wireless.stats
@@ -170,12 +195,11 @@ def cmd_check_launch(args) -> int:
     return 0
 
 
-def _screen_manager(screens, send: bool, sensors: bool = True, library=None, *, cooler_live: bool = False,
+def _screen_manager(screens, send: bool, sensors: Sensors | None = None, library=None, *, cooler_live: bool = False,
                     temporary_image: bool = False):
     """A ScreenManager for these screens, or an error naming what is missing (Pillow)."""
     from podle.outputs.tl_lcd import ScreenManager
     from podle.screens.render import pillow_available
-    from podle.screens.sensors import Sensors
 
     if not pillow_available():
         raise RuntimeError('the screens need Pillow: pip install -e ".[screens]"')
@@ -183,7 +207,7 @@ def _screen_manager(screens, send: bool, sensors: bool = True, library=None, *, 
         screens,
         send=send,
         cooler_live=cooler_live,
-        sensors=Sensors() if sensors else None,
+        sensors=sensors,
         library=library,
         temporary_image=temporary_image,
     )
@@ -299,7 +323,7 @@ def cmd_screens_phone(args) -> int:
         print("error: devices.toml lists no [[screen]]", file=sys.stderr)
         return 1
     try:
-        mgr = _screen_manager(screens, send=args.send, sensors=False, library=ScreenLibrary())
+        mgr = _screen_manager(screens, send=args.send, library=ScreenLibrary())
     except RuntimeError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -365,7 +389,7 @@ def cmd_screens_show(args) -> int:
     """Show the photo, identify card or stats on the screens. Dry run unless --send (then one --serial only)."""
     screens = _pick_screens(args)
     try:
-        mgr = _screen_manager(screens, send=args.send, sensors=args.mode == "stats")
+        mgr = _screen_manager(screens, send=args.send, sensors=Sensors() if args.mode == "stats" else None)
     except RuntimeError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -467,6 +491,7 @@ def cmd_serve(args) -> int:
         saved = None
     slug = resolve(args.profile, saved)
     library = ScreenLibrary()
+    sensors = Sensors()  # one reader for the pump screen and the USB screens, started only if one of them is on
     devices = load_devices()
     ctl = Controller(devices, fps=args.fps, lcd=not args.no_lcd)
     if args.image is not None and not args.screens:
@@ -505,7 +530,7 @@ def cmd_serve(args) -> int:
         if screens is not None:
             try:
                 ctl.screens = _screen_manager(
-                    screens, send=send, library=library, cooler_live=not args.no_lcd,
+                    screens, send=send, sensors=sensors, library=library, cooler_live=not args.no_lcd,
                     temporary_image=args.image is not None,
                 )
             except RuntimeError as e:
@@ -524,6 +549,8 @@ def cmd_serve(args) -> int:
     try:
         ctl.prepare_launch(slug, args.react or "off")
         site.bind()  # reserve the port, but accept no edits or persist anything yet
+        if use_wireless and not args.no_lcd:
+            sensors.start()
         if use_wireless:
             w = ctl.react.wireless
             targets = target_override if target_override is not None else w.get("targets")
@@ -531,7 +558,7 @@ def cmd_serve(args) -> int:
                 devices, ctl.theme, ctl.loop_render, ctl.wireless_params(),
                 registry_source=registry.select(args.registry),
                 targets=targets, send=send, lcd=None if args.no_lcd else (ctl.profile.lcd or None),
-                leave_pump=args.no_lcd,
+                leave_pump=args.no_lcd, readings=None if args.no_lcd else sensors.read,
                 refresh_s=float(w.get("refresh_s", 4.0)), beats=int(w.get("beats", 8)),
                 frames_per_beat=int(w.get("frames_per_beat", 6)), watch=ctl.react.watch,
             )
@@ -598,6 +625,8 @@ def cmd_serve(args) -> int:
                 print(f"  wireless -> {', '.join(d.name for d in ctl.wireless.devices)}   {mode}")
                 if ctl.wireless.unavailable:
                     print(f"  not driven -> {_unavailable_line(ctl.wireless.unavailable)}")
+                for line in _pump_screen_lines(ctl.wireless, sensors):
+                    print(line)
             if ctl.screens is not None:
                 fans = sum(1 for w in ctl.screens.workers.values() if w.status.kind == "tl")
                 restored = sum(w.status.mode != "off" for w in ctl.screens.workers.values())
@@ -609,7 +638,7 @@ def cmd_serve(args) -> int:
             if cooling is not None:
                 print("  cooling  -> fixed-full, dry run against a simulated receiver; nothing reaches the fans or pump")
             elif ctl.cooling is not None:
-                print(f"  cooling  -> replay of {ctl.cooling.name!r}, shown only; L-Connect still drives fans and pump")
+                print(f"  cooling  -> replay of {ctl.cooling.name!r}, shown only; it controls no fan or pump")
             if args.open:
                 webbrowser.open(site.url)
 
@@ -628,6 +657,7 @@ def cmd_serve(args) -> int:
         if phone is not None:
             phone.close()
         ctl.close()
+        sensors.stop()
     print(f"stopped after {ctl.engine.ticks} frames")
     if ctl.wireless is not None:
         line = _colour_depth_line(ctl.wireless.stats.colour_bits)

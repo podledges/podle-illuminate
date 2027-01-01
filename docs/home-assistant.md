@@ -63,7 +63,7 @@ This creates:
 
 Turning a light off blacks out its LEDs but keeps the engine, profile, and brightness as they were; turning it on restores them, at the brightness it had.
 The group lights and the per-device switches sit under the master light, so turning the master off darkens everything whatever the others say, and a group or device that is off stays dark when the master comes back on.
-Power covers the LEDs only: a profile that drives the pump LCD (one with an `[lcd]` table) keeps that display on while the light is off.
+Power covers the LEDs only: the cooler screen keeps showing its readings, and the pump keeps its speed, while the light is off.
 The control site shows the same switches and can flip them back, so a Home Assistant off is never a dead end.
 The entities become unavailable when `illuminate serve` is not running, and recover on their own.
 

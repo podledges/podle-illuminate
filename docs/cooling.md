@@ -1,8 +1,9 @@
 # Cooling (not live yet)
 
 What PodleIlluminate would do with fan and pump speeds, built and tested without touching them.
-This is preparation for stage 1 of the handover, not live stage 1: a real run's cooling is unchanged.
-L-Connect still owns the real fans and pump: a real cooling run is refused, and only a dry run works.
+This is preparation for stage 1 of the handover, not live stage 1: a real cooling run is refused, and only a dry run works.
+Outside it, one thing does set a real speed: running a profile that drives the pump holds the pump at about 3000 rpm, because the pump's screen and speed share one command ([below](#the-pump-command-block)).
+Fan speeds are never written.
 Live control waits until it is proven safe on this PC: nothing yet shows what keeps it cool when no program commands the fans and pump.
 Protocol facts and limits: `data/lcd-pictures-cooling/report.md`.
 
@@ -121,9 +122,10 @@ The HydroShift's LCD block (`0x12 0x21`) also carries the pump speed, so it is a
 While the profile decides the speed, the senders are the lighting paths (startup, profile switch, refresh, the periodic update).
 While the pump is managed, the only sender is `WirelessOutput.write_cooling`.
 The pump speed comes from exactly one source:
-- `profile` (today's default): the `pump_code` in a profile's `[lcd]` table, or 90 (3000 rpm) when it names none.
+- `profile` (today's default): the `pump_code` in a profile's `[lcd]` table, or 90 (3000 rpm) when it names none or there is no `[lcd]` table.
+  Every real run of a profile that drives the pump therefore holds it at about 3000 rpm: the block goes out once a second, with the cooler screen's live readings (`docs/screens.md`).
 - `managed`: one named owner, which may ask only for codes 0, 45 or 90 (3200, 3100, 3000 rpm) and starts at 0.
-  A managed pump's block goes out even without `[lcd]`, on the default display (design 0, white, 100 brightness, 2 s).
+  A managed pump's block carries the same screen, default or `[lcd]`.
 - `--no-lcd`: no block at all, so the pump speed really is left alone.
 Refused, so nothing can quietly fight over the pump: a second owner, in the same output or another one; an `[lcd]` `pump_code` while the pump is managed, or managing while the profile sets one; `[lcd]` settings or a managed pump under `--no-lcd`; a retarget that stops targeting a managed pump; and any code above `MAX_SAFE_PUMP_CODE` (330), checked by the settings, the builder and again by the transport.
 Only a `--cooling` dry run uses the managed path.
