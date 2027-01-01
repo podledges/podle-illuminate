@@ -698,7 +698,7 @@ class WirelessOutput:
     # -- the pump's LCD block ------------------------------------------------------
     @property
     def pump_owner(self) -> str | None:
-        """Who manages the pump speed, or None while a profile's [lcd] pump_code decides it."""
+        """Who manages the pump speed, or None while the screen's display intent decides it."""
         return self.aio.owner if self.aio is not None else None
 
     @property

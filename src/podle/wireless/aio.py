@@ -5,7 +5,8 @@ That makes the block a pump command, and ``AioComposer`` is its single owner: no
 ``0x12 0x21`` payload. It composes each one when it is dispatched, from the display intent plus
 exactly one source of pump speed:
 
-* ``profile`` (the default): the legacy ``pump_code`` in a profile's ``[lcd]`` table;
+* ``profile`` (the default): the legacy ``pump_code`` in a profile's ``[lcd]`` table, or ``DEFAULT_PUMP_CODE``
+  when it names none or there is no table;
 * ``managed``: one named owner (cooling) whose requests are limited to ``MANAGED_PUMP_CODES``.
   A display intent that also names a ``pump_code`` is then a conflicting writer and is refused,
   as is a second owner, in this composer or in any other one for the same pump;
@@ -29,7 +30,7 @@ AIO_PARAM_LEN = 32
 PUMP_CODE_PARAM = 28  # aio_param bytes 28-29, big-endian
 PUMP_CODE_RF = AIO_OFFSET + PUMP_CODE_PARAM  # RF bytes 46-47
 MAX_SAFE_PUMP_CODE = 330  # >= 2800 rpm (H2S table), >= ~2340 rpm (HS table)
-DEFAULT_PUMP_CODE = 90  # 3000 rpm in the H2S table: a profile's [lcd] without a pump_code
+DEFAULT_PUMP_CODE = 90  # 3000 rpm in the H2S table: a display that names no pump_code
 PUMP_FULL = 0  # 3200 rpm: what a managed pump gets until its owner asks for anything else
 # The only codes a managed owner may ask for (H2S: 3200, 3100, 3000 rpm). The vendor's table is
 # piecewise, so nothing between or beyond these is extrapolated.

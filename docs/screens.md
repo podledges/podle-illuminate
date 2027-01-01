@@ -1,8 +1,9 @@
 # Screens: TL fans and the CPU cooler
 
 The three TL Wireless fan LCDs are their own USB devices (WinUSB `1cbe:0006`), separate from the RF dongle that carries lighting, fan speed and the pump.
-PodleIlluminate drives them over USB only: no RF, and no fan, pump or lighting command is involved.
-L-Connect can keep running and keep cooling the PC; it does not need to be stopped for the screens.
+The screen commands and Off / Photo / Identify / Stats drive them over USB only: no RF, and no fan, pump or lighting command is involved.
+L-Connect can keep running and keep cooling the PC; it does not need to be stopped for those.
+The exception is the cooler screen's [live readings](#the-cooler-screens-live-readings-wireless), which go over RF with the lights and set the pump speed too.
 Code: `src/podle/outputs/tl_lcd.py` (transport and workers) and `src/podle/screens/` (framing, cards, readings).
 
 ## Setup
