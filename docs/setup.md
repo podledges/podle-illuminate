@@ -60,6 +60,11 @@ Details: `docs/screens.md`.
 `illuminate-leddmx` renders the same profiles to the Bluetooth LE light and can leave unplugged hardware out of the colour.
 Commands and flags: `docs/leddmx.md`.
 
+## Windows app
+
+For a Start menu shortcut, a taskbar window and tray controls, follow [Windows app setup](windows-app.md).
+The console shortcut below is still available.
+
 ## Control site
 `illuminate serve` runs one engine and the control site at `http://127.0.0.1:8877/`.
 Click a profile to switch live; the **Active** label follows the confirmed running profile.
