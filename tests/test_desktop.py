@@ -161,25 +161,30 @@ def test_packaged_dry_run(package, tmp_path, window):
     LaunchStore().save('neon-runner')
     saved = (data / 'state/launch.json').read_bytes()
     command = [sandbox / 'harness.exe', data]
-    env = dict(os.environ)
     if window:
         # Hosted Windows has an admin token. Rebuild just the shell against the scratch
         # dry-run package, with no live helper present and a test-specific port.
         project = tmp_path / 'shell'
         shutil.copytree(ROOT / 'desktop', project, ignore=shutil.ignore_patterns('bin', 'obj'))
-        entry = project / 'program.cs'
-        entry.write_text(entry.read_text(encoding='utf-8').replace(
-            'if (user.IsInRole(WindowsBuiltInRole.Administrator))', 'if (args.Length != 2)'), encoding='utf-8')
-        session = project / 'session.cs'
-        session.write_text(session.read_text(encoding='utf-8').replace('18877', str(port)), encoding='utf-8')
-        subprocess.run(['dotnet', 'publish', project / 'illuminate.csproj', '-c', 'Release',
-                        '--artifacts-path', tmp_path / 'obj', '-o', sandbox], check=True)
-        command = [sandbox / 'PodleIlluminate.exe', '--dry-run', data]
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
             debug = probe.getsockname()[1]
-        env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'--remote-debugging-port={debug}'
-    app_process = subprocess.Popen(command, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+        # WebView2 ignores WEBVIEW2_* environment variables in an elevated process, so the
+        # DevTools port has to go through its API.
+        profile = 'Path.Combine(session.Local, "webview")'
+        for name, old, new in [
+                ('program.cs', 'if (user.IsInRole(WindowsBuiltInRole.Administrator))', 'if (args.Length != 2)'),
+                ('session.cs', '18877', str(port)),
+                ('window.xaml.cs', profile,
+                 f'{profile}, new CoreWebView2EnvironmentOptions("--remote-debugging-port={debug}")')]:
+            entry = project / name
+            source = entry.read_text(encoding='utf-8')
+            assert source.count(old) == 1
+            entry.write_text(source.replace(old, new), encoding='utf-8')
+        subprocess.run(['dotnet', 'publish', project / 'illuminate.csproj', '-c', 'Release',
+                        '--artifacts-path', tmp_path / 'obj', '-o', sandbox], check=True)
+        command = [sandbox / 'PodleIlluminate.exe', '--dry-run', data]
+    app_process = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         deadline = time.monotonic() + 25
         while not list((data / 'desktop/runs').glob('*/running')):
