@@ -7,36 +7,81 @@
 # holds no secret.
 type: vertical-stack
 cards:
-  - type: entities
-    title: Screens
-    entities:
-      - entity: select.podleilluminate_screen
-        name: Screen
-      - entity: select.podleilluminate_picture
-        name: Picture or clip
+  - type: heading
+    heading: Screens
+    heading_style: title
+  # The pickers, Play and Stop show only while the PC lists its screens: nothing here looks pressable when it cannot work.
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: select.podleilluminate_screen
+        state_not: unavailable
+    card:
+      type: vertical-stack
+      cards:
+        # Tiles, not an entities card: there a long picture name pushes its dropdown past the card's edge.
+        # The dropdown is each tile's one control, so a tap elsewhere on it does nothing.
+        - type: tile
+          entity: select.podleilluminate_screen
+          name: Screen
+          hide_state: true
+          tap_action:
+            action: none
+          icon_tap_action:
+            action: none
+          features_position: inline
+          features:
+            - type: select-options
+        - type: tile
+          entity: select.podleilluminate_picture
+          name: Picture or clip
+          hide_state: true
+          tap_action:
+            action: none
+          icon_tap_action:
+            action: none
+          features:
+            - type: select-options
+        # What the picked screen does now: the two big buttons.
+        - type: grid
+          columns: 2
+          square: false
+          cards:
+            - type: button
+              name: Play
+              icon: mdi:play
+              icon_height: 40px
+              tap_action:
+                action: perform-action
+                perform_action: script.podleilluminate_screen_play
+            - type: button
+              name: Stop
+              icon: mdi:stop
+              icon_height: 40px
+              tap_action:
+                action: perform-action
+                perform_action: script.podleilluminate_screen_stop
+  # Where its pictures come from: the same buttons, smaller. Upload shows while it can work: it needs the PC's
+  # screens. Edit / crop always shows: it is a link to the phone page, which needs neither Home Assistant's key
+  # nor `illuminate serve`. When CPU cooler is picked it opens straight onto the square target.
   - type: grid
-    columns: 4
+    columns: 2
     square: false
     cards:
-      - type: button
-        name: Play
-        icon: mdi:play
-        tap_action:
-          action: perform-action
-          perform_action: script.podleilluminate_screen_play
-      - type: button
-        name: Stop
-        icon: mdi:stop
-        tap_action:
-          action: perform-action
-          perform_action: script.podleilluminate_screen_stop
-      - type: button
-        name: Upload
-        icon: mdi:upload
-        entity: script.podleilluminate_screen_upload
-        show_state: false
-        tap_action:
-          action: more-info
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: select.podleilluminate_screen
+            state_not: unavailable
+        card:
+          type: button
+          name: Upload
+          icon: mdi:upload
+          icon_height: 24px
+          entity: script.podleilluminate_screen_upload
+          show_state: false
+          tap_action:
+            action: more-info
       - type: vertical-stack
         cards:
           - type: conditional
@@ -48,6 +93,7 @@ cards:
               type: button
               name: Edit / crop
               icon: mdi:crop-rotate
+              icon_height: 24px
               tap_action:
                 action: url
                 url_path: http://100.64.0.1:8878/edit
@@ -60,22 +106,28 @@ cards:
               type: button
               name: Edit / crop
               icon: mdi:crop-square
+              icon_height: 24px
               tap_action:
                 action: url
                 url_path: http://100.64.0.1:8878/edit?target=h2s
+  # No frame of its own: it is read, not pressed, and an alert alone is not a box in a box.
   - type: markdown
+    text_only: true
     content: |
       {% set screens = state_attr('sensor.podleilluminate_screens', 'screens') or {} %}
       {%- set error = state_attr('sensor.podleilluminate_screens', 'error') %}
       {%- if error %}
-      The PC refused Home Assistant: {{ error }}
+      {%- set why = error | replace('`', '"') %}
+      <ha-alert alert-type="error" title="The PC refused Home Assistant">{{ why[:1] | upper ~ why[1:] }}</ha-alert>
       {%- elif not screens %}
-      The screens are not running on the PC.
+      <ha-alert alert-type="warning">The screens are not running: the PC is off, or it was started without them.</ha-alert>
+      {%- elif not state_attr('sensor.podleilluminate_screens', 'sending') %}
+      <ha-alert alert-type="info">Dry run: nothing is sent to the screens.</ha-alert>
+      {%- endif %}
+      {%- if screens %}
+
+      **{{ 'Showing now' if state_attr('sensor.podleilluminate_screens', 'sending') else 'Would show' }}**
       {%- endif %}
       {%- for name, s in screens.items() %}
       - **{{ name }}**{% if s.shape == 'square' %} (square {{ s.size }}×{{ s.size }}){% endif %}: {{ s.reason if not s.available else s.error or ((s.picture or 'its own picture') if s.mode == 'photo' else 'stopped' if s.mode == 'off' else s.mode) }}
       {%- endfor %}
-      {%- if screens and not state_attr('sensor.podleilluminate_screens', 'sending') %}
-
-      Dry run: nothing is sent to the screens.
-      {%- endif %}

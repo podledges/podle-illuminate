@@ -448,7 +448,8 @@ def test_a_refused_key_reaches_the_card_in_the_pcs_words(devices, tmp_path, pack
     attributes = {k: render(v, pc=pc) for k, v in sensor["attributes"].items()}
     content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
     shown = text(content, state_attr=lambda e, a: attributes[a])
-    assert reply[1]["error"] in shown and "not running" not in shown
+    said = reply[1]["error"].replace("`", '"')  # its words, as a sentence, its command in plain quotes
+    assert said[0].upper() + said[1:] in shown and "not running" not in shown
 
 
 def test_the_lists_and_card_show_whatever_screens_the_pc_has(devices, tmp_path, package):
@@ -467,6 +468,39 @@ def test_the_lists_and_card_show_whatever_screens_the_pc_has(devices, tmp_path, 
     content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
     shown = text(content, state_attr=lambda e, a: attributes[a])
     assert [line for line in shown.splitlines() if line.startswith("- ")] == ["- **attic**: stopped", "- **porch**: stopped"]
+
+
+@pytest.mark.parametrize(("sending", "heading", "warned"), [(True, "**Showing now**", False), (False, "**Would show**", True)])
+def test_the_card_never_says_a_dry_run_is_showing(sending, heading, warned):
+    content = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"][-1]["content"]
+    attic = {"mode": "photo", "picture": "frost (1a2b3c4d)", "error": None, "shape": "circle", "size": 400, "available": True, "reason": None}
+    seen = {"screens": {"attic": attic}, "sending": sending, "error": None}
+    shown = text(content, state_attr=lambda e, a: seen[a])
+    assert heading in shown and ("Dry run" in shown) is warned
+    assert "- **attic**: frost (1a2b3c4d)" in shown
+
+
+def test_the_cards_controls_show_only_while_the_pc_lists_its_screens():
+    title, controls, library, status = yaml.safe_load(CARD.read_text(encoding="utf-8"))["cards"]
+    assert title["type"] == "heading" and status["type"] == "markdown"  # both stay when the PC is off, to say why
+    assert status.get("text_only") is True
+
+    def while_available(entity):
+        return [{"condition": "state", "entity": entity, "state_not": "unavailable"}]
+
+    assert controls["type"] == "conditional" and controls["conditions"] == while_available("select.podleilluminate_screen")
+    # Upload needs the PC's screens. Edit / crop links to the phone page (round default or square cooler target).
+    upload, edit_stack = library["cards"]
+    assert (upload["card"]["name"], upload["conditions"]) == ("Upload", while_available("select.podleilluminate_screen"))
+    edit_default, edit_cooler = edit_stack["cards"]
+    assert edit_default["card"]["name"] == "Edit / crop" and edit_default["conditions"] == [
+        {"condition": "state", "entity": "select.podleilluminate_screen", "state_not": COOLER_SCREEN_LABEL}
+    ]
+    assert edit_cooler["card"]["name"] == "Edit / crop" and edit_cooler["conditions"] == [
+        {"condition": "state", "entity": "select.podleilluminate_screen", "state": COOLER_SCREEN_LABEL}
+    ]
+    shown = text(status["content"], state_attr=lambda e, a: None)
+    assert "not running" in shown and "- **" not in shown
 
 
 def test_the_scripts_default_to_the_picked_screen_and_picture(package):

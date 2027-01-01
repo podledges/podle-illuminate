@@ -126,7 +126,11 @@ After the redirect the secret is in that browser's address bar and history, as w
 
 The preview on the phone is `GET …/preview`, drawn by the same `Card.photo` as the frame Photo would send, with the same `x` / `y` / `zoom` / `rotate` placement: round (400x400) for fan screens and square 1:1 (480x480) for the CPU cooler.
 `/edit?target=h2s` passes the allowlisted `h2s` hint across the owner-checked redirect so Home Assistant's **Edit / crop** button opens straight onto the square CPU cooler target.
-With `--send`, **Show on screen** saves that pick and writes it to exactly one named serial.
+With `--send`, the pale bar at the bottom, **show on** and the picked screen's name, saves that pick and writes it to exactly one named serial.
+Until a picture is chosen the same bar says **add a file** and opens the phone's file picker.
+Each screen is a row that says what it is doing (`playing`, `stopped`, `no picture`, `identify`, `stats`, `unavailable`; `would play` in a dry run), and the page asks again whenever it comes back into view.
+When a request gets no answer from the PC, the page says `not connected` and every row reads `unknown` until the PC answers again.
+A row says `not answering` when opening or writing to the screen failed, and `picture problem` when the screen is fine but its picture or card could not be shown.
 The page then waits a few seconds and says the screen is showing it, shows the screen's error, or says there is no confirmation yet.
 A GIF, MP4 or MOV is sampled on upload (8 fps, at most 10 s) and then streamed as ordinary JPEGs (the old picture stays until the complete loop is ready); the screens have no on-device animation command on this USB path.
 `--send` is still required for a live write.
