@@ -27,7 +27,6 @@ from typing import Callable
 
 KEYS = ("cpu_temp", "cpu_load", "gpu_temp", "gpu_load")
 STALE_S = 3.0
-CPU_WINDOW_S = 0.5  # CPU load measured over less than this is noise, usually a false 0
 NVML_DLL = Path(r"C:\Windows\System32\nvml.dll")
 NVML_SUCCESS = 0
 NVML_TEMPERATURE_GPU = 0
@@ -75,11 +74,16 @@ def _psutil_cpu_load() -> Callable[[], float | None] | None:
         import psutil
     except ImportError:
         return None
-    psutil.cpu_percent(None)  # primes the counter; the next call measures since now
-    ready = time.monotonic() + CPU_WINDOW_S
+    primed = False
 
     def read() -> float | None:
-        return float(psutil.cpu_percent(None)) if time.monotonic() >= ready else None
+        # psutil measures since this thread's previous call, so a thread's first call can only say 0.
+        nonlocal primed
+        load = float(psutil.cpu_percent(None))
+        if not primed:
+            primed = True
+            return None
+        return load
 
     return read
 

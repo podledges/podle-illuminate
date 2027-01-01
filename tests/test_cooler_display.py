@@ -4,6 +4,7 @@ Every block is also a pump command, so each test that sends one checks the pump 
 Byte offsets are from data/hydroshift-lcd/report.md. Nothing touches USB.
 """
 
+import threading
 import time
 from typing import ClassVar
 
@@ -172,17 +173,27 @@ def test_the_reading_is_taken_when_the_block_is_written_not_when_it_is_queued(ri
     assert GPU_TEMP not in pages(blocks(r.transport)[-1])
 
 
-def test_cpu_load_has_no_reading_until_it_has_been_measured_for_a_while(monkeypatch):
+def test_cpu_load_never_starts_with_a_false_zero(monkeypatch):
+    """psutil keeps its counter per thread, so the sensor thread's first call always says 0."""
     psutil = pytest.importorskip("psutil")
-    from podle.screens import sensors
+    called = set()
 
-    now = [100.0]
-    monkeypatch.setattr(sensors.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 0.0 if now[0] < 100.5 else 42.0)
-    read = sensors._psutil_cpu_load()
-    assert read() is None  # psutil would say a false 0
-    now[0] += 1.0
-    assert read() == 42.0
+    def cpu_percent(interval):
+        first = threading.get_ident() not in called
+        called.add(threading.get_ident())
+        return 0.0 if first else 42.0
+
+    monkeypatch.setattr(psutil, "cpu_percent", cpu_percent)
+    s = Sensors(gpu=None, interval=0.01)
+    s.start()
+    try:
+        seen = set()
+        end = time.time() + 5
+        while 42.0 not in seen and time.time() < end:
+            seen.add(s.read()["cpu_load"])
+        assert seen <= {None, 42.0} and 42.0 in seen
+    finally:
+        s.stop()
 
 
 # --- colours ------------------------------------------------------------------------------------
