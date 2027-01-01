@@ -161,6 +161,7 @@ def test_packaged_dry_run(package, tmp_path, window):
     LaunchStore().save('neon-runner')
     saved = (data / 'state/launch.json').read_bytes()
     command = [sandbox / 'harness.exe', data]
+    env = dict(os.environ)
     if window:
         # Hosted Windows has an admin token. Rebuild just the shell against the scratch
         # dry-run package, with no live helper present and a test-specific port.
@@ -174,10 +175,11 @@ def test_packaged_dry_run(package, tmp_path, window):
         subprocess.run(['dotnet', 'publish', project / 'illuminate.csproj', '-c', 'Release',
                         '--artifacts-path', tmp_path / 'obj', '-o', sandbox], check=True)
         command = [sandbox / 'PodleIlluminate.exe', '--dry-run', data]
-        # The window refuses this off-site navigation, which WebView2 reports as a failed one.
-        with (sandbox / 'src/podle/web/index.html').open('a', encoding='utf-8') as page:
-            page.write("<script>setTimeout(() => { location.href = 'https://example.invalid/' }, 1000)</script>")
-    app_process = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            debug = probe.getsockname()[1]
+        env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'--remote-debugging-port={debug}'
+    app_process = subprocess.Popen(command, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         deadline = time.monotonic() + 25
         while not list((data / 'desktop/runs').glob('*/running')):
@@ -191,10 +193,17 @@ def test_packaged_dry_run(package, tmp_path, window):
         if window:
             assert_first_paint(app_process)
             [channel] = (data / 'desktop/runs').iterdir()
+            devtools(debug, ('Page.reload', {}), ('Page.reload', {}))
             assert_still_running(app_process, channel)
+            assert_first_paint(app_process)
             kill_renderers(app_process)
             assert_still_running(app_process, channel)
             assert_first_paint(app_process)
+            # The window refuses the off-site page, and the site has no such path: both navigations fail.
+            devtools(debug, ('Runtime.evaluate', {'expression': "location.href = 'https://example.invalid/'"}))
+            assert_still_running(app_process, channel)
+            devtools(debug, ('Page.navigate', {'url': f'http://127.0.0.1:{port}/missing'}))
+            assert_still_running(app_process, channel)
             (channel / 'stop').touch()
         else:
             (data / 'quit').touch()
@@ -204,6 +213,22 @@ def test_packaged_dry_run(package, tmp_path, window):
         if app_process.poll() is None:
             app_process.kill()
             app_process.wait(timeout=5)
+
+
+def devtools(port, *commands):
+    """Send DevTools Protocol commands to the window's page together, so that navigations overlap."""
+    import json
+    from urllib.request import urlopen
+    from websockets.sync.client import connect
+
+    with urlopen(f'http://127.0.0.1:{port}/json/list', timeout=5) as response:
+        [page] = [target for target in json.load(response) if target['type'] == 'page']
+    with connect(page['webSocketDebuggerUrl'], max_size=None) as session:
+        for number, (method, params) in enumerate(commands):
+            session.send(json.dumps({'id': number, 'method': method, 'params': params}))
+        waiting = set(range(len(commands)))
+        while waiting:
+            waiting.discard(json.loads(session.recv(timeout=10)).get('id'))
 
 
 def assert_still_running(process, channel):

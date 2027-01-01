@@ -99,13 +99,8 @@ public partial class Shell : Window
             Site.CoreWebView2.Settings.IsWebMessageEnabled = false;
             Site.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
             Site.NavigationStarting += (_, args) => args.Cancel = !args.Uri.StartsWith(session.Url, StringComparison.Ordinal);
-            Site.NavigationCompleted += (_, args) => {
+            Site.NavigationCompleted += (_, _) => {
                 if (stopping.IsRunning || handingBack || failed || exiting) return;
-                if (!args.IsSuccess)
-                {
-                    if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled) SiteFailed();
-                    return;
-                }
                 if (!notice) Title = tray.Text = "PodleIlluminate - " + (session.DryRun ? "Dry run" : "Running");
             };
             Site.CoreWebView2.ProcessFailed += (_, args) => {
