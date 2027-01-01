@@ -2,12 +2,14 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Forms = System.Windows.Forms;
@@ -25,13 +27,17 @@ public partial class Shell : Window
     private readonly Forms.NotifyIcon tray;
     private readonly DispatcherTimer monitor = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly Stopwatch stopping = new();
-    private bool navigating, failed, exiting, handingBack;
+    private bool navigating, failed, exiting, handingBack, notice;
     private string siteError;
 
     internal Shell(Session session)
     {
         this.session = session;
         InitializeComponent();
+        // WPF otherwise stretches the first (16 px) ICO frame, even on high-DPI screens.
+        var frames = new IconBitmapDecoder(new Uri("pack://application:,,,/illuminate.ico"),
+            BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
+        Mark.Source = frames.OrderByDescending(frame => frame.PixelWidth).First();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         tray = new Forms.NotifyIcon {
@@ -44,6 +50,8 @@ public partial class Shell : Window
             if (e.Button != Forms.MouseButtons.Right) return;
             menu.Placement = PlacementMode.MousePoint;
             menu.IsOpen = true;
+        };
+        menu.Opened += (_, _) => {
             if (PresentationSource.FromVisual(menu) is HwndSource popup) SetForegroundWindow(popup.Handle);
         };
         monitor.Tick += (_, _) => Observe();
@@ -90,7 +98,7 @@ public partial class Shell : Window
             Site.NavigationCompleted += (_, args) => {
                 if (stopping.IsRunning || handingBack || failed || exiting) return;
                 if (!args.IsSuccess) { SiteFailed(); return; }
-                Site.Visibility = Visibility.Visible;
+                if (!notice) Site.Visibility = Visibility.Visible;
                 Title = tray.Text = "PodleIlluminate - " + (session.DryRun ? "Dry run" : "Running");
             };
             Site.CoreWebView2.ProcessFailed += (_, args) => {
@@ -106,7 +114,7 @@ public partial class Shell : Window
         }
         try
         {
-            State("Checking the lights…", session.DryRun ? "Dry run. No hardware will change." : "Checking the dongle and your saved profile.");
+            if (!notice) State("Checking the lights…", session.DryRun ? "Dry run. No hardware will change." : "Checking the dongle and your saved profile.");
             session.Start();
             monitor.Start();
         }
@@ -139,6 +147,7 @@ public partial class Shell : Window
     private void Fail(string heading, string detail)
     {
         failed = true;
+        ClearNotice();
         monitor.Stop();
         State(heading, detail);
         QuitButton.Visibility = Visibility.Visible;
@@ -174,10 +183,11 @@ public partial class Shell : Window
         if (session.Has("restoring") || stopping.IsRunning)
         {
             handingBack = true;
+            ClearNotice();
             State(session.DryRun ? "Stopping the dry run…" : "Handing back to L-Connect…",
                 session.DryRun ? "Closing the control site." : "Waiting for the fan and pump controls to return.");
         }
-        else if (navigating) return;
+        else if (navigating || notice) return;
         else if (session.Has("running"))
         {
             navigating = true;
@@ -199,16 +209,36 @@ public partial class Shell : Window
         base.OnClosing(e);
         if (exiting || failed) { exiting = true; return; }
         e.Cancel = true;
-        if (stopping.IsRunning) return;
-        string notified = Path.Combine(session.Local, "tray-notice");
-        if (!File.Exists(notified))
+        if (stopping.IsRunning || handingBack) return;
+        if (notice || File.Exists(Path.Combine(session.Local, "tray-notice"))) { HideToTray(this, null); return; }
+        notice = true;
+        State("Closing keeps the lights running", "PodleIlluminate keeps running in the system tray. Right-click the fan icon and choose Quit to give control back to L-Connect.");
+        Actions.Visibility = Visibility.Collapsed;
+        Dismiss.Visibility = Visibility.Visible;
+        Dismiss.Focus();
+    }
+
+    private void ClearNotice()
+    {
+        if (!notice) return;
+        notice = false;
+        Actions.Visibility = Visibility.Visible;
+        Dismiss.Visibility = Visibility.Collapsed;
+    }
+
+    private void HideToTray(object sender, RoutedEventArgs e)
+    {
+        Hide();
+        if (!notice) return;
+        ClearNotice();
+        try { File.WriteAllText(Path.Combine(session.Local, "tray-notice"), ""); }
+        catch (Exception error) { session.Log(error.Message); }
+        if (navigating)
         {
-            MessageBox.Show(this, "Closing this window keeps PodleIlluminate running in the system tray. " +
-                "Right-click its icon and choose Quit to give the lights back to L-Connect.", "PodleIlluminate");
-            try { File.WriteAllText(notified, ""); }
-            catch (Exception error) { session.Log(error.Message); }
+            Site.Visibility = Visibility.Visible;
+            Title = tray.Text = "PodleIlluminate - " + (session.DryRun ? "Dry run" : "Running");
         }
-        if (!failed) Hide();
+        else State("Starting PodleIlluminate…", "Getting the control window ready.");
     }
 
     private void Quit(object sender, RoutedEventArgs e)

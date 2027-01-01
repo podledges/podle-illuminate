@@ -62,17 +62,18 @@
     <Grid Background="#990A0A0C">
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
             <StackPanel VerticalAlignment="Center" MaxWidth="440" Margin="28">
-                <Image Source="illuminate.ico" Width="56" Height="56" HorizontalAlignment="Left"
+                <Image x:Name="Mark" Width="56" Height="56" HorizontalAlignment="Left"
                        RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,0,18"/>
                 <TextBlock x:Name="Heading" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="SemiBold"
                            FontSize="20" LineHeight="28" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                            Text="Starting PodleIlluminate…"/>
                 <TextBlock x:Name="Detail" Foreground="#C8C8CC" LineHeight="20" Margin="0,6,0,20" TextWrapping="Wrap"
                            Text="Getting the control window ready."/>
-                <WrapPanel>
+                <WrapPanel x:Name="Actions">
                     <Button Content="Open _log" Click="OpenLog" Margin="0,0,8,4"/>
                     <Button x:Name="QuitButton" Content="_Quit" Click="Quit" Margin="0,0,0,4"/>
                 </WrapPanel>
+                <Button x:Name="Dismiss" Content="_Keep running in tray" HorizontalAlignment="Left" Visibility="Collapsed" Click="HideToTray"/>
             </StackPanel>
         </ScrollViewer>
         <wv:WebView2 x:Name="Site" Visibility="Hidden" DefaultBackgroundColor="#141416"/>
