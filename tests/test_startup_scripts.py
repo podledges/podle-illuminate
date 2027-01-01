@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 import pytest
 
@@ -37,6 +38,8 @@ def startup(tmp_path):
                 "(Resolve-Sid $owner)",
         },
         "lights.ps1": {
+            # Share a guard across this test's launches, never with a real run on the same desktop.
+            r"Local\PodleIlluminate.Live": rf"Local\PodleIlluminate.Test.{uuid.uuid4().hex}",
             "[Security.Principal.WindowsIdentity]::GetCurrent()": "$null",
             "([Security.Principal.WindowsPrincipal]$identity).IsInRole(\n"
             "        [Security.Principal.WindowsBuiltInRole]::Administrator)": "$false",
@@ -68,15 +71,17 @@ def invoke(startup, code, *, asynchronous=False):
     command[-2:] = ["-File", handle.name]
     if asynchronous:
         return subprocess.Popen(command, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return subprocess.run(command, env=env, text=True, capture_output=True, timeout=10)
+    # Windows PowerShell can take several seconds just to start on a busy desktop.
+    return subprocess.run(command, env=env, text=True, capture_output=True, timeout=45)
 
 
 STUBS = r"""
 $root = $env:PODLE_TEST_ROOT
 $scripts = Join-Path $root 'scripts'
 $events = Join-Path $root 'test-events'
-# The log records what ran, including under -WhatIf, which would otherwise suppress Add-Content.
-function Event([string]$entry) { Add-Content -LiteralPath $events -Value $entry -Encoding utf8 -WhatIf:$false }
+# The log records what ran, including under -WhatIf. Tests poll it while it grows, and Windows PowerShell's
+# Add-Content locks readers out. AppendAllText lets them in.
+function Event([string]$entry) { [IO.File]::AppendAllText($events, "$entry`n") }
 function Fake-Identity { @{Name='desktop\ayden'; User=@{Value='S-1-fake'}} }
 function Resolve-Sid($name) { if ($name -eq 'desktop\ayden') { 'S-1-fake' } else { 'S-1-other' } }
 function Invoke-Illuminate {

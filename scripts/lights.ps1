@@ -26,6 +26,9 @@ param(
     [switch]$Screens,
     # Used only by startup.ps1 for its local diagnostics and stop channel.
     [switch]$Scheduled,
+    # Private per-run channel from the Windows app. Its runtime ships next to these scripts.
+    [string]$DesktopChannel,
+    [int]$DesktopPid,
     # Where the bindings come from: L-Connect's live file, or our snapshot (`illuminate inventory
     # import`), which keeps working when L-Connect deletes its file (docs/inventory.md).
     [ValidateSet("lconnect", "snapshot")]
@@ -34,12 +37,40 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $illuminate = Join-Path $root ".venv\Scripts\illuminate.exe"
+if ($DesktopChannel) {
+    $desktop = Get-Process -Id $DesktopPid
+    $null = $desktop.Handle
+    $illuminate = Join-Path $root 'runtime\illuminate.exe'
+    $NoBrowser = $true
+    $stopRequest = Join-Path $DesktopChannel 'stop'
+}
 $handoffTimeoutS = 120
 $restoreTimeoutS = 60
 $serveExitTimeoutS = 30
 
-function Write-Lifecycle([string]$Message) {
+function Write-Lifecycle([string]$Message, [string]$State) {
     if ($Scheduled) { Write-StartupLog $Message }
+    if ($DesktopChannel) {
+        Write-Host $Message
+        # Never let a failed diagnostic interrupt handback.
+        if ($State) {
+            try { [IO.File]::WriteAllText((Join-Path $DesktopChannel $State), $Message) }
+            catch { Write-Warning 'Could not report desktop status.' }
+        }
+    }
+}
+
+function Test-DesktopStopping {
+    return $DesktopChannel -and ($desktop.HasExited -or (Test-Path -LiteralPath $stopRequest))
+}
+
+# The desktop runtime is pythonw with no console and no intermediary launcher process.
+function Start-DesktopProcess([string[]]$Arguments) {
+    $entry = Join-Path $root 'runtime\desktop.py'
+    $process = Start-Process -FilePath $illuminate -ArgumentList (@("`"$entry`"", "`"$DesktopChannel`"") + $Arguments) `
+        -NoNewWindow -PassThru
+    $null = $process.Handle
+    return $process
 }
 
 function Write-Failure([string]$Message) {
@@ -82,7 +113,7 @@ function Clear-StaleHandoffs {
         Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Clear-StaleHandoffs
+if (-not ($DesktopChannel -and $DryRun)) { Clear-StaleHandoffs }
 
 # The control site has no authentication, so it must never be served by an elevated process.
 # This reads our own process token rather than inferring privilege from how we were started.
@@ -104,6 +135,12 @@ function Start-Serve {
     if ($DryRun) { $serveArgs += "--dry-run" }
     if (-not $NoBrowser) { $serveArgs += "--open" }
     if ($Screens) { $serveArgs += @("--screens", "--phone") }
+    if ($DesktopChannel) {
+        if ($DryRun) { $serveArgs += @('--port', 18877) }
+        $siteReady = Join-Path $DesktopChannel 'running'
+        $serveArgs += @('--ready-file', "`"$siteReady`"", '--stop-file', "`"$stopRequest`"")
+        return Start-DesktopProcess $serveArgs
+    }
     if ($Scheduled) { $serveArgs += @("--stop-file", "`"$stopRequest`"") }
     $process = Start-Process -FilePath $illuminate -ArgumentList $serveArgs -NoNewWindow -PassThru
     $null = $process.Handle
@@ -111,6 +148,7 @@ function Start-Serve {
 }
 
 $helper = Join-Path $PSScriptRoot "lconnect-handoff.ps1"
+$helperHost = if ($DesktopChannel) { "$PSHOME\powershell.exe" } else { 'powershell' }
 
 if (-not (Test-Path -LiteralPath $illuminate)) {
     Write-Lifecycle "Illuminate launcher is missing; nothing started."
@@ -125,7 +163,7 @@ if (-not $DryRun -and -not (Test-Path -LiteralPath $helper)) {
 }
 
 Set-Location $root
-$env:PODLE_HOME = $root
+if (-not $DesktopChannel) { $env:PODLE_HOME = $root }
 
 # A dry run validates packets without opening the dongle, so it needs no handoff and no admin.
 if ($DryRun) {
@@ -142,12 +180,12 @@ try {
     try { $owned = $gate.WaitOne(0) }
     catch [System.Threading.AbandonedMutexException] {
         $owned = $true
-        Write-Lifecycle "Previous live launcher stopped unexpectedly; check L-Connect before restarting."
+        Write-Lifecycle "Previous live launcher stopped unexpectedly; check L-Connect before restarting." 'unconfirmed'
         Write-Failure "Previous live launcher stopped unexpectedly. Check L-Connect before restarting."
         exit 1
     }
     if (-not $owned) {
-        Write-Lifecycle "Another live launcher owns the session; skipped."
+        Write-Lifecycle "Another live launcher owns the session; skipped." 'owned'
         Write-Failure "Another live PodleIlluminate launch is already running or restoring L-Connect."
         exit 1
     }
@@ -156,7 +194,7 @@ try {
         Where-Object { $_.Name -match '^podle-handoff-\d+$' -and (Test-HelperRunning $_.FullName) } |
         Select-Object -First 1
     if ($pendingHandoff) {
-        Write-Lifecycle "An earlier handoff has not confirmed restoration; skipped."
+        Write-Lifecycle "An earlier handoff has not confirmed restoration; skipped." 'unconfirmed'
         Write-Failure "An earlier handoff has not confirmed restoration. Check L-Connect before restarting."
         exit 1
     }
@@ -164,9 +202,16 @@ try {
     # Nothing is taken from L-Connect for a run that could never drive anything. Counting senders
     # does not claim them, so this answers now, while L-Connect still owns the dongle - before any
     # consent prompt, any stopped service, and any paused fan or pump curve.
-    & $illuminate check-dongle
-    if ($LASTEXITCODE -ne 0) {
-        Write-Lifecycle "Dongle preflight failed; L-Connect untouched."
+    if ($DesktopChannel) {
+        $probe = Start-DesktopProcess @('check-dongle')
+        $probe.WaitForExit()
+        $result = $probe.ExitCode
+    } else {
+        & $illuminate check-dongle
+        $result = $LASTEXITCODE
+    }
+    if ($result -ne 0) {
+        Write-Lifecycle "Dongle preflight failed; L-Connect untouched." 'dongle'
         Write-Failure "Not starting: there is no dongle to drive. L-Connect is untouched."
         exit 1
     }
@@ -174,12 +219,24 @@ try {
     # Check exactly the launcher that will own the outputs, without taking the dongle or changing state.
     $check = @("check-launch", "--root", $root, "--host", $BindAddress, "--registry", $Registry)
     if ($Name) { $check += $Name }
-    & $illuminate @check
-    if ($LASTEXITCODE -ne 0) {
-        Write-Lifecycle "Launch preflight failed (checkout, saved profile, registry or occupied port); L-Connect untouched."
+    if ($DesktopChannel) {
+        $check[2] = "`"$root`""
+        $check += @('--data-root', "`"$env:PODLE_HOME`"")
+        $probe = Start-DesktopProcess $check
+        $probe.WaitForExit()
+        $result = $probe.ExitCode
+    } else {
+        & $illuminate @check
+        $result = $LASTEXITCODE
+    }
+    if ($result -ne 0) {
+        $state = if ($result -eq 2) { 'port' } else { 'preflight' }
+        Write-Lifecycle "Launch preflight failed (checkout, saved profile, registry or occupied port); L-Connect untouched." $state
         Write-Failure "Launch preflight failed. Fix the reason above before taking over L-Connect."
         exit 1
     }
+
+    if (Test-DesktopStopping) { exit 0 }
 
     # A fresh directory every run: a leftover ready/error/done from a window that was killed must
     # never be mistaken for this run's handoff.
@@ -195,21 +252,23 @@ try {
         $servePidFile = Join-Path $handoff "serve-pid"
         $done = Join-Path $handoff "done"
         $restored = Join-Path $handoff "restored"
-        $stopRequest = Join-Path $handoff "stop-request"
+        if ($Scheduled) { $stopRequest = Join-Path $handoff "stop-request" }
+        Write-Lifecycle 'Waiting for Windows permission to pause L-Connect.' 'consent'
         Write-Host "Closing L-Connect..." -ForegroundColor Cyan
         try {
-            Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList @(
+            Start-Process $helperHost -Verb RunAs -WindowStyle Hidden -ArgumentList @(
                 "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "`"$helper`"",
                 "-ReadyPath", "`"$ready`"", "-FailurePath", "`"$failure`"",
                 "-ServePidPath", "`"$servePidFile`"", "-DonePath", "`"$done`"",
                 "-RestoredPath", "`"$restored`"", "-ParentPid", $PID)
             $helperStarted = $true
         } catch {
-            Write-Lifecycle "Elevation was declined or failed; L-Connect untouched."
+            Write-Lifecycle "Elevation was declined or failed; L-Connect untouched." 'declined'
             Write-Failure "Couldn't stop L-Connect: $_"
             exit 1
         }
 
+        Write-Lifecycle 'Waiting for L-Connect to release the lights.' 'handoff'
         # Fail closed: drive nothing until the helper says it owns L-Connect.
         $deadline = (Get-Date).AddSeconds($handoffTimeoutS)
         while (-not (Test-Path -LiteralPath $ready)) {
@@ -227,13 +286,18 @@ try {
             Start-Sleep -Milliseconds 100
         }
 
-        Write-Host "Starting the control site. Stop it to give the lights back to L-Connect." -ForegroundColor Magenta
-        if ($Scheduled) { Set-StartupOwner }
-        $serve = Start-Serve
-        Set-Content -LiteralPath $servePidFile -Value $serve.Id
-        $serve.WaitForExit()
-        $code = $serve.ExitCode
-        Write-Lifecycle "Control site exited (code $code)."
+        if (Test-DesktopStopping) {
+            $code = 0
+        } else {
+            Write-Lifecycle 'Starting the control site.' 'starting'
+            Write-Host "Starting the control site. Stop it to give the lights back to L-Connect." -ForegroundColor Magenta
+            if ($Scheduled) { Set-StartupOwner }
+            $serve = Start-Serve
+            Set-Content -LiteralPath $servePidFile -Value $serve.Id
+            $serve.WaitForExit()
+            $code = $serve.ExitCode
+            Write-Lifecycle "Control site exited (code $code)."
+        }
     } catch {
         Write-Lifecycle "Control site could not start or its handoff could not be tracked."
         throw
@@ -249,6 +313,7 @@ try {
             if (-not $serve -or $serve.HasExited) {
                 New-Item -ItemType File -Path $done -Force -ErrorAction SilentlyContinue | Out-Null
             }
+            Write-Lifecycle 'Restoring L-Connect.' 'restoring'
             Write-Host "Restoring L-Connect..." -ForegroundColor Cyan
             $until = (Get-Date).AddSeconds($restoreTimeoutS)
             while (-not (Test-Path -LiteralPath $restored) -and (Get-Date) -lt $until) {
@@ -257,20 +322,21 @@ try {
             $confirmed = Test-Path -LiteralPath $restored
             $problems = $null
             if ($confirmed) {
-                $problems = Get-Content -LiteralPath $restored -Raw -ErrorAction SilentlyContinue
+                try { $problems = Get-Content -LiteralPath $restored -Raw }
+                catch { $confirmed = $false }
             }
             if (-not $confirmed) {
                 $code = 1
-                Write-Lifecycle "L-Connect restoration was not confirmed; check its services."
+                Write-Lifecycle "L-Connect restoration was not confirmed; check its services." 'unconfirmed'
                 Write-Failure ("L-Connect did not confirm it came back within $restoreTimeoutS s; " +
                                "check its services before relying on the fan and pump curves.")
             } elseif ($problems -and $problems.Trim()) {
                 $code = 1
-                Write-Lifecycle "L-Connect reported restoration failures; check its services."
+                Write-Lifecycle "L-Connect reported restoration failures; check its services." 'unconfirmed'
                 Write-Failure ("L-Connect did not come back cleanly - the fan and pump curves may " +
                                "still be paused:" + [Environment]::NewLine + $problems.Trim())
             } else {
-                Write-Lifecycle "L-Connect restoration confirmed."
+                Write-Lifecycle "L-Connect restoration confirmed." 'restored'
                 Write-Host "Done. L-Connect is back in charge." -ForegroundColor Green
             }
         }

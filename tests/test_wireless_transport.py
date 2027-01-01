@@ -110,6 +110,21 @@ def test_usb_transport_refuses_while_lconnect_runs(monkeypatch):
         UsbTransport().open()
 
 
+def test_lconnect_probe_opens_no_console_window(monkeypatch):
+    """The desktop server has no console, so Windows gives a console child a visible one unless told not to."""
+    import subprocess
+
+    import podle.wireless.transport as tr
+
+    def run(command, **options):
+        assert options["creationflags"] == 0x08000000  # CREATE_NO_WINDOW, from the Win32 process flags
+        return subprocess.CompletedProcess(command, 0, '"L-Connect 3.exe","1"\n"notepad.exe","2"\n')
+
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert tr.running_lconnect_processes() == ["L-Connect 3"]
+
+
 def test_usb_transport_opens_once_lconnect_is_gone(monkeypatch):
     """The L-Connect probe is a gate, not a wall: with none running, `open` goes on to the dongle."""
     import podle.wireless.transport as tr

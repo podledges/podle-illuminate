@@ -145,7 +145,8 @@ def cmd_check_launch(args) -> int:
 
     if args.root is not None:
         root = Path(args.root).resolve()
-        if home().resolve() != root or Path(__file__).resolve().parents[2] != root:
+        data_root = Path(args.data_root).resolve() if args.data_root else root
+        if home().resolve() != data_root or Path(__file__).resolve().parents[2] != root:
             raise ValueError("the venv does not import PodleIlluminate from this checkout; reinstall it here")
     store = LaunchStore()
     try:
@@ -165,7 +166,9 @@ def cmd_check_launch(args) -> int:
             try:
                 probe.bind((args.host, args.port))
             except OSError:
-                raise ValueError("control address is unavailable or already in use; stop the other site first") from None
+                print("error: control address is unavailable or already in use; stop the other site first",
+                      file=sys.stderr)
+                return 2 if args.data_root else 1  # distinguish this refusal for the desktop launcher
     print(f"launch profile -> {slug}")
     return 0
 
@@ -579,6 +582,8 @@ def cmd_serve(args) -> int:
             if args.phone and ctl.screens is not None:
                 phone = _start_phone(ctl.screens)
             site.start()
+            if args.ready_file is not None:
+                args.ready_file.touch(exist_ok=False)
             if args.stop_file is not None:
                 import threading
 
@@ -743,6 +748,7 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("check-launch", help="read-only profile, checkout and optional registry/port preflight")
     check.add_argument("profile", nargs="?")
     check.add_argument("--root")
+    check.add_argument("--data-root", help=argparse.SUPPRESS)
     check.add_argument("--registry", choices=registry.SOURCES)
     check.add_argument("--host")
     check.add_argument("--port", type=int, default=8877)
@@ -800,6 +806,7 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--duration", type=float, help="stop after this many seconds")
     v.add_argument("--open", action="store_true", help="open the site in the default browser")
     v.add_argument("--stop-file", type=Path, help=argparse.SUPPRESS)
+    v.add_argument("--ready-file", type=Path, help=argparse.SUPPRESS)
     v.add_argument("--cooling-replay", metavar="TRACE",
                    help="show the cooling policy replaying a JSON trace file, or 'demo' for a built-in"
                         " one; display only - it never sends anything to fans or pump")
